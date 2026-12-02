@@ -74,7 +74,7 @@
     <div class="mode-badge tnum">
       {activeInstance.mcVersion} • {activeInstance.loader}
       {#if activeInstance.companionServerId}
-        • Спутник #{activeInstance.companionServerId}
+        • Сервер #{activeInstance.companionServerId}
       {/if}
     </div>
   {/if}

@@ -258,7 +258,7 @@
             onclick={() => onOpenServer(companionServer.id)}
           >
             {@html ICONS.servers}
-            <span>Панель спутника</span>
+            <span>Настройки сервера</span>
           </button>
         {/if}
 
@@ -269,7 +269,7 @@
               ? 'Синхронизация...'
               : companionServer
                 ? 'Синхронизировать сервер'
-                : 'Создать сервер-спутник'}
+                : 'Создать сервер из сборки'}
           </span>
         </button>
 
@@ -364,12 +364,12 @@
 
         <div class="switch-row">
           <div>
-            <div class="sw-label">Встроенный мод-спутник (Fabric HUD)</div>
+            <div class="sw-label">Встроенный мод мониторинга (Fabric HUD)</div>
             <div class="sw-hint">Показывает статус локального сервера и LAN IP прямо в игре</div>
           </div>
           <button
             type="button"
-            aria-label="Включить мод-спутник"
+            aria-label="Включить мод мониторинга сервера"
             class="switch"
             class:on={draft.companionModEnabled}
             onclick={() => {
