@@ -49,6 +49,9 @@
   let loadingContent = $state(false);
   let pendingCf = $state<PendingCfFile[]>([]);
   let collectingPending = $state(false);
+  let queueActive = $state(false);
+  let queueCurrentFileId = $state<number | null>(null);
+  let autoScanBusy = false;
 
   $effect(() => {
     draft = instance ? { ...instance } : null;
@@ -57,6 +60,8 @@
   $effect(() => {
     const id = instance?.id;
     const pt = contentTab;
+    queueActive = false;
+    queueCurrentFileId = null;
     if (!id) {
       installed = [];
       pendingCf = [];
@@ -70,6 +75,23 @@
     loadContent(id, pt);
   });
 
+  // Авто-сканирование Downloads каждые 2.5с и при возврате фокуса, пока есть pendingCf
+  $effect(() => {
+    const id = instance?.id;
+    const hasPending = pendingCf.length > 0;
+    if (!id || !hasPending) return;
+
+    const runAutoScan = () => {
+      void collectFromDownloads(true);
+    };
+    const timer = setInterval(runAutoScan, 2500);
+    window.addEventListener('focus', runAutoScan);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', runAutoScan);
+    };
+  });
+
   async function loadPendingCf(instId: string) {
     try {
       pendingCf = await api.getPendingCfFiles(instId);
@@ -78,24 +100,44 @@
     }
   }
 
-  async function collectFromDownloads() {
-    if (!instance) return;
-    collectingPending = true;
+  async function collectFromDownloads(silent = false) {
+    if (!instance || autoScanBusy) return;
+    autoScanBusy = true;
+    if (!silent) collectingPending = true;
     try {
-      const res = await api.collectPendingCfFromDownloads(instance.id);
+      const res = await api.collectPendingCfFromDownloads(instance.id, silent);
       pendingCf = res.remaining;
       if (res.collected > 0) {
-        onToast(`Перенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
+        onToast(`Автоперенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
         if (contentTab !== 'modpack') {
           await loadContent(instance.id, contentTab);
         }
-      } else {
+        if (queueActive) {
+          if (res.remaining.length === 0) {
+            queueActive = false;
+            queueCurrentFileId = null;
+            onToast('Все недостающие моды скачаны и установлены!', 'ok');
+          } else if (
+            queueCurrentFileId !== null &&
+            !res.remaining.some((x) => x.fileId === queueCurrentFileId)
+          ) {
+            const next = res.remaining[0];
+            queueCurrentFileId = next.fileId;
+            setTimeout(() => {
+              if (queueActive) {
+                void openPendingUrl(next.downloadUrl || next.pageUrl);
+              }
+            }, 400);
+          }
+        }
+      } else if (!silent) {
         onToast('В папке «Загрузки» (Downloads) пока нет совпадающих файлов', 'info');
       }
     } catch (e) {
-      onToast(String(e), 'err');
+      if (!silent) onToast(String(e), 'err');
     } finally {
-      collectingPending = false;
+      autoScanBusy = false;
+      if (!silent) collectingPending = false;
     }
   }
 
@@ -107,15 +149,23 @@
     }
   }
 
-  async function openAllPendingUrls() {
-    for (const item of pendingCf.slice(0, 10)) {
-      await openPendingUrl(item.downloadUrl || item.pageUrl);
-      await new Promise((r) => setTimeout(r, 300));
+  async function toggleBrowserQueue() {
+    if (queueActive) {
+      queueActive = false;
+      queueCurrentFileId = null;
+      return;
     }
+    if (pendingCf.length === 0) return;
+    queueActive = true;
+    const first = pendingCf[0];
+    queueCurrentFileId = first.fileId;
+    await openPendingUrl(first.downloadUrl || first.pageUrl);
   }
 
   async function dismissPending() {
     if (!instance) return;
+    queueActive = false;
+    queueCurrentFileId = null;
     await api.dismissPendingCfFiles(instance.id);
     pendingCf = [];
   }
@@ -501,16 +551,20 @@
                 Требуется скачать вручную с CurseForge ({pendingCf.length})
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button type="button" class="btn-secondary mini" onclick={openAllPendingUrls}>
-                  Открыть в браузере
+                <button
+                  type="button"
+                  class={queueActive ? 'btn-secondary mini' : 'btn-primary mini'}
+                  onclick={toggleBrowserQueue}
+                >
+                  {queueActive ? 'Стоп очередь' : 'Скачать по очереди'}
                 </button>
                 <button
                   type="button"
-                  class="btn-primary mini"
+                  class="btn-secondary mini"
                   disabled={collectingPending}
-                  onclick={collectFromDownloads}
+                  onclick={() => collectFromDownloads(false)}
                 >
-                  {collectingPending ? 'Поиск...' : 'Подтянуть из Загрузок'}
+                  {collectingPending ? 'Поиск...' : 'Проверить сейчас'}
                 </button>
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть список">
                   ×
@@ -518,20 +572,27 @@
               </div>
             </div>
             <div class="hint" style="margin-bottom:6px">
-              Авторы ограничили API-скачивание и зеркало не нашлось на Modrinth. Скачайте в браузере и нажмите «Подтянуть из Загрузок».
+              {queueActive
+                ? 'Очередь активна: как только файл сохранится в Загрузки, он установится и откроется следующий.'
+                : 'Следим за папкой Загрузки автоматически — скачанные в браузере файлы перенесутся в профиль сами.'}
             </div>
             <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
               {#each pendingCf as pf (pf.fileId)}
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
+                <div
+                  style={`display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid ${queueCurrentFileId === pf.fileId ? 'var(--accent-primary)' : 'var(--border-subtle)'}`}
+                >
                   <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)">
                     {pf.modName} <span class="mono" style="color:var(--text-muted)">({pf.fileName})</span>
                   </span>
                   <button
                     type="button"
                     class="btn-secondary mini"
-                    onclick={() => openPendingUrl(pf.downloadUrl || pf.pageUrl)}
+                    onclick={() => {
+                      queueCurrentFileId = pf.fileId;
+                      void openPendingUrl(pf.downloadUrl || pf.pageUrl);
+                    }}
                   >
-                    Скачать
+                    {queueCurrentFileId === pf.fileId ? 'Открыт' : 'Скачать'}
                   </button>
                 </div>
               {/each}

@@ -303,8 +303,8 @@ export const api = {
     call<void>('delete_content_cmd', { targetKind, targetId, projectType, file }),
   getPendingCfFiles: (instanceId: string) =>
     call<PendingCfFile[]>('get_pending_cf_files', { instanceId }, () => []),
-  collectPendingCfFromDownloads: (instanceId: string) =>
-    call<CollectPendingResp>('collect_pending_cf_from_downloads_cmd', { instanceId }),
+  collectPendingCfFromDownloads: (instanceId: string, recentHashesOnly = false) =>
+    call<CollectPendingResp>('collect_pending_cf_from_downloads_cmd', { instanceId, recentHashesOnly }),
   dismissPendingCfFiles: (instanceId: string) =>
     call<void>('dismiss_pending_cf_files', { instanceId }),
 

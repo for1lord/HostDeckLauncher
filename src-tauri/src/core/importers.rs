@@ -1,7 +1,7 @@
 use crate::core::catalog::{
     fetch_curseforge_files_batch, fetch_curseforge_mods_batch, fetch_modrinth_versions_by_hashes,
-    load_content_meta, parse_cf_file, resolve_modrinth_fallback, sanitize_filename,
-    save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
+    load_content_meta, parse_cf_file, resolve_github_release_fallback, resolve_modrinth_fallback,
+    sanitize_filename, save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
 };
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
@@ -532,7 +532,9 @@ async fn import_curseforge_zip(
                                         let m_info = cf_meta_ref.get(&r.pid);
                                         let cf_slug = m_info.and_then(|v| v["slug"].as_str());
                                         let mod_name = m_info.and_then(|v| v["name"].as_str());
-                                        let m = resolve_modrinth_fallback(
+                                        let src_url = m_info.and_then(|v| v.pointer("/links/sourceUrl")).and_then(|u| u.as_str());
+                                        let web_url = m_info.and_then(|v| v.pointer("/links/websiteUrl")).and_then(|u| u.as_str());
+                                        let mut m = resolve_modrinth_fallback(
                                             client_ref,
                                             None, // already checked in batch
                                             cf_slug,
@@ -543,6 +545,18 @@ async fn import_curseforge_zip(
                                             r.modrinth_type,
                                         )
                                         .await;
+                                        if m.is_none() {
+                                            m = resolve_github_release_fallback(
+                                                client_ref,
+                                                src_url,
+                                                web_url,
+                                                &r.cv.file_name,
+                                                mc_ver_ref,
+                                                loader_str,
+                                                if r.sub == "mods" { Some(".jar") } else { None },
+                                            )
+                                            .await;
+                                        }
                                         (idx, m)
                                     })
                                     .buffer_unordered(6)

@@ -1010,14 +1010,32 @@ async fn install_cf_recursive(
                 resolved_version_id = vid;
             }
         } else {
-            let web_url = proj_info
-                .pointer("/links/websiteUrl")
-                .and_then(|u| u.as_str())
-                .map(|b| format!("{}/files/{}", b.trim_end_matches('/'), chosen_ver.id))
-                .unwrap_or_else(|| "https://www.curseforge.com".to_owned());
-            return Err(format!(
-                "Автор «{mod_title}» отключил скачивание через сторонние лаунчеры на CurseForge, а зеркало на Modrinth не найдено. Скачайте файл вручную: {web_url}"
-            ));
+            let src_url = proj_info.pointer("/links/sourceUrl").and_then(|u| u.as_str());
+            let web_raw = proj_info.pointer("/links/websiteUrl").and_then(|u| u.as_str());
+            if let Some(gh) = resolve_github_release_fallback(
+                client,
+                src_url,
+                web_raw,
+                &chosen_ver.file_name,
+                mc_ver.unwrap_or(""),
+                loader.unwrap_or(""),
+                if project_type == "mod" { Some(".jar") } else { None },
+            )
+            .await
+            {
+                download_url = gh.url;
+                download_sha1 = None;
+                if let Some(fname) = gh.file_name.as_deref().map(sanitize_filename).filter(|s| !s.is_empty()) {
+                    final_fname = fname;
+                }
+            } else {
+                let web_url = web_raw
+                    .map(|b| format!("{}/files/{}", b.trim_end_matches('/'), chosen_ver.id))
+                    .unwrap_or_else(|| "https://www.curseforge.com".to_owned());
+                return Err(format!(
+                    "Автор «{mod_title}» отключил скачивание через сторонние лаунчеры на CurseForge, а зеркало на Modrinth/GitHub не найдено. Скачайте файл вручную: {web_url}"
+                ));
+            }
         }
     }
     let dest_path = dest_dir.join(&final_fname);
@@ -1471,6 +1489,192 @@ pub async fn resolve_modrinth_fallback(
     None
 }
 
+fn extract_github_repo(raw_url: &str) -> Option<(String, String)> {
+    let trimmed = raw_url.trim();
+    let idx = trimmed.find("github.com/")?;
+    let rest = &trimmed[idx + "github.com/".len()..];
+    let parts: Vec<&str> = rest
+        .split(['/', '?', '#'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let owner = parts[0];
+    let repo = parts[1].strip_suffix(".git").unwrap_or(parts[1]);
+    if owner.eq_ignore_ascii_case("sponsors")
+        || owner.eq_ignore_ascii_case("orgs")
+        || owner.eq_ignore_ascii_case("topics")
+        || repo.is_empty()
+    {
+        return None;
+    }
+    Some((owner.to_owned(), repo.to_owned()))
+}
+
+fn text_has_other_loader(hay_low: &str, wanted_loader: &str) -> bool {
+    if wanted_loader.is_empty() || wanted_loader == "vanilla" {
+        return false;
+    }
+    let want = wanted_loader.to_ascii_lowercase();
+    for cand in ["fabric", "neoforge", "quilt", "forge"] {
+        if cand == want {
+            continue;
+        }
+        // Avoid matching "forge" inside "neoforge" when wanting "neoforge"
+        if want == "neoforge" && cand == "forge" {
+            let stripped = hay_low.replace("neoforge", "");
+            if stripped.contains("forge") && !hay_low.contains("neoforge") {
+                return true;
+            }
+            if stripped.contains("forge") {
+                return true;
+            }
+            continue;
+        }
+        if cand == "forge" && hay_low.contains("neoforge") && !hay_low.replace("neoforge", "").contains("forge") {
+            continue;
+        }
+        if hay_low.contains(cand) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Attempts to download a mod from GitHub Releases using CurseForge `links.sourceUrl` / `websiteUrl`.
+pub async fn resolve_github_release_fallback(
+    client: &reqwest::Client,
+    source_url: Option<&str>,
+    website_url: Option<&str>,
+    file_name: &str,
+    mc_version: &str,
+    loader: &str,
+    expected_ext: Option<&str>,
+) -> Option<ModrinthMatch> {
+    let (owner, repo) = source_url
+        .and_then(extract_github_repo)
+        .or_else(|| website_url.and_then(extract_github_repo))?;
+
+    let api_url = format!("https://api.github.com/repos/{owner}/{repo}/releases?per_page=15");
+    let resp = client
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let releases: Value = resp.json().await.ok()?;
+    let rel_arr = releases.as_array()?;
+
+    let want_fname_low = file_name.to_ascii_lowercase();
+    let want_stem_norm = norm_ident(&clean_jar_query(file_name));
+    let want_api = want_fname_low.contains("-api") || want_fname_low.contains("_api");
+    let loader_low = loader.to_ascii_lowercase();
+    let mc_minor = mc_version
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".");
+
+    let mut best: Option<(i32, ModrinthMatch)> = None;
+
+    for rel in rel_arr {
+        if rel["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let tag_low = rel["tag_name"].as_str().unwrap_or("").to_ascii_lowercase();
+        let rel_name_low = rel["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        let assets = match rel["assets"].as_array() {
+            Some(a) => a,
+            None => continue,
+        };
+
+        for asset in assets {
+            let Some(aname) = asset["name"].as_str() else { continue };
+            let Some(dl) = asset["browser_download_url"].as_str() else { continue };
+            let low = aname.to_ascii_lowercase();
+
+            if low.ends_with(".asc")
+                || low.ends_with(".sha1")
+                || low.ends_with(".sha256")
+                || low.ends_with(".md5")
+                || low.contains("-sources.")
+                || low.contains("-javadoc.")
+                || low.contains("-dev.")
+                || (!want_api && low.contains("-api."))
+            {
+                continue;
+            }
+            if let Some(ext) = expected_ext {
+                if !low.ends_with(ext) {
+                    continue;
+                }
+            } else if !low.ends_with(".jar") && !low.ends_with(".zip") {
+                continue;
+            }
+
+            if low == want_fname_low {
+                return Some(ModrinthMatch {
+                    url: dl.to_owned(),
+                    sha1: None,
+                    file_name: Some(aname.to_owned()),
+                    project_id: None,
+                    version_id: None,
+                });
+            }
+
+            let hay = format!("{low} {tag_low} {rel_name_low}");
+            if text_has_other_loader(&low, &loader_low) {
+                continue;
+            }
+
+            let mut score = 0i32;
+            if !mc_version.is_empty() {
+                if hay.contains(&mc_version.to_ascii_lowercase()) {
+                    score += 40;
+                } else if !mc_minor.is_empty() && hay.contains(&mc_minor) {
+                    score += 10;
+                } else {
+                    continue;
+                }
+            }
+            if !loader_low.is_empty() && loader_low != "vanilla" {
+                if hay.contains(&loader_low) {
+                    score += 25;
+                } else if text_has_other_loader(&hay, &loader_low) {
+                    continue;
+                }
+            }
+            let asset_norm = norm_ident(&clean_jar_query(aname));
+            if !want_stem_norm.is_empty() && asset_norm == want_stem_norm {
+                score += 30;
+            } else if want_stem_norm.len() >= 4
+                && (asset_norm.contains(&want_stem_norm) || want_stem_norm.contains(&asset_norm))
+            {
+                score += 15;
+            }
+
+            if score >= 40 {
+                let candidate = ModrinthMatch {
+                    url: dl.to_owned(),
+                    sha1: None,
+                    file_name: Some(aname.to_owned()),
+                    project_id: None,
+                    version_id: None,
+                };
+                if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best = Some((score, candidate));
+                }
+            }
+        }
+    }
+
+    best.map(|(_, m)| m)
+}
+
 // ---------------------------------------------------------------- Pending restricted CurseForge files
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1541,9 +1745,28 @@ fn candidate_download_dirs() -> Vec<std::path::PathBuf> {
     dirs
 }
 
+fn matches_downloaded_filename(actual_low: &str, want_low: &str) -> bool {
+    if actual_low == want_low {
+        return true;
+    }
+    // Browser duplicate naming like `modname (1).jar` or `modname (2).zip`
+    if let Some((stem, ext)) = want_low.rsplit_once('.') {
+        let prefix = format!("{stem} (");
+        let suffix = format!(").{ext}");
+        if actual_low.starts_with(&prefix) && actual_low.ends_with(&suffix) {
+            let middle = &actual_low[prefix.len()..actual_low.len() - suffix.len()];
+            return !middle.is_empty() && middle.chars().all(|c| c.is_ascii_digit());
+        }
+    }
+    false
+}
+
 /// Scans the user's Downloads folder for manually downloaded CurseForge files matching pending items
-/// by exact filename or SHA-1 hash, and moves/copies them into the instance's content directory.
-pub fn collect_pending_cf_from_downloads(mc_dir: &Path) -> Result<CollectPendingResp, String> {
+/// by exact filename (including `(1)` browser copies) or SHA-1 hash, and copies them into the instance.
+pub fn collect_pending_cf_from_downloads(
+    mc_dir: &Path,
+    recent_hashes_only: bool,
+) -> Result<CollectPendingResp, String> {
     let pending = load_pending_cf(mc_dir);
     if pending.is_empty() {
         return Ok(CollectPendingResp {
@@ -1573,6 +1796,18 @@ pub fn collect_pending_cf_from_downloads(mc_dir: &Path) -> Result<CollectPending
         }
     }
 
+    // Ignore incomplete browser downloads
+    download_files.retain(|p| {
+        let low = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        !low.ends_with(".crdownload")
+            && !low.ends_with(".part")
+            && !low.ends_with(".tmp")
+            && !low.ends_with(".opdownload")
+    });
+
     let mut meta = load_content_meta(mc_dir);
     let mut sha_cache: HashMap<std::path::PathBuf, String> = HashMap::new();
     let mut remaining = Vec::new();
@@ -1585,7 +1820,7 @@ pub fn collect_pending_cf_from_downloads(mc_dir: &Path) -> Result<CollectPending
             .iter()
             .find(|p| {
                 let n = p.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                n == want_name || n == want_safe
+                matches_downloaded_filename(&n, &want_name) || matches_downloaded_filename(&n, &want_safe)
             })
             .cloned();
 
@@ -1600,9 +1835,22 @@ pub fn collect_pending_cf_from_downloads(mc_dir: &Path) -> Result<CollectPending
                     if !ext_ok {
                         continue;
                     }
-                    let size_ok = fs::metadata(p).map(|m| m.len() <= 250 * 1024 * 1024).unwrap_or(false);
-                    if !size_ok {
+                    let Ok(md) = fs::metadata(p) else {
                         continue;
+                    };
+                    if md.len() > 150 * 1024 * 1024 {
+                        continue;
+                    }
+                    if recent_hashes_only {
+                        let is_recent = md
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.elapsed().ok())
+                            .map(|d| d.as_secs() <= 3 * 3600)
+                            .unwrap_or(false);
+                        if !is_recent {
+                            continue;
+                        }
                     }
                     let got_sha = if let Some(cached) = sha_cache.get(p) {
                         cached.clone()

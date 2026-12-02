@@ -765,9 +765,10 @@ fn get_pending_cf_files(st: State<AppState>, instance_id: String) -> Vec<Pending
 fn collect_pending_cf_from_downloads_cmd(
     st: State<AppState>,
     instance_id: String,
+    recent_hashes_only: Option<bool>,
 ) -> Result<CollectPendingResp, String> {
     let mc_dir = st.dirs.instance_mc_dir(&instance_id);
-    collect_pending_cf_from_downloads(&mc_dir)
+    collect_pending_cf_from_downloads(&mc_dir, recent_hashes_only.unwrap_or(false))
 }
 
 #[tauri::command]
