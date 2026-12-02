@@ -38,7 +38,7 @@
   let catalogProjectType = $state('mod');
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
-  let appVersion = $state('0.3.4');
+  let appVersion = $state('0.3.5');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let wanIp = $state<string | null>(null);
@@ -349,11 +349,21 @@
         globalDownloadsScanBusy = false;
       }
     };
+    const refreshTunnelsOnFocus = () => {
+      void api
+        .detectTunnels()
+        .then((list) => {
+          tunnels = list;
+        })
+        .catch(() => {});
+    };
     const dlTimer = setInterval(runGlobalDownloadsScan, 4000);
     window.addEventListener('focus', runGlobalDownloadsScan);
+    window.addEventListener('focus', refreshTunnelsOnFocus);
     unsubs.push(() => {
       clearInterval(dlTimer);
       window.removeEventListener('focus', runGlobalDownloadsScan);
+      window.removeEventListener('focus', refreshTunnelsOnFocus);
     });
 
     if (isTauriEnv()) {

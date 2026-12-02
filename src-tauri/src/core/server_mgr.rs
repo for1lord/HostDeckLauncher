@@ -6,7 +6,8 @@ use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
 use crate::core::sys_win::{
     find_running_processes, loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit,
     win_close_handle, win_cpu_limit, win_cpu_limit_update, win_find_install_dirs,
-    win_list_adapter_ips, win_service_image_path, RunningProcessMatch, WinAdapterIp,
+    win_list_adapter_ips, win_radmin_power_on, win_service_image_path, RunningProcessMatch,
+    WinAdapterIp,
 };
 use crate::models::{
     Account, BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups,
@@ -1457,6 +1458,14 @@ fn query_zerotier_cli_ip(zt_cli: &Path) -> Option<String> {
     None
 }
 
+pub fn eval_radmin_running(power_on: Option<bool>, has_gui_proc: bool, has_adapter_ip: bool) -> bool {
+    match power_on {
+        Some(false) => false,
+        Some(true) => has_gui_proc || has_adapter_ip,
+        None => has_gui_proc,
+    }
+}
+
 pub fn detect_tunnels() -> Vec<Value> {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -1604,9 +1613,10 @@ pub fn detect_tunnels() -> Vec<Value> {
     let zt_installed = zt_active || zt_adapter_seen || zt_ui_exe.is_some() || zt_cli.is_some();
 
     // 3. Radmin VPN
+    // Exclude background service `rvcontrolsvc.exe` when judging live activity: it stays alive
+    // even while Radmin VPN is powered off (`PowerOn = 0`) and its UI is closed.
     let radmin_procs = find_running_processes(
         &[
-            "rvcontrolsvc.exe",
             "rvgui.exe",
             "rvpnservice.exe",
             "radminvpn.exe",
@@ -1633,14 +1643,19 @@ pub fn detect_tunnels() -> Vec<Value> {
                 &[
                     "RvGui.exe",
                     "RadminVPN.exe",
-                    "RvControlSvc.exe",
                     "RvControl.exe",
+                    "RvControlSvc.exe",
                 ],
             )
         })
         .or(radmin_svc_exe);
-    let (radmin_adapter_seen, radmin_ip) = find_adapter_ip(&adapters, &["radmin", "famatech"]);
-    let radmin_running = !radmin_procs.is_empty() || radmin_ip.is_some();
+    let (radmin_adapter_seen, radmin_adapter_ip) = find_adapter_ip(&adapters, &["radmin", "famatech"]);
+    let radmin_running = eval_radmin_running(
+        win_radmin_power_on(),
+        !radmin_procs.is_empty(),
+        radmin_adapter_ip.is_some(),
+    );
+    let radmin_ip = if radmin_running { radmin_adapter_ip } else { None };
     let radmin_installed = radmin_running || radmin_adapter_seen || radmin_exec.is_some();
 
     vec![

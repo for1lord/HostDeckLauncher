@@ -2371,6 +2371,12 @@ mod tests {
             crate::core::server_mgr::find_adapter_ip(&sim_adapters, &["zerotier"]),
             (true, Some("10.147.20.42".into()))
         );
+        use crate::core::server_mgr::eval_radmin_running;
+        assert!(!eval_radmin_running(Some(false), true, true));
+        assert!(eval_radmin_running(Some(true), false, true));
+        assert!(eval_radmin_running(Some(true), true, false));
+        assert!(!eval_radmin_running(None, false, true));
+        assert!(eval_radmin_running(None, true, false));
         #[cfg(windows)]
         {
             let adapters = crate::core::sys_win::win_list_adapter_ips();

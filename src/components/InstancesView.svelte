@@ -182,7 +182,7 @@
       opts.push({ label: `WAN (${wanIp}:${companionServer.port})`, addr: `${wanIp}:${companionServer.port}` });
     }
     for (const t of tunnels) {
-      if (t.address) {
+      if (t.running && t.address) {
         opts.push({ label: `${t.name} (${t.address}:${companionServer.port})`, addr: `${t.address}:${companionServer.port}` });
       }
     }

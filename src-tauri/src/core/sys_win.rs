@@ -230,6 +230,7 @@ mod imp {
     const KEY_WOW64_32KEY: Dword = 0x0200;
     const REG_SZ: Dword = 1;
     const REG_EXPAND_SZ: Dword = 2;
+    const REG_DWORD: Dword = 4;
     const ERROR_BUFFER_OVERFLOW: Dword = 111;
 
     const PROCESS_QUERY_INFORMATION: Dword = 0x0400;
@@ -510,6 +511,50 @@ mod imp {
         let res = reg_read_string_from_key(hkey, value_name);
         unsafe { RegCloseKey(hkey) };
         res
+    }
+
+    fn reg_read_dword(root: isize, subkey: &str, value_name: &str, sam: Dword) -> Option<u32> {
+        let sub_w = to_wide_z(subkey);
+        let mut hkey: isize = 0;
+        if unsafe { RegOpenKeyExW(root, sub_w.as_ptr(), 0, sam, &mut hkey) } != 0 {
+            return None;
+        }
+        let val_w = to_wide_z(value_name);
+        let mut reg_type: Dword = 0;
+        let mut data: Dword = 0;
+        let mut cb: Dword = std::mem::size_of::<Dword>() as Dword;
+        let st = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                (&mut data as *mut Dword).cast::<u8>(),
+                &mut cb,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if st == 0 && reg_type == REG_DWORD {
+            Some(data)
+        } else {
+            None
+        }
+    }
+
+    /// Reads Radmin VPN's `PowerOn` flag (`1` when connected/enabled, `0` when turned off).
+    /// `RvControlSvc.exe` keeps running as a Windows service even when the user closes Radmin VPN.
+    pub fn win_radmin_power_on() -> Option<bool> {
+        for sam in [KEY_READ | KEY_WOW64_32KEY, KEY_READ | KEY_WOW64_64KEY] {
+            if let Some(v) = reg_read_dword(
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\Famatech\\RadminVPN\\1.0",
+                "PowerOn",
+                sam,
+            ) {
+                return Some(v != 0);
+            }
+        }
+        None
     }
 
     /// Looks up a Windows Service's executable path from `SYSTEM\CurrentControlSet\Services\<name>`.
@@ -827,6 +872,7 @@ mod imp {
     pub fn win_find_install_dirs(_direct_reg_paths: &[&str], _uninstall_keywords_lower: &[&str]) -> Vec<PathBuf> {
         Vec::new()
     }
+    pub fn win_radmin_power_on() -> Option<bool> { None }
     pub fn win_list_adapter_ips() -> Vec<WinAdapterIp> { Vec::new() }
     pub fn create_desktop_shortcut(
         _name: &str,
