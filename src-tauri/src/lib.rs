@@ -1910,4 +1910,44 @@ mod tests {
         assert_eq!(neoforge_mc_version("26.2.0.95-beta"), None);
         assert_eq!(neoforge_mc_version("0.25w14craftmine.3-beta"), None);
     }
+
+    #[test]
+    fn client_only_detection_keeps_libraries_and_reads_provides() {
+        let tmp = std::env::temp_dir().join(format!("hd-test-client-mod-{}", uuid::Uuid::new_v4().simple()));
+        let mods = tmp.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+
+        let make_jar = |fname: &str, json_str: &str| {
+            let f = std::fs::File::create(mods.join(fname)).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(json_str.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        };
+
+        // cloth-config style: no `environment`, only `client` entrypoint, `provides: ["cloth-config2"]`
+        make_jar(
+            "cloth-config.jar",
+            r#"{"id":"cloth-config","entrypoints":{"client":["Example"]},"provides":["cloth-config2"],"custom":{"modmenu":{"badges":["library"]}}}"#,
+        );
+        // YACL style: explicit `environment: "*"` with only `client` entrypoint
+        make_jar(
+            "yacl.jar",
+            r#"{"id":"yet_another_config_lib_v3","environment":"*","entrypoints":{"client":["Platform"]}}"#,
+        );
+        // Genuine client-only mod
+        make_jar(
+            "sodium.jar",
+            r#"{"id":"sodium","environment":"client","entrypoints":{"client":["Sodium"]},"provides":["sodium-alias"]}"#,
+        );
+
+        assert!(!crate::core::catalog::is_client_only_mod(&tmp, "cloth-config.jar"));
+        assert!(!crate::core::catalog::is_client_only_mod(&tmp, "yacl.jar"));
+        assert!(crate::core::catalog::is_client_only_mod(&tmp, "sodium.jar"));
+
+        let (ids, _) = crate::core::catalog::read_fabric_id_and_deps(&mods.join("sodium.jar")).unwrap();
+        assert_eq!(ids, vec!["sodium".to_owned(), "sodium-alias".to_owned()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

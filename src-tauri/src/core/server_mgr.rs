@@ -231,7 +231,7 @@ impl ServerManager {
         if src_mods.is_dir() {
             let inst_meta = load_content_meta(&mc_dir);
             let mut srv_meta = HashMap::new();
-            let mut candidates: Vec<(String, std::path::PathBuf, bool, Option<(String, Vec<String>)>)> = Vec::new();
+            let mut candidates: Vec<(String, std::path::PathBuf, bool, Option<(Vec<String>, Vec<String>)>)> = Vec::new();
             if let Ok(rd) = fs::read_dir(&src_mods) {
                 for ent in rd.flatten() {
                     let p = ent.path();
@@ -248,13 +248,18 @@ impl ServerManager {
                 }
             }
 
-            // Transitive closure: any mod that depends on a client-only mod (e.g. IrisSearch -> iris)
-            // is also effectively client-only and must be skipped on the server.
-            let mut client_ids: std::collections::HashSet<String> = candidates
-                .iter()
-                .filter(|(_, _, co, _)| *co)
-                .filter_map(|(_, _, _, info)| info.as_ref().map(|(id, _)| id.clone()))
-                .collect();
+            // Transitive closure: any mod that depends on a client-only mod (including its `provides`
+            // aliases) is also skipped so dedicated server never fails on missing client dependencies.
+            let mut client_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for (_, _, co, info) in &candidates {
+                if *co {
+                    if let Some((ids, _)) = info {
+                        for id in ids {
+                            client_ids.insert(id.clone());
+                        }
+                    }
+                }
+            }
 
             loop {
                 let mut changed = false;
@@ -262,11 +267,13 @@ impl ServerManager {
                     if *co {
                         continue;
                     }
-                    if let Some((id, deps)) = info {
+                    if let Some((ids, deps)) = info {
                         if deps.iter().any(|d| client_ids.contains(d)) {
                             *co = true;
-                            if client_ids.insert(id.clone()) {
-                                changed = true;
+                            for id in ids {
+                                if client_ids.insert(id.clone()) {
+                                    changed = true;
+                                }
                             }
                         }
                     }

@@ -462,15 +462,12 @@ pub fn delete_installed_file(root: &Path, project_type: &str, file: &str) -> Res
     Ok(())
 }
 
-/// Checks whether a mod JAR is client-only (so companion server sync can automatically skip Sodium/Iris/etc.).
+/// Checks whether a mod JAR is explicitly client-only (so companion server sync skips Sodium/Iris/etc.).
+///
+/// NOTE: Never treat missing `entrypoints.main` as client-only — libraries like `cloth-config` or
+/// `YetAnotherConfigLib` often expose only a `client`/config entrypoint while still being required
+/// on dedicated servers!
 pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
-    let meta = load_content_meta(root);
-    let base = file.strip_suffix(".disabled").unwrap_or(file);
-    if let Some(rec) = meta.get(base) {
-        if rec.server_side.as_deref() == Some("unsupported") {
-            return true;
-        }
-    }
     let path = root.join("mods").join(file);
     if let Ok(f) = fs::File::open(&path) {
         if let Ok(mut za) = zip::ZipArchive::new(f) {
@@ -479,32 +476,21 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
                 let mut s = String::new();
                 if ent.read_to_string(&mut s).is_ok() {
                     if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                        if v.get("environment")
-                            .and_then(|e| e.as_str())
-                            .map(|e| e.eq_ignore_ascii_case("client"))
-                            .unwrap_or(false)
-                        {
-                            return true;
-                        }
-                        if let Some(ep) = v.get("entrypoints").and_then(|e| e.as_object()) {
-                            let has_client = ep
-                                .get("client")
-                                .and_then(|a| a.as_array())
-                                .map(|a| !a.is_empty())
-                                .unwrap_or(false);
-                            let has_main = ep
-                                .get("main")
-                                .and_then(|a| a.as_array())
-                                .map(|a| !a.is_empty())
-                                .unwrap_or(false);
-                            let has_server = ep
-                                .get("server")
-                                .and_then(|a| a.as_array())
-                                .map(|a| !a.is_empty())
-                                .unwrap_or(false);
-                            if has_client && !has_main && !has_server {
+                        if let Some(env_str) = v.get("environment").and_then(|e| e.as_str()) {
+                            if env_str.eq_ignore_ascii_case("client") {
                                 return true;
                             }
+                            if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
+                                return false;
+                            }
+                        }
+                        // Libraries (cloth-config, etc.) often omit `environment` and have no `main`
+                        if v.pointer("/custom/modmenu/badges")
+                            .and_then(|b| b.as_array())
+                            .map(|arr| arr.iter().any(|x| x.as_str() == Some("library")))
+                            .unwrap_or(false)
+                        {
+                            return false;
                         }
                     }
                 }
@@ -513,12 +499,13 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
                 let mut s = String::new();
                 if ent.read_to_string(&mut s).is_ok() {
                     if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                        if v.pointer("/minecraft/environment")
-                            .and_then(|e| e.as_str())
-                            .map(|e| e.eq_ignore_ascii_case("client"))
-                            .unwrap_or(false)
-                        {
-                            return true;
+                        if let Some(env_str) = v.pointer("/minecraft/environment").and_then(|e| e.as_str()) {
+                            if env_str.eq_ignore_ascii_case("client") {
+                                return true;
+                            }
+                            if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -531,16 +518,44 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
                         if compact.contains("clientSideOnly=true") {
                             return true;
                         }
+                        if compact.contains("clientSideOnly=false") {
+                            return false;
+                        }
                     }
                 }
             }
         }
     }
+
+    let meta = load_content_meta(root);
+    let base = file.strip_suffix(".disabled").unwrap_or(file);
+    if let Some(rec) = meta.get(base) {
+        if rec.server_side.as_deref() == Some("unsupported") {
+            return true;
+        }
+    }
     false
 }
 
-/// Reads `(mod_id, required_dependency_ids)` from `fabric.mod.json` inside a mod JAR, if present.
-pub fn read_fabric_id_and_deps(jar_path: &Path) -> Option<(String, Vec<String>)> {
+fn is_system_mod_id(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft"
+            | "java"
+            | "fabricloader"
+            | "fabric-loader"
+            | "fabric"
+            | "fabric-api"
+            | "quilt_loader"
+            | "quilt_base"
+            | "forge"
+            | "neoforge"
+            | "mixinextras"
+    )
+}
+
+/// Reads `(provided_ids, required_dependency_ids)` from `fabric.mod.json` inside a mod JAR, if present.
+pub fn read_fabric_id_and_deps(jar_path: &Path) -> Option<(Vec<String>, Vec<String>)> {
     let f = fs::File::open(jar_path).ok()?;
     let mut za = zip::ZipArchive::new(f).ok()?;
     let mut ent = za.by_name("fabric.mod.json").ok()?;
@@ -548,13 +563,30 @@ pub fn read_fabric_id_and_deps(jar_path: &Path) -> Option<(String, Vec<String>)>
     let mut s = String::new();
     ent.read_to_string(&mut s).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
-    let id = v.get("id")?.as_str()?.to_owned();
+    let mut ids = Vec::new();
+    if let Some(id) = v.get("id").and_then(|s| s.as_str()) {
+        if !is_system_mod_id(id) {
+            ids.push(id.to_owned());
+        }
+    }
+    for prov in v.get("provides").and_then(|p| p.as_array()).into_iter().flatten() {
+        if let Some(p) = prov.as_str() {
+            if !is_system_mod_id(p) && !ids.iter().any(|x| x == p) {
+                ids.push(p.to_owned());
+            }
+        }
+    }
     let deps = v
         .get("depends")
         .and_then(|d| d.as_object())
-        .map(|obj| obj.keys().cloned().collect())
+        .map(|obj| {
+            obj.keys()
+                .filter(|k| !is_system_mod_id(k.as_str()))
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
-    Some((id, deps))
+    Some((ids, deps))
 }
 
 pub fn sanitize_filename(raw: &str) -> String {
