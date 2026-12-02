@@ -1092,11 +1092,13 @@ pub fn run() {
 mod tests {
     use crate::core::auth::offline_uuid;
     use crate::core::java::parse_java_major;
-    use crate::core::mc_meta::maven_coords_to_relpath;
+    use crate::core::launch::ensure_native_paths;
+    use crate::core::mc_meta::{classpath_artifact, maven_coords_to_relpath, merge_dedup_classpath};
     use crate::core::worlds::{parse_level_dat, NbtVal};
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::io::Write;
+    use std::path::PathBuf;
 
     #[test]
     fn offline_uuid_is_deterministic_v3() {
@@ -1240,5 +1242,118 @@ mod tests {
             "--userProperties", "{}",
             "--userType", "legacy",
         ]);
+    }
+
+    #[test]
+    fn classpath_keeps_lwjgl_classes_next_to_natives_jars() {
+        // 1.20.1 on Windows: `lwjgl-3.3.1.jar` holds the Java classes, the three `natives-windows*`
+        // jars hold only DLLs. Deduplicating by artifact alone kept just the x86 one, so the client
+        // started without `org.lwjgl.system.MemoryUtil` (NoClassDefFoundError in RenderSystem).
+        let lib = |rel: &str| PathBuf::from("D:/HostDeckData/libraries").join(rel);
+        let cp = vec![
+            lib("org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1.jar"),
+            lib("org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-windows.jar"),
+            lib("org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-windows-arm64.jar"),
+            lib("org/lwjgl/lwjgl/3.3.1/lwjgl-3.3.1-natives-windows-x86.jar"),
+        ];
+        assert_eq!(merge_dedup_classpath(&cp), cp);
+    }
+
+    #[test]
+    fn classpath_keeps_forge_universal_and_client_jars() {
+        let lib = |rel: &str| PathBuf::from("C:/mc/libraries").join(rel);
+        let cp = vec![
+            lib("net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-universal.jar"),
+            lib("net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-client.jar"),
+        ];
+        assert_eq!(merge_dedup_classpath(&cp), cp);
+    }
+
+    #[test]
+    fn classpath_dedup_prefers_loader_build_of_same_artifact() {
+        let lib = |rel: &str| PathBuf::from("C:/mc/libraries").join(rel);
+        let loader_asm = lib("org/ow2/asm/asm/9.6/asm-9.6.jar");
+        let vanilla_asm = lib("org/ow2/asm/asm/9.5/asm-9.5.jar");
+        // Profile (loader) libraries are listed first and must win over the vanilla build.
+        assert_eq!(
+            merge_dedup_classpath(&[loader_asm.clone(), vanilla_asm.clone()]),
+            vec![loader_asm]
+        );
+        // Exact duplicates still collapse to a single entry.
+        assert_eq!(
+            merge_dedup_classpath(&[vanilla_asm.clone(), vanilla_asm.clone()]),
+            vec![vanilla_asm]
+        );
+    }
+
+    #[test]
+    fn natives_only_libraries_have_no_classpath_jar() {
+        // 1.8.9: jinput-platform / twitch-platform list only natives classifiers. Guessing a main
+        // jar from the name made the launcher request a file the JSON never mentions.
+        let natives_only: serde_json::Value = serde_json::from_str(
+            r#"{
+                "downloads": {"classifiers": {"natives-windows": {"path": "net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-windows.jar", "url": "https://libraries.minecraft.net/net/java/jinput/jinput-platform/2.0.5/jinput-platform-2.0.5-natives-windows.jar"}}},
+                "extract": {"exclude": ["META-INF/"]},
+                "name": "net.java.jinput:jinput-platform:2.0.5",
+                "natives": {"windows": "natives-windows"}
+            }"#,
+        )
+        .unwrap();
+        assert!(classpath_artifact(&natives_only).is_none());
+
+        let with_artifact: serde_json::Value = serde_json::from_str(
+            r#"{
+                "downloads": {"artifact": {"path": "org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar"}},
+                "name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            classpath_artifact(&with_artifact).unwrap()["path"],
+            "org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar"
+        );
+
+        let named_classifier: serde_json::Value = serde_json::from_str(
+            r#"{
+                "downloads": {"classifiers": {"universal": {"path": "net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-universal.jar"}}},
+                "name": "net.minecraftforge:forge:1.12.2-14.23.5.2860:universal"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            classpath_artifact(&named_classifier).unwrap()["path"],
+            "net/minecraftforge/forge/1.12.2-14.23.5.2860/forge-1.12.2-14.23.5.2860-universal.jar"
+        );
+    }
+
+    #[test]
+    fn legacy_jvm_args_get_native_library_path() {
+        // 1.8.9 has no arguments.jvm: the launcher has to add -Djava.library.path itself.
+        let mut jvm = vec!["-Xmx2G".to_owned()];
+        ensure_native_paths(&mut jvm, "C:/HostDeckData/versions/1.8.9/natives");
+        assert!(jvm
+            .iter()
+            .any(|a| a == "-Djava.library.path=C:/HostDeckData/versions/1.8.9/natives"));
+
+        // 1.20.1 already passes it - it must not be duplicated.
+        let mut jvm = vec!["-Djava.library.path=C:/HostDeckData/versions/1.20.1/natives".to_owned()];
+        ensure_native_paths(&mut jvm, "C:/HostDeckData/versions/1.20.1/natives");
+        assert_eq!(
+            jvm.iter().filter(|a| a.starts_with("-Djava.library.path=")).count(),
+            1
+        );
+
+        // 26.x: sub-directories of the natives dir are created up front.
+        let tmp = std::env::temp_dir().join(format!("hd-test-natives-{}", uuid::Uuid::new_v4().simple()));
+        let natives = tmp.to_string_lossy().into_owned();
+        let mut jvm = vec![
+            format!("-Djava.library.path={natives}/java"),
+            format!("-Dorg.lwjgl.system.SharedLibraryExtractPath={natives}/lwjgl"),
+            "-Dfile.encoding=UTF-8".to_owned(),
+        ];
+        ensure_native_paths(&mut jvm, &natives);
+        assert!(tmp.join("java").is_dir());
+        assert!(tmp.join("lwjgl").is_dir());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

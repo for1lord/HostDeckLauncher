@@ -4,7 +4,7 @@ use crate::core::java::emit_progress;
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -316,7 +316,12 @@ pub async fn prepare_client_files(
         if !eval_rules(lib.get("rules"), &features) {
             continue;
         }
-        if let Some(art) = lib.pointer("/downloads/artifact") {
+        // Classpath jar: the main artifact, or the classifier the library name asks for explicitly
+        // (e.g. `net.minecraftforge:forge:1.12.2-...:universal`). An entry that only carries natives
+        // in `downloads.classifiers` (`lwjgl-platform`, `jinput-platform`, `twitch-platform` in
+        // 1.7.10-1.12.2) has no classpath jar at all - those natives are extracted below, and
+        // guessing a main jar from the name only risks a 404.
+        if let Some(art) = classpath_artifact(lib) {
             let rel = art["path"]
                 .as_str()
                 .map(|s| s.to_owned())
@@ -337,24 +342,27 @@ pub async fn prepare_client_files(
                     classpath.push(dest);
                 }
             }
-        } else if let Some(name) = lib.get("name").and_then(|v| v.as_str()) {
-            if let Some(rel_path) = maven_coords_to_relpath(name) {
-                let dest = find_existing_lib(dirs, extra_lib_roots, &rel_path)
-                    .unwrap_or_else(|| dirs.libraries.join(&rel_path));
-                if !dest.is_file() {
-                    let base = lib
-                        .get("url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("https://libraries.minecraft.net/");
-                    let base_trim = base.trim_end_matches('/');
-                    tasks.push(DownloadTask {
-                        url: format!("{base_trim}/{rel_path}"),
-                        dest: dest.clone(),
-                        sha1: lib.get("sha1").and_then(|v| v.as_str()).map(|s| s.to_owned()),
-                    });
-                }
-                if seen_cp.insert(dest.clone()) {
-                    classpath.push(dest);
+        } else if lib.get("downloads").is_none() {
+            // "name + url" form used by Fabric / Quilt / Forge profiles
+            if let Some(name) = lib.get("name").and_then(|v| v.as_str()) {
+                if let Some(rel_path) = maven_coords_to_relpath(name) {
+                    let dest = find_existing_lib(dirs, extra_lib_roots, &rel_path)
+                        .unwrap_or_else(|| dirs.libraries.join(&rel_path));
+                    if !dest.is_file() {
+                        let base = lib
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("https://libraries.minecraft.net/");
+                        let base_trim = base.trim_end_matches('/');
+                        tasks.push(DownloadTask {
+                            url: format!("{base_trim}/{rel_path}"),
+                            dest: dest.clone(),
+                            sha1: lib.get("sha1").and_then(|v| v.as_str()).map(|s| s.to_owned()),
+                        });
+                    }
+                    if seen_cp.insert(dest.clone()) {
+                        classpath.push(dest);
+                    }
                 }
             }
         }
@@ -521,6 +529,26 @@ pub async fn prepare_client_files(
     })
 }
 
+/// The jar a library entry contributes to the classpath: its main artifact, or the classifier its
+/// name asks for explicitly (e.g. `net.minecraftforge:forge:1.12.2-...:universal`).
+///
+/// Returns `None` for entries that only carry natives in `downloads.classifiers`
+/// (`lwjgl-platform`, `jinput-platform`, `twitch-platform` in 1.7.10-1.12.2): the official launcher
+/// puts nothing of theirs on the classpath, and guessing a main jar from the name only risks a 404.
+pub(crate) fn classpath_artifact(lib: &Value) -> Option<&Value> {
+    if let Some(art) = lib.pointer("/downloads/artifact") {
+        return Some(art);
+    }
+    let classifiers = lib.pointer("/downloads/classifiers")?;
+    let wanted = lib
+        .get("name")
+        .and_then(|v| v.as_str())
+        .and_then(|n| n.split(':').nth(3))
+        .map(|c| c.split('@').next().unwrap_or(c))
+        .filter(|c| !c.is_empty())?;
+    classifiers.get(wanted)
+}
+
 fn find_existing_lib(dirs: &AppDirs, extra_roots: &[PathBuf], rel: &str) -> Option<PathBuf> {
     for r in extra_roots {
         let p = r.join(rel);
@@ -535,20 +563,58 @@ fn find_existing_lib(dirs: &AppDirs, extra_roots: &[PathBuf], rel: &str) -> Opti
     None
 }
 
+/// Deduplication key for a classpath entry: `<group/artifact directory>|<classifier>`.
+///
+/// Maven layout is `<group>/<artifact>/<version>/<artifact>-<version>[-<classifier>].jar`.
+/// Jars that differ only by classifier are **not** interchangeable: `lwjgl-3.3.1.jar` holds the Java
+/// classes while `lwjgl-3.3.1-natives-windows*.jar` hold only native libraries. Deduplicating by
+/// artifact alone collapsed them into the last natives jar, so the client started without
+/// `org.lwjgl.system.MemoryUtil` (`NoClassDefFoundError` in `RenderSystem`), and Forge/NeoForge lost
+/// one of their `universal` / `client` jars the same way.
+fn classpath_dedup_key(p: &Path) -> String {
+    let file = p
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let version_dir = p.parent();
+    let version = version_dir
+        .and_then(|d| d.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let artifact_dir = version_dir
+        .and_then(|d| d.parent())
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string_lossy().into_owned());
+    let artifact = Path::new(&artifact_dir)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let stem = file.strip_suffix(".jar").unwrap_or(file.as_str());
+    let base = format!("{artifact}-{version}");
+    let classifier = if stem == base.as_str() {
+        ""
+    } else {
+        stem.strip_prefix(base.as_str())
+            .and_then(|rest| rest.strip_prefix('-'))
+            // Non-Maven layout (e.g. versions/1.20.1/1.20.1.jar): keep the whole file name so
+            // unrelated jars never share a key.
+            .unwrap_or(stem)
+    };
+
+    format!("{artifact_dir}|{classifier}")
+}
+
 pub fn merge_dedup_classpath(paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut by_key: HashMap<String, PathBuf> = HashMap::new();
-    let mut order = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<PathBuf> = Vec::with_capacity(paths.len());
     for p in paths {
-        // Deduplicate same Maven group/artifact so loader overrides vanilla ASM/Mixin cleanly
-        let key = p
-            .parent()
-            .and_then(|v| v.parent())
-            .map(|a| a.to_string_lossy().into_owned())
-            .unwrap_or_else(|| p.to_string_lossy().into_owned());
-        if !by_key.contains_key(&key) {
-            order.push(key.clone());
+        // Deduplicate same Maven group/artifact + classifier so loader overrides vanilla ASM/Mixin
+        // cleanly: `prepare_client_files` lists profile (loader) libraries first, so the first entry
+        // for a key is the loader's build and wins over the vanilla one.
+        if seen.insert(classpath_dedup_key(p)) {
+            out.push(p.clone());
         }
-        by_key.insert(key, p.clone());
     }
-    order.into_iter().filter_map(|k| by_key.remove(&k)).collect()
+    out
 }

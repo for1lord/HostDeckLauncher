@@ -59,6 +59,25 @@ fn push_rule_args(
     }
 }
 
+/// Makes sure the JVM can find the natives the launcher prepared in `natives_dir`.
+///
+/// 1.7.10-1.12.2 ship no `arguments.jvm`, so nothing points the JVM at the extracted natives and
+/// LWJGL 2 dies with "no lwjgl in java.library.path"; 1.13+ pass the argument themselves. 26.x point
+/// java.library.path / jna.tmpdir / the LWJGL extract path / the Netty workdir at sub-directories of
+/// the natives dir, which have to exist before those libraries write into them.
+pub(crate) fn ensure_native_paths(jvm: &mut Vec<String>, natives_dir: &str) {
+    if !jvm.iter().any(|a| a.starts_with("-Djava.library.path=")) {
+        jvm.push(format!("-Djava.library.path={natives_dir}"));
+    }
+    for arg in jvm.iter() {
+        if let Some((_, value)) = arg.strip_prefix("-D").and_then(|a| a.split_once('=')) {
+            if value.starts_with(natives_dir) {
+                let _ = fs::create_dir_all(value);
+            }
+        }
+    }
+}
+
 pub fn append_instance_log(dirs: &AppDirs, inst_id: &str, line: &str) {
     let log_path = dirs.logs.join(format!("inst-{inst_id}.log"));
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
@@ -147,6 +166,20 @@ pub async fn launch_instance(
     sync_companion_mod(&app, &dirs, &mc_dir, &inst);
 
     let cp_list = merge_dedup_classpath(&prep.classpath);
+    // A missing classpath entry is silently ignored by the JVM and only shows up as a confusing
+    // NoClassDefFoundError / ClassNotFoundException inside the game, so fail early with a clear message.
+    let missing_libs: Vec<String> = cp_list
+        .iter()
+        .filter(|p| !p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if !missing_libs.is_empty() {
+        return Err(format!(
+            "Не найдены библиотеки для запуска ({}): {}",
+            missing_libs.len(),
+            missing_libs.join(", ")
+        ));
+    }
     let sep = if cfg!(windows) { ";" } else { ":" };
     let classpath_str = cp_list
         .iter()
@@ -209,6 +242,7 @@ pub async fn launch_instance(
         jvm.push(tok.to_owned());
     }
     push_rule_args(&prep.jvm_args, &features, &vars, &mut jvm);
+    ensure_native_paths(&mut jvm, &vars["natives_directory"]);
     // Guarantee -cp is present even for custom profiles
     if !jvm.iter().any(|a| a == "-cp" || a == "-classpath") {
         jvm.push("-cp".to_owned());
@@ -233,6 +267,17 @@ pub async fn launch_instance(
     }
 
     emit_progress(Some(&app), "launch", "Запуск Minecraft...", 100, 100, true, None);
+
+    // Diagnostics: log the JVM command line (game args are omitted on purpose - they carry the
+    // access token). The classpath in here is what to inspect when the client dies on start-up.
+    let cmd_line = format!(
+        "[HostDeck] {} {} {}",
+        java_bin.display(),
+        jvm.join(" "),
+        prep.main_class
+    );
+    append_instance_log(&dirs, &inst.id, &cmd_line);
+    let _ = app.emit("instance-log", serde_json::json!({ "id": inst.id, "line": cmd_line }));
 
     let mut cmd = Command::new(&java_bin);
     cmd.args(&jvm)
