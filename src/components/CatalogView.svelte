@@ -315,6 +315,7 @@
         versionId: versionId ?? null,
         loader: loaderFilter || null,
         mcVersion: mcFilter.trim() || null,
+        iconUrl: hit.iconUrl ?? null,
       });
       pickedProject = null;
       onCreatedInstance(rep.instance);

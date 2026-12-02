@@ -4,10 +4,11 @@ export type NavView =
   | 'catalog'
   | 'worlds'
   | 'accounts'
-  | 'network'
   | 'settings';
 
-export type ServerTab = 'overview' | 'console' | 'properties' | 'mods';
+export type InstanceTab = 'overview' | 'content' | 'logs' | 'settings';
+export type ServerTab = 'overview' | 'console' | 'properties' | 'mods' | 'network';
+export type ModSideOverride = 'auto' | 'client' | 'server' | 'both';
 export type CatalogSource = 'modrinth' | 'curseforge';
 
 export type AccountKind = 'microsoft' | 'offline';
@@ -58,6 +59,23 @@ export interface InstalledMod {
   versionNumber?: string | null;
   serverSide?: string | null;
   clientSide?: string | null;
+  iconData?: string | null;
+  sideOverride?: ModSideOverride | null;
+}
+
+export interface CrashDiagnosis {
+  hasIssue: boolean;
+  severity: 'ok' | 'warn' | 'error' | string;
+  summary: string;
+  culpritMod?: string | null;
+  suggestion: string;
+  logSource: string;
+  snippet: string;
+}
+
+export interface MclogsUploadResp {
+  id: string;
+  url: string;
 }
 
 export interface WorldInfo {
@@ -125,6 +143,7 @@ export interface ServerEntry {
   };
   cpuLimitApplied?: ServerCpuReport | null;
   cpuLimitCheck?: ServerCpuReport | null;
+  jvmArgs?: string;
 }
 
 export interface JavaRuntime {
@@ -148,6 +167,7 @@ export interface LauncherSettings {
   showTooltips: boolean;
   autoUpdateMods: boolean;
   curseforgeApiKey: string;
+  sidePanelCollapsed?: boolean;
 }
 
 export interface ProgressEvent {

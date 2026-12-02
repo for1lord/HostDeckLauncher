@@ -1,19 +1,34 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
+  import { CLIENT_JVM_PRESETS, detectJvmPresetId } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
-  import type { InstalledMod, Instance, JavaRuntime, PendingCfFile, ServerEntry } from '../lib/types';
+  import type {
+    InstalledMod,
+    Instance,
+    InstanceTab,
+    JavaRuntime,
+    ModSideOverride,
+    PendingCfFile,
+    ServerEntry,
+    TunnelInfo,
+  } from '../lib/types';
+  import CrashBanner from './CrashBanner.svelte';
 
   interface Props {
     instance: Instance | null;
+    allInstances: Instance[];
     autoUpdateMods?: boolean;
     pendingRefreshTick?: number;
     dragHovering?: boolean;
     companionServer: ServerEntry | null;
+    lanIp: string;
     javas: JavaRuntime[];
     logs: string;
     onClearLogs: () => void;
     onRefreshInstance: (inst: Instance) => void;
+    onAddedInstance: (inst: Instance) => void;
     onDeleted: (id: string) => void;
     onSyncedCompanion: (instId: string, srv: ServerEntry, synced: number, skipped: number) => void;
     onOpenCreateModal: () => void;
@@ -25,14 +40,17 @@
 
   let {
     instance,
+    allInstances,
     autoUpdateMods = false,
     pendingRefreshTick = 0,
     dragHovering = false,
     companionServer,
+    lanIp,
     javas,
     logs,
     onClearLogs,
     onRefreshInstance,
+    onAddedInstance,
     onDeleted,
     onSyncedCompanion,
     onOpenCreateModal,
@@ -42,23 +60,73 @@
     onToast,
   }: Props = $props();
 
+  let activeTab = $state<InstanceTab>('overview');
   let draft = $state<Instance | null>(null);
+  let jvmPreset = $state('default');
   let saving = $state(false);
   let syncing = $state(false);
   let exporting = $state(false);
+  let cloning = $state(false);
   let confirmDelete = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
-  let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack' | 'modpack'>('mod');
+  let moreMenuOpen = $state(false);
+
+  // Content & mods
+  let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
+  let contentSearch = $state('');
   let installed = $state<InstalledMod[]>([]);
   let loadingContent = $state(false);
+  let selectedFiles = $state<string[]>([]);
+  let batchBusy = $state(false);
+
+  // CurseForge manual queue
   let pendingCf = $state<PendingCfFile[]>([]);
   let collectingPending = $state(false);
   let queueActive = $state(false);
   let queueCurrentFileId = $state<number | null>(null);
   let autoScanBusy = false;
 
+  // 50/50 Bisect state
+  let bisectActive = $state(false);
+  let bisectStep = $state(1);
+  let bisectSuspects = $state<string[]>([]);
+  let bisectTestHalf = $state<string[]>([]);
+  let bisectRestHalf = $state<string[]>([]);
+  let bisectOrigDisabled = $state<string[]>([]);
+  let bisectCulprit = $state<string | null>(null);
+
+  // Template transfer & modals
+  let tplSourceId = $state('');
+  let tplOptions = $state(true);
+  let tplServers = $state(true);
+  let copyingTpl = $state(false);
+  let friendModalOpen = $state(false);
+  let friendEmbedServer = $state(true);
+  let friendAddrChoice = $state('');
+  let tunnels = $state<TunnelInfo[]>([]);
+  let shortcutModalOpen = $state(false);
+  let shortcutQuickPlay = $state(true);
+
+  let prevInstId = '';
+
   $effect(() => {
-    draft = instance ? { ...instance } : null;
+    const inst = instance;
+    draft = inst ? { ...inst } : null;
+    jvmPreset = detectJvmPresetId(inst?.jvmArgs, CLIENT_JVM_PRESETS);
+    if ((inst?.id ?? '') !== prevInstId) {
+      prevInstId = inst?.id ?? '';
+      untrack(() => {
+        moreMenuOpen = false;
+        selectedFiles = [];
+        bisectActive = false;
+        bisectCulprit = null;
+        queueActive = false;
+        queueCurrentFileId = null;
+        confirmDelete = false;
+        const other = allInstances.find((x) => x.id !== prevInstId);
+        if (other && !tplSourceId) tplSourceId = other.id;
+      });
+    }
   });
 
   $effect(() => {
@@ -71,26 +139,13 @@
       return;
     }
     loadPendingCf(id);
-    if (pt === 'modpack') {
-      installed = [];
-      return;
-    }
     loadContent(id, pt);
   });
 
   $effect(() => {
-    if (!instance?.id) {
-      queueActive = false;
-      queueCurrentFileId = null;
-    }
-  });
-
-  // Авто-сканирование Downloads каждые 2.5с и при возврате фокуса, пока есть pendingCf
-  $effect(() => {
     const id = instance?.id;
     const hasPending = pendingCf.length > 0;
     if (!id || !hasPending) return;
-
     const runAutoScan = () => {
       void collectFromDownloads(true);
     };
@@ -102,11 +157,53 @@
     };
   });
 
+  let filteredInstalled = $derived.by(() => {
+    const q = contentSearch.trim().toLowerCase();
+    if (!q) return installed;
+    return installed.filter(
+      (x) =>
+        x.file.toLowerCase().includes(q) ||
+        (x.title ?? '').toLowerCase().includes(q)
+    );
+  });
+
+  let otherInstances = $derived(allInstances.filter((x) => x.id !== instance?.id));
+
+  let friendAddrOptions = $derived.by(() => {
+    if (!companionServer) return [];
+    const opts: { label: string; addr: string }[] = [];
+    for (const t of tunnels) {
+      if (t.address) {
+        opts.push({ label: `${t.name} (${t.address}:${companionServer.port})`, addr: `${t.address}:${companionServer.port}` });
+      }
+    }
+    opts.push({ label: `LAN (${lanIp}:${companionServer.port})`, addr: `${lanIp}:${companionServer.port}` });
+    return opts;
+  });
+
+  function formatPlayTime(sec: number): string {
+    const m = Math.floor(sec / 60);
+    const h = Math.floor(m / 60);
+    return h > 0 ? `${h}ч ${m % 60}м` : `${m}м`;
+  }
+
   async function loadPendingCf(instId: string) {
     try {
       pendingCf = await api.getPendingCfFiles(instId);
     } catch {
       pendingCf = [];
+    }
+  }
+
+  async function loadContent(instId: string, pt: string) {
+    loadingContent = true;
+    try {
+      installed = await api.listInstalledContent('instance', instId, pt);
+      selectedFiles = selectedFiles.filter((f) => installed.some((i) => i.file === f));
+    } catch {
+      installed = [];
+    } finally {
+      loadingContent = false;
     }
   }
 
@@ -119,29 +216,22 @@
       pendingCf = res.remaining;
       if (res.collected > 0) {
         onToast(`Автоперенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
-        if (contentTab !== 'modpack') {
-          await loadContent(instance.id, contentTab);
-        }
+        await loadContent(instance.id, contentTab);
         if (queueActive) {
           if (res.remaining.length === 0) {
             queueActive = false;
             queueCurrentFileId = null;
-            onToast('Все недостающие моды скачаны и установлены!', 'ok');
-          } else if (
-            queueCurrentFileId !== null &&
-            !res.remaining.some((x) => x.fileId === queueCurrentFileId)
-          ) {
+            onToast('Все недостающие моды установлены!', 'ok');
+          } else if (queueCurrentFileId !== null && !res.remaining.some((x) => x.fileId === queueCurrentFileId)) {
             const next = res.remaining[0];
             queueCurrentFileId = next.fileId;
             setTimeout(() => {
-              if (queueActive) {
-                void openPendingUrl(next.downloadUrl || next.pageUrl);
-              }
+              if (queueActive) void openPendingUrl(next.downloadUrl || next.pageUrl);
             }, 400);
           }
         }
       } else if (!silent) {
-        onToast('В папке «Загрузки» (Downloads) пока нет совпадающих файлов', 'info');
+        onToast('В папке Downloads пока нет совпадающих файлов', 'info');
       }
     } catch (e) {
       if (!silent) onToast(String(e), 'err');
@@ -167,9 +257,8 @@
     }
     if (pendingCf.length === 0) return;
     queueActive = true;
-    const first = pendingCf[0];
-    queueCurrentFileId = first.fileId;
-    await openPendingUrl(first.downloadUrl || first.pageUrl);
+    queueCurrentFileId = pendingCf[0].fileId;
+    await openPendingUrl(pendingCf[0].downloadUrl || pendingCf[0].pageUrl);
   }
 
   async function dismissPending() {
@@ -178,38 +267,6 @@
     queueCurrentFileId = null;
     await api.dismissPendingCfFiles(instance.id);
     pendingCf = [];
-  }
-
-  async function loadContent(instId: string, pt: string) {
-    loadingContent = true;
-    try {
-      installed = await api.listInstalledContent('instance', instId, pt);
-    } catch {
-      installed = [];
-    } finally {
-      loadingContent = false;
-    }
-  }
-
-  function formatPlayTime(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const h = Math.floor(m / 60);
-    if (h > 0) return `${h}ч ${m % 60}м`;
-    return `${m}м`;
-  }
-
-  async function saveSettings() {
-    if (!draft) return;
-    saving = true;
-    try {
-      const updated = await api.updateInstance(draft);
-      onRefreshInstance(updated);
-      onToast('Настройки инстанса сохранены', 'ok');
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      saving = false;
-    }
   }
 
   async function launch(quickServerId?: number | null) {
@@ -226,10 +283,7 @@
       }
       await api.launchInstance(instance.id, quickServerId ?? null);
       onRefreshInstance({ ...instance, status: 'running' });
-      onToast(
-        quickServerId ? 'Запуск Minecraft с входом на встроенный сервер...' : 'Minecraft запущен',
-        'ok'
-      );
+      onToast(quickServerId ? 'Запуск с входом на сервер...' : 'Minecraft запущен', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
     }
@@ -248,18 +302,79 @@
     }
   }
 
-  async function exportPack() {
+  async function openFriendExport() {
+    moreMenuOpen = false;
+    friendModalOpen = true;
+    friendEmbedServer = Boolean(companionServer);
+    try {
+      tunnels = await api.detectTunnels();
+    } catch {
+      tunnels = [];
+    }
+    const firstAddr = friendAddrOptions[0]?.addr ?? '';
+    friendAddrChoice = firstAddr;
+  }
+
+  async function submitFriendExport() {
     if (!instance) return;
     exporting = true;
     try {
       const dest = await api.pickExportMrpack(instance.name);
       if (!dest) return;
-      const outPath = await api.exportModpack(instance.id, dest);
-      onToast(`Сборка экспортирована: ${outPath}`, 'ok');
+      const addr = friendEmbedServer && friendAddrChoice.trim() ? friendAddrChoice.trim() : null;
+      const sname = companionServer?.name ?? instance.name;
+      const outPath = await api.exportModpack(instance.id, dest, sname, addr);
+      friendModalOpen = false;
+      onToast(addr ? `Пакет для друга сохранён (с servers.dat): ${outPath}` : `Сборка экспортирована: ${outPath}`, 'ok');
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
       exporting = false;
+    }
+  }
+
+  async function cloneProfile() {
+    if (!instance || cloning) return;
+    moreMenuOpen = false;
+    cloning = true;
+    try {
+      const cloned = await api.cloneInstance(instance.id, `${instance.name} (Копия)`, false);
+      onAddedInstance(cloned);
+      onToast(`Профиль клонирован: «${cloned.name}»`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      cloning = false;
+    }
+  }
+
+  async function createShortcut() {
+    if (!instance) return;
+    try {
+      const qp = shortcutQuickPlay && companionServer ? companionServer.id : null;
+      const path = await api.createDesktopShortcut(instance.id, qp);
+      shortcutModalOpen = false;
+      onToast(`Ярлык создан: ${path}`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openInstanceFolder() {
+    if (!instance) return;
+    moreMenuOpen = false;
+    try {
+      await api.listWorlds(instance.id);
+      const worlds = await api.listAllWorlds();
+      const firstPath = worlds.find((w) => w.sourceId === instance.id && w.path)?.path;
+      if (firstPath) {
+        const up = firstPath.replace(/[\\/]+saves[\\/]+[^\\/]+$/i, '');
+        await api.openExternalTarget(up);
+      } else {
+        await api.openDataDir();
+      }
+    } catch {
+      await api.openDataDir();
     }
   }
 
@@ -268,19 +383,78 @@
     if (!confirmDelete) {
       confirmDelete = true;
       if (deleteTimer) clearTimeout(deleteTimer);
-      deleteTimer = setTimeout(() => {
-        confirmDelete = false;
-      }, 3000);
-      onToast('Нажмите ещё раз, чтобы подтвердить удаление профиля', 'info');
+      deleteTimer = setTimeout(() => (confirmDelete = false), 3000);
+      onToast('Нажмите «Удалить» в меню ещё раз для подтверждения', 'info');
       return;
     }
     confirmDelete = false;
+    moreMenuOpen = false;
     try {
       await api.deleteInstance(instance.id);
       onDeleted(instance.id);
-      onToast('Инстанс удалён', 'ok');
+      onToast('Профиль удалён', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
+    }
+  }
+
+  async function saveSettings() {
+    if (!draft) return;
+    saving = true;
+    try {
+      const updated = await api.updateInstance(draft);
+      onRefreshInstance(updated);
+      onToast('Настройки профиля сохранены', 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      saving = false;
+    }
+  }
+
+  function applyJvmPreset(id: string) {
+    jvmPreset = id;
+    if (!draft) return;
+    const found = CLIENT_JVM_PRESETS.find((p) => p.id === id);
+    if (found && id !== 'custom') {
+      draft.jvmArgs = found.args;
+    }
+  }
+
+  async function pickIcon() {
+    if (!instance) return;
+    try {
+      const picked = await api.pickInstanceIcon();
+      if (!picked) return;
+      const updated = await api.setInstanceIcon(instance.id, picked);
+      onRefreshInstance(updated);
+      onToast('Иконка сборки обновлена', 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function clearIcon() {
+    if (!instance) return;
+    try {
+      const updated = await api.setInstanceIcon(instance.id, null);
+      onRefreshInstance(updated);
+      onToast('Иконка сброшена', 'info');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function applyTemplateFromOther() {
+    if (!instance || !tplSourceId) return;
+    copyingTpl = true;
+    try {
+      const n = await api.copyProfileTemplate(tplSourceId, instance.id, tplOptions, tplServers);
+      onToast(`Скопировано файлов конфигурации: ${n}`, n > 0 ? 'ok' : 'info');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      copyingTpl = false;
     }
   }
 
@@ -304,18 +478,121 @@
       onToast(String(e), 'err');
     }
   }
+
+  async function changeModSide(file: string, side: ModSideOverride) {
+    if (!instance) return;
+    try {
+      await api.setModSideOverride('instance', instance.id, file, side);
+      installed = installed.map((m) => (m.file === file ? { ...m, sideOverride: side } : m));
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  function toggleSelectFile(file: string) {
+    if (selectedFiles.includes(file)) {
+      selectedFiles = selectedFiles.filter((f) => f !== file);
+    } else {
+      selectedFiles = [...selectedFiles, file];
+    }
+  }
+
+  function toggleSelectAll() {
+    if (selectedFiles.length === filteredInstalled.length) {
+      selectedFiles = [];
+    } else {
+      selectedFiles = filteredInstalled.map((m) => m.file);
+    }
+  }
+
+  async function runBatch(action: 'enable' | 'disable' | 'delete') {
+    if (!instance || selectedFiles.length === 0) return;
+    batchBusy = true;
+    try {
+      if (action === 'delete') {
+        const n = await api.deleteContentBatch('instance', instance.id, contentTab, selectedFiles);
+        onToast(`Удалено файлов: ${n}`, 'info');
+      } else {
+        const n = await api.setContentEnabledBatch('instance', instance.id, contentTab, selectedFiles, action === 'enable');
+        onToast(`Обновлено файлов: ${n}`, 'ok');
+      }
+      selectedFiles = [];
+      await loadContent(instance.id, contentTab);
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      batchBusy = false;
+    }
+  }
+
+  // ---- 50/50 Bisect helper ----
+  async function startBisect() {
+    if (!instance || contentTab !== 'mod') return;
+    const enabled = installed.filter((m) => m.enabled).map((m) => m.file);
+    if (enabled.length < 2) {
+      onToast('Для поиска 50/50 нужно хотя бы 2 включённых мода', 'info');
+      return;
+    }
+    bisectOrigDisabled = installed.filter((m) => !m.enabled).map((m) => m.file);
+    bisectActive = true;
+    bisectStep = 1;
+    bisectCulprit = null;
+    await applyBisectSplit(enabled);
+  }
+
+  async function applyBisectSplit(suspects: string[]) {
+    if (!instance) return;
+    bisectSuspects = suspects;
+    if (suspects.length <= 1) {
+      bisectCulprit = suspects[0] ?? null;
+      return;
+    }
+    const mid = Math.ceil(suspects.length / 2);
+    const testHalf = suspects.slice(0, mid);
+    const restHalf = suspects.slice(mid);
+    bisectTestHalf = testHalf;
+    bisectRestHalf = restHalf;
+
+    // Enable ONLY testHalf; disable restHalf + anything else not in testHalf
+    const toDisable = installed
+      .map((m) => m.file.replace(/\.disabled$/, ''))
+      .filter((base) => !testHalf.includes(base));
+    await api.setContentEnabledBatch('instance', instance.id, 'mod', testHalf, true);
+    await api.setContentEnabledBatch('instance', instance.id, 'mod', toDisable, false);
+    await loadContent(instance.id, 'mod');
+  }
+
+  async function stepBisect(crashed: boolean) {
+    const next = crashed ? bisectTestHalf : bisectRestHalf;
+    bisectStep += 1;
+    await applyBisectSplit(next);
+  }
+
+  async function resetBisect(disableCulprit = false) {
+    if (!instance) return;
+    const origDisabledSet = new Set(bisectOrigDisabled.map((f) => f.replace(/\.disabled$/, '')));
+    const allBases = installed.map((m) => m.file.replace(/\.disabled$/, ''));
+    const enableBack = allBases.filter((b) => !origDisabledSet.has(b) && !(disableCulprit && b === bisectCulprit));
+    const disableBack = allBases.filter((b) => origDisabledSet.has(b) || (disableCulprit && b === bisectCulprit));
+    await api.setContentEnabledBatch('instance', instance.id, 'mod', enableBack, true);
+    await api.setContentEnabledBatch('instance', instance.id, 'mod', disableBack, false);
+    bisectActive = false;
+    bisectCulprit = null;
+    await loadContent(instance.id, 'mod');
+    onToast(disableCulprit ? 'Проблемный мод отключён, остальные восстановлены' : 'Исходный список модов восстановлен', 'ok');
+  }
 </script>
 
 {#if !instance || !draft}
   <div class="empty">
-    <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного инстанса</h2>
+    <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного профиля</h2>
     <p class="hint" style="max-width:440px;margin:0 auto 16px">
-      Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте готовую сборку `.mrpack`, CurseForge `.zip` или Prism.
+      Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте `.mrpack`, CurseForge `.zip` или Prism.
     </p>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
       <button type="button" class="btn-primary" onclick={onOpenCreateModal}>
         {@html ICONS.plus}
-        <span>Создать инстанс</span>
+        <span>Создать профиль</span>
       </button>
       <button type="button" class="btn-secondary" onclick={onImportArchive}>
         {@html ICONS.upload}
@@ -324,234 +601,207 @@
     </div>
   </div>
 {:else}
-  <section class="stage">
-    <div class="stage-left">
-      <div class="stage-head">
-        <div class="stage-head-left">
-          <div class="stage-emblem">{instance.loader.slice(0, 2).toUpperCase()}</div>
-          <div style="min-width:0">
-            <div class="stage-title">{instance.name}</div>
-            <div class="stage-sub">
-              Minecraft {instance.mcVersion} • {instance.loader}
-              {#if instance.loaderVersion}
-                {instance.loaderVersion}
+  <div class="srv-tabs-bar">
+    <div class="seg" style="flex:1">
+      <button type="button" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
+        Обзор
+      </button>
+      <button type="button" class:active={activeTab === 'content'} onclick={() => (activeTab = 'content')}>
+        Контент ({installed.length})
+      </button>
+      <button type="button" class:active={activeTab === 'logs'} onclick={() => (activeTab = 'logs')}>
+        Логи и краши
+      </button>
+      <button type="button" class:active={activeTab === 'settings'} onclick={() => (activeTab = 'settings')}>
+        Настройки
+      </button>
+    </div>
+  </div>
+
+  {#if activeTab === 'overview'}
+    <div class="view-scroll">
+      <div class="card">
+        <div class="stage-head">
+          <div class="stage-head-left">
+            <div class="stage-emblem">
+              {#if instance.icon}
+                <img src={instance.icon} alt={instance.name} />
+              {:else}
+                {instance.loader.slice(0, 2).toUpperCase()}
               {/if}
             </div>
-          </div>
-        </div>
-        <span
-          class="badge"
-          class:on={instance.status === 'running'}
-          class:warn={instance.status === 'preparing'}
-          class:off={instance.status === 'stopped'}
-        >
-          {instance.status === 'running'
-            ? 'Запущен'
-            : instance.status === 'preparing'
-              ? 'Подготовка'
-              : 'Остановлен'}
-        </span>
-      </div>
-
-      <div class="stats">
-        <div class="stat">
-          <div class="stat-v tnum">{(instance.ramMb / 1024).toFixed(1)} GB</div>
-          <div class="stat-l">Память</div>
-        </div>
-        <div class="stat">
-          <div class="stat-v tnum">{instance.cpuLimit}%</div>
-          <div class="stat-l">Лимит CPU</div>
-        </div>
-        <div class="stat">
-          <div class="stat-v tnum">{instance.width}×{instance.height}</div>
-          <div class="stat-l">Окно</div>
-        </div>
-        <div class="stat">
-          <div class="stat-v tnum">{formatPlayTime(instance.playTimeSec)}</div>
-          <div class="stat-l">В игре</div>
-        </div>
-      </div>
-
-      <div class="stage-actions">
-        <button
-          type="button"
-          class="btn-primary"
-          disabled={instance.status !== 'stopped'}
-          onclick={() => launch(null)}
-        >
-          {@html ICONS.play}
-          <span>{instance.status === 'running' ? 'Запущено' : 'Играть'}</span>
-        </button>
-
-        {#if companionServer}
-          <button
-            type="button"
-            class="btn-secondary"
-            disabled={instance.status !== 'stopped'}
-            onclick={() => launch(companionServer.id)}
-            data-tip="Запускает игру и сразу подключает к встроенному серверу этой сборки (QuickPlay)"
-          >
-            {@html ICONS.play}
-            <span>На сервер :{companionServer.port}</span>
-          </button>
-          <button
-            type="button"
-            class="btn-secondary"
-            data-tip="Открывает консоль, CPU/RAM и параметры привязанного сервера сборки"
-            onclick={() => onOpenServer(companionServer.id)}
-          >
-            {@html ICONS.servers}
-            <span>Настройки сервера</span>
-          </button>
-        {/if}
-
-        <button
-          type="button"
-          class="btn-secondary"
-          disabled={syncing}
-          data-tip="Ставит серверное ядро и переносит моды из этой сборки, пропуская чисто клиентские (Sodium, шейдеры и т.п.)"
-          onclick={syncCompanion}
-        >
-          {@html ICONS.sync}
-          <span>
-            {syncing
-              ? 'Синхронизация...'
-              : companionServer
-                ? 'Синхронизировать сервер'
-                : 'Создать сервер из сборки'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          class="btn-secondary"
-          disabled={exporting}
-          data-tip="Экспортирует моды, конфиги и параметры профиля в файл .mrpack для обмена"
-          onclick={exportPack}
-        >
-          {@html ICONS.download}
-          <span>{exporting ? 'Экспорт...' : 'Экспорт .mrpack'}</span>
-        </button>
-
-        <button
-          type="button"
-          class="btn-danger"
-          disabled={instance.status !== 'stopped'}
-          onclick={removeInstance}
-          data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить профиль и все его файлы'}
-          aria-label="Удалить инстанс"
-        >
-          {@html ICONS.trash}
-          {#if confirmDelete}
-            <span>Точно?</span>
-          {/if}
-        </button>
-      </div>
-    </div>
-
-    <div class="console">
-      <div class="console-head">
-        <b>Лог клиента Minecraft</b>
-        <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
-      </div>
-      <div class="console-body">
-        {logs || 'Лог клиента появится здесь сразу после запуска Minecraft...'}
-      </div>
-    </div>
-  </section>
-
-  <div class="inspector">
-    <div class="grid2">
-      <div class="card">
-        <h3>
-          <span>Параметры запуска</span>
-          <button type="button" class="btn-secondary mini" style="border-color:var(--accent-primary);color:var(--accent-primary)" disabled={saving} onclick={saveSettings}>
-            {saving ? 'Сохранение...' : 'Сохранить'}
-          </button>
-        </h3>
-
-        <div class="field">
-          <label for="instName">Название профиля</label>
-          <input id="instName" class="inp" bind:value={draft.name} />
-        </div>
-
-        <div class="field" data-tip="Максимум оперативной памяти (Xmx) для игры. Для сборок обычно хватает 4096–6144 MB">
-          <label for="instRam">
-            <span>Выделение RAM (Xmx)</span>
-            <span class="val tnum">{draft.ramMb} MB</span>
-          </label>
-          <div class="slider-row">
-            <input id="instRam" type="range" min="512" max="16384" step="256" bind:value={draft.ramMb} />
-          </div>
-        </div>
-
-        <div class="field" data-tip="Жёсткое ограничение нагрузки игры на процессор средствами ОС (Windows Job Object)">
-          <label for="instCpu">
-            <span>Ограничение CPU клиента (Job Object)</span>
-            <span class="val tnum">{draft.cpuLimit}%</span>
-          </label>
-          <div class="slider-row">
-            <input id="instCpu" type="range" min="20" max="100" step="5" bind:value={draft.cpuLimit} />
-          </div>
-        </div>
-
-        <div class="row2">
-          <div class="field">
-            <label for="instW">Ширина окна</label>
-            <input id="instW" class="inp mono" type="number" min="640" max="3840" bind:value={draft.width} />
-          </div>
-          <div class="field">
-            <label for="instH">Высота окна</label>
-            <input id="instH" class="inp mono" type="number" min="480" max="2160" bind:value={draft.height} />
-          </div>
-        </div>
-
-        <div class="field">
-          <label for="instJava">Версия Java</label>
-          <select id="instJava" class="inp" bind:value={draft.javaPath}>
-            <option value={null}>Автовыбор (Temurin по версии MC)</option>
-            {#each javas as j}
-              <option value={j.path}>{j.label} (Java {j.major})</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="field" data-tip="Дополнительные флаги Java-машины (например, -XX:+UseG1GC)">
-          <label for="instJvm">Дополнительные аргументы JVM</label>
-          <input id="instJvm" class="inp mono" placeholder="-XX:+UseG1GC" bind:value={draft.jvmArgs} />
-        </div>
-
-        <div class="switch-row" data-tip="Работает на всех версиях Minecraft и загрузчиках: Vanilla, Fabric, Quilt, Forge и NeoForge. На Fabric/Quilt устанавливается как обычный клиентский мод, на остальных запускается как встроенный Java-агент.">
-          <div>
-            <div class="sw-label">Встроенный мониторинг HostDeck</div>
-            <div class="sw-hint">
-              {draft.loader === 'fabric' || draft.loader === 'quilt'
-                ? 'Клиентский мод Fabric/Quilt: статус локального сервера и LAN IP по 127.0.0.1'
-                : 'Java-агент: мониторинг по 127.0.0.1 без установки мода, работает даже на Vanilla'}
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <div class="stage-title">{instance.name}</div>
+                <span
+                  class="badge"
+                  class:on={instance.status === 'running'}
+                  class:warn={instance.status === 'preparing'}
+                  class:off={instance.status === 'stopped'}
+                >
+                  {instance.status === 'running' ? 'Запущен' : instance.status === 'preparing' ? 'Подготовка' : 'Остановлен'}
+                </span>
+              </div>
+              <div class="stage-sub">
+                Minecraft {instance.mcVersion} • {instance.loader}
+                {#if instance.loaderVersion}
+                  {instance.loaderVersion}
+                {/if}
+              </div>
             </div>
           </div>
-          <button
-            type="button"
-            aria-label="Включить встроенный мониторинг сервера"
-            class="switch"
-            class:on={draft.companionModEnabled}
-            onclick={() => {
-              if (draft) {
-                draft.companionModEnabled = !draft.companionModEnabled;
-              }
-            }}
-          ></button>
+
+          <div class="more-menu-wrap">
+            <button
+              type="button"
+              class="btn-primary"
+              disabled={instance.status !== 'stopped'}
+              onclick={() => launch(null)}
+            >
+              {@html ICONS.play}
+              <span>{instance.status === 'running' ? 'Запущено' : 'Играть'}</span>
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              style="padding:0 10px"
+              aria-label="Дополнительные действия"
+              data-tip="Клонировать, ярлык, пакет для друга, открыть папку или удалить"
+              onclick={() => (moreMenuOpen = !moreMenuOpen)}
+            >
+              {@html ICONS.dots}
+            </button>
+
+            {#if moreMenuOpen}
+              <div class="more-menu">
+                <button type="button" disabled={cloning} onclick={cloneProfile}>
+                  Клонировать профиль
+                </button>
+                <button type="button" onclick={openFriendExport}>
+                  Пакет для друга (.mrpack)
+                </button>
+                <button type="button" onclick={() => { moreMenuOpen = false; shortcutModalOpen = true; }}>
+                  Ярлык на рабочий стол (.lnk)
+                </button>
+                <button type="button" onclick={openInstanceFolder}>
+                  Открыть папку данных
+                </button>
+                <div class="more-sep"></div>
+                <button
+                  type="button"
+                  class="danger"
+                  disabled={instance.status !== 'stopped'}
+                  onclick={removeInstance}
+                >
+                  {confirmDelete ? 'Точно удалить?' : 'Удалить профиль'}
+                </button>
+              </div>
+            {/if}
+          </div>
+        </div>
+
+        <div class="stats" style="margin-top:14px">
+          <div class="stat">
+            <div class="stat-v tnum">{(instance.ramMb / 1024).toFixed(1)} GB</div>
+            <div class="stat-l">Память</div>
+          </div>
+          <div class="stat">
+            <div class="stat-v tnum">{instance.cpuLimit}%</div>
+            <div class="stat-l">Лимит CPU</div>
+          </div>
+          <div class="stat">
+            <div class="stat-v tnum">{instance.width}×{instance.height}</div>
+            <div class="stat-l">Окно</div>
+          </div>
+          <div class="stat">
+            <div class="stat-v tnum">{formatPlayTime(instance.playTimeSec)}</div>
+            <div class="stat-l">В игре</div>
+          </div>
         </div>
       </div>
 
       <div class="card">
         <h3>
-          <span>
-            {contentTab === 'modpack' ? 'Сборки (modpacks)' : `Установленный контент (${installed.length})`}
-          </span>
-          <button type="button" class="btn-secondary mini" onclick={() => onOpenCatalogFor(contentTab)}>
-            {contentTab === 'modpack' ? 'Каталог сборок' : 'Открыть каталог'}
-          </button>
+          <span>Связанный выделенный сервер</span>
+          {#if companionServer}
+            <span class="badge" class:on={companionServer.status === 'running'} class:off={companionServer.status !== 'running'}>
+              {companionServer.status === 'running' ? 'Онлайн' : 'Остановлен'}
+            </span>
+          {/if}
+        </h3>
+
+        {#if companionServer}
+          <div class="companion-strip">
+            <div style="min-width:0">
+              <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{companionServer.name}</div>
+              <div class="sz mono" style="color:var(--text-muted);margin-top:2px">
+                {companionServer.core} {companionServer.mcVersion} • {lanIp}:{companionServer.port}
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button
+                type="button"
+                class="btn-primary mini"
+                disabled={instance.status !== 'stopped'}
+                onclick={() => launch(companionServer.id)}
+                data-tip="Запускает игру и сразу подключает к этому серверу (QuickPlay)"
+              >
+                {@html ICONS.play}
+                <span>Зайти на :{companionServer.port}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary mini"
+                disabled={syncing}
+                onclick={syncCompanion}
+                data-tip="Копирует моды на сервер с учётом ручных отметок и автофильтра"
+              >
+                {@html ICONS.sync}
+                <span>{syncing ? 'Синхронизация...' : 'Синхронизировать'}</span>
+              </button>
+              <button type="button" class="btn-secondary mini" onclick={() => onOpenServer(companionServer.id)}>
+                {@html ICONS.servers}
+                <span>Открыть сервер</span>
+              </button>
+            </div>
+          </div>
+        {:else}
+          <div class="companion-strip">
+            <div class="hint">У этого профиля пока нет связанного сервера для совместной игры по LAN / Radmin VPN.</div>
+            <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion}>
+              {@html ICONS.sync}
+              <span>{syncing ? 'Создание...' : 'Создать сервер из сборки'}</span>
+            </button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {:else if activeTab === 'content'}
+    <div class="view-scroll">
+      <div class="card">
+        <h3>
+          <span>Контент профиля ({filteredInstalled.length})</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            {#if contentTab === 'mod'}
+              <button
+                type="button"
+                class="btn-secondary mini"
+                style="border-color:rgba(255,212,92,0.45);color:var(--accent-primary)"
+                onclick={() => (bisectActive ? void resetBisect(false) : void startBisect())}
+              >
+                {@html ICONS.bug}
+                <span>{bisectActive ? 'Сбросить 50/50' : 'Поиск вылета 50/50'}</span>
+              </button>
+            {/if}
+            <button type="button" class="btn-secondary mini" onclick={onImportArchive}>
+              {@html ICONS.upload}
+              <span>Импорт</span>
+            </button>
+            <button type="button" class="btn-primary mini" onclick={() => onOpenCatalogFor(contentTab)}>
+              {@html ICONS.plus}
+              <span>Из каталога</span>
+            </button>
+          </div>
         </h3>
 
         {#if pendingCf.length > 0}
@@ -569,72 +819,36 @@
                   onclick={() => {
                     if (instance && pendingCf[0]) {
                       queueCurrentFileId = pendingCf[0].fileId;
-                      api.openCfWebviewDownloader(instance.id, pendingCf[0].fileId).catch((e) =>
-                        onToast(String(e), 'err')
-                      );
+                      api.openCfWebviewDownloader(instance.id, pendingCf[0].fileId).catch((e) => onToast(String(e), 'err'));
                     }
                   }}
                 >
                   Скачать в окне
                 </button>
-                <button
-                  type="button"
-                  class="btn-secondary mini"
-                  onclick={toggleBrowserQueue}
-                >
-                  {queueActive ? 'Стоп очередь' : 'Очередь в браузере'}
+                <button type="button" class="btn-secondary mini" onclick={toggleBrowserQueue}>
+                  {queueActive ? 'Стоп очередь' : 'Очередь'}
                 </button>
-                <button
-                  type="button"
-                  class="btn-secondary mini"
-                  disabled={collectingPending}
-                  onclick={() => collectFromDownloads(false)}
-                >
+                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={() => collectFromDownloads(false)}>
                   {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
-                <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть список">
-                  ×
-                </button>
+                <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть">×</button>
               </div>
-            </div>
-            <div class="hint" style="margin-bottom:6px">
-              {dragHovering
-                ? 'Отпустите файлы (.jar / .zip), чтобы установить в профиль'
-                : queueActive
-                  ? 'Очередь активна: как только файл сохранится в Загрузки, он установится и откроется следующий.'
-                  : 'Встроенное окно сохраняет файлы напрямую в mods/ (Cloudflare достаточно пройти 1 раз за сессию). Также работает авто-сбор из Загрузок и перетаскивание .jar/.zip сюда.'}
             </div>
             <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
               {#each pendingCf as pf (pf.fileId)}
-                <div
-                  style={`display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid ${queueCurrentFileId === pf.fileId ? 'var(--accent-primary)' : 'var(--border-subtle)'}`}
-                >
-                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
                     {pf.modName} <span class="mono" style="color:var(--text-muted)">({pf.fileName})</span>
                   </span>
                   <div style="display:flex;gap:4px;flex-shrink:0">
                     <button
                       type="button"
                       class="btn-secondary mini"
-                      onclick={() => {
-                        if (instance) {
-                          queueCurrentFileId = pf.fileId;
-                          api.openCfWebviewDownloader(instance.id, pf.fileId).catch((e) =>
-                            onToast(String(e), 'err')
-                          );
-                        }
-                      }}
+                      onclick={() => instance && api.openCfWebviewDownloader(instance.id, pf.fileId).catch((e) => onToast(String(e), 'err'))}
                     >
                       Окно
                     </button>
-                    <button
-                      type="button"
-                      class="btn-secondary mini"
-                      onclick={() => {
-                        queueCurrentFileId = pf.fileId;
-                        void openPendingUrl(pf.downloadUrl || pf.pageUrl);
-                      }}
-                    >
+                    <button type="button" class="btn-secondary mini" onclick={() => void openPendingUrl(pf.downloadUrl || pf.pageUrl)}>
                       Браузер
                     </button>
                   </div>
@@ -645,69 +859,344 @@
         {/if}
 
         <div class="seg" style="margin-bottom:10px">
-          <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>
-            Моды
-          </button>
-          <button type="button" class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>
-            Шейдеры
-          </button>
-          <button type="button" class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>
-            Ресурсы
-          </button>
-          <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>
-            Датапаки
-          </button>
-          <button type="button" class:active={contentTab === 'modpack'} onclick={() => (contentTab = 'modpack')}>
-            Сборки
-          </button>
+          <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>Моды</button>
+          <button type="button" class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>Шейдеры</button>
+          <button type="button" class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>Ресурсы</button>
+          <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>Датапаки</button>
         </div>
 
-        {#if contentTab === 'modpack'}
-          <div class="hint" style="padding:6px 4px 12px">
-            Сборка — это готовый набор: версия Minecraft, загрузчик, моды и конфиги. Скачанная сборка
-            появляется как отдельный профиль, а её моды — во вкладке «Моды» этого профиля.
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button type="button" class="btn-primary" onclick={() => onOpenCatalogFor('modpack')}>
-              {@html ICONS.search}
-              <span>Смотреть сборки в каталоге</span>
-            </button>
-            <button type="button" class="btn-secondary" onclick={onImportArchive}>
-              {@html ICONS.upload}
-              <span>Импорт .mrpack / .zip</span>
-            </button>
-          </div>
-        {:else}
-          <div style="max-height:310px;overflow-y:auto">
-            {#if loadingContent}
-              <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
-            {:else if installed.length === 0}
-              <div class="hint" style="padding:14px 4px">
-                В этой папке пока пусто. Нажмите «Открыть каталог», чтобы установить контент из Modrinth или CurseForge.
+        {#if bisectActive}
+          <div class="bisect-box">
+            {#if bisectCulprit}
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div>
+                  <div style="font-weight:800;color:var(--accent-primary)">Найден вероятный виновник вылета:</div>
+                  <div class="mono" style="color:var(--text-primary);margin-top:2px">{bisectCulprit}</div>
+                </div>
+                <div style="display:flex;gap:6px">
+                  <button type="button" class="btn-danger mini" onclick={() => void resetBisect(true)}>Отключить его и вернуть все остальные</button>
+                  <button type="button" class="btn-secondary mini" onclick={() => void resetBisect(false)}>Просто сбросить</button>
+                </div>
               </div>
             {:else}
-              {#each installed as item (item.file)}
-                <div class="inst-item" class:off={!item.enabled}>
-                  <div style="min-width:0">
-                    <div class="nm">{item.title || item.file}</div>
-                    <div class="sz">
-                      {(item.sizeBytes / 1024).toFixed(0)} KB
-                      {#if item.serverSide}
-                        • server: {item.serverSide}
-                      {/if}
-                    </div>
-                  </div>
-                  <div class="inst-actions">
-                    <button type="button" onclick={() => toggleFile(item.file)}>
-                      {item.enabled ? 'Выкл' : 'Вкл'}
-                    </button>
-                    <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
-                  </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <div style="font-weight:700;color:var(--accent-primary)">
+                  Поиск 50/50 · Шаг {bisectStep} · Подозреваемых: {bisectSuspects.length} (включено {bisectTestHalf.length})
                 </div>
-              {/each}
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button type="button" class="btn-primary mini" disabled={instance.status !== 'stopped'} onclick={() => launch(null)}>Запустить тест</button>
+                  <button type="button" class="btn-danger mini" onclick={() => void stepBisect(true)}>Крашится</button>
+                  <button type="button" class="btn-secondary mini" style="color:var(--semantic-success)" onclick={() => void stepBisect(false)}>Работает</button>
+                </div>
+              </div>
+              <div class="hint" style="margin-top:4px">
+                Половина модов временно отключена. Запустите игру и отметьте результат, чтобы за несколько шагов найти проблемный мод.
+              </div>
             {/if}
           </div>
         {/if}
+
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          {#if filteredInstalled.length > 0}
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-secondary);cursor:pointer">
+              <input
+                type="checkbox"
+                checked={selectedFiles.length > 0 && selectedFiles.length === filteredInstalled.length}
+                onchange={toggleSelectAll}
+              />
+              <span>Все</span>
+            </label>
+          {/if}
+          <input class="inp" style="flex:1;min-width:180px;padding:6px 10px" placeholder="Фильтр по названию или .jar..." bind:value={contentSearch} />
+          {#if selectedFiles.length > 0}
+            <div style="display:flex;align-items:center;gap:5px">
+              <span class="hint mono" style="color:var(--accent-primary);font-weight:700">Выбрано: {selectedFiles.length}</span>
+              <button type="button" class="btn-secondary mini" disabled={batchBusy} onclick={() => void runBatch('enable')}>Вкл</button>
+              <button type="button" class="btn-secondary mini" disabled={batchBusy} onclick={() => void runBatch('disable')}>Выкл</button>
+              <button type="button" class="btn-danger mini" style="height:30px;padding:0 9px;font-size:11px" disabled={batchBusy} onclick={() => void runBatch('delete')}>Удалить</button>
+            </div>
+          {/if}
+        </div>
+
+        {#if loadingContent}
+          <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
+        {:else if filteredInstalled.length === 0}
+          <div class="empty">
+            {installed.length === 0 ? 'В этой папке пока пусто.' : 'Ничего не найдено по фильтру.'}
+          </div>
+        {:else}
+          {#each filteredInstalled as item (item.file)}
+            <div class="inst-item" class:off={!item.enabled}>
+              <input
+                type="checkbox"
+                checked={selectedFiles.includes(item.file)}
+                onchange={() => toggleSelectFile(item.file)}
+              />
+              <div class="mod-row-ico">
+                {#if item.iconData}
+                  <img src={item.iconData} alt="" />
+                {:else}
+                  {(item.title || item.file).slice(0, 2).toUpperCase()}
+                {/if}
+              </div>
+              <div style="min-width:0;flex:1">
+                <div class="nm">
+                  {item.title || item.file}
+                  {#if item.versionNumber}
+                    <span class="mono" style="color:var(--text-muted);font-weight:500;font-size:11px;margin-left:5px">{item.versionNumber}</span>
+                  {/if}
+                </div>
+                <div class="sz">{item.file} • {(item.sizeBytes / 1024).toFixed(0)} KB</div>
+              </div>
+
+              {#if contentTab === 'mod'}
+                <div class="seg" style="padding:2px;gap:2px" data-tip="Сторона мода при синхронизации на выделенный сервер">
+                  {#each [
+                    ['auto', 'Авто'],
+                    ['client', 'Клиент'],
+                    ['server', 'Сервер'],
+                    ['both', 'Оба'],
+                  ] as [sv, sl]}
+                    <button
+                      type="button"
+                      class:active={(item.sideOverride || 'auto') === sv}
+                      style="padding:3px 7px;font-size:10.5px"
+                      onclick={() => void changeModSide(item.file, sv as ModSideOverride)}
+                    >
+                      {sl}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+
+              <div class="inst-actions">
+                <button type="button" onclick={() => toggleFile(item.file)}>{item.enabled ? 'Выкл' : 'Вкл'}</button>
+                <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {:else if activeTab === 'logs'}
+    <div class="console-full-card">
+      <div class="console-toolbar">
+        <span style="font-size:12px;font-weight:800;color:var(--text-primary)">Логи запуска и диагностика крашей</span>
+        <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
+      </div>
+      <div style="padding:10px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-card2)">
+        <CrashBanner
+          kind="instance"
+          targetId={instance.id}
+          {logs}
+          {onToast}
+          onOpenMods={() => (activeTab = 'content')}
+        />
+      </div>
+      <div class="console-body console-body-lg">
+        {logs || 'Лог клиента появится здесь после запуска Minecraft...'}
+      </div>
+    </div>
+  {:else}
+    <div class="view-scroll">
+      <div class="grid2">
+        <div class="card">
+          <h3>
+            <span>Профиль и производительность</span>
+            <button type="button" class="btn-primary mini" disabled={saving} onclick={saveSettings}>
+              {saving ? 'Сохранение...' : 'Сохранить'}
+            </button>
+          </h3>
+
+          <div class="field">
+            <label for="instName">Название профиля</label>
+            <input id="instName" class="inp" bind:value={draft.name} />
+          </div>
+
+          <div class="field">
+            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px">Иконка сборки</div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="stage-emblem" style="width:42px;height:42px">
+                {#if instance.icon}
+                  <img src={instance.icon} alt="" />
+                {:else}
+                  {instance.loader.slice(0, 2).toUpperCase()}
+                {/if}
+              </div>
+              <button type="button" class="btn-secondary mini" onclick={pickIcon}>
+                {@html ICONS.image}
+                <span>Выбрать PNG / WEBP</span>
+              </button>
+              {#if instance.icon}
+                <button type="button" class="btn-secondary mini" onclick={clearIcon}>Сброс</button>
+              {/if}
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="instRam">
+              <span>Выделение RAM (Xmx)</span>
+              <span class="val tnum">{draft.ramMb} MB</span>
+            </label>
+            <input id="instRam" type="range" min="512" max="16384" step="256" bind:value={draft.ramMb} />
+          </div>
+
+          <div class="field">
+            <label for="instCpu">
+              <span>Ограничение CPU клиента</span>
+              <span class="val tnum">{draft.cpuLimit}%</span>
+            </label>
+            <input id="instCpu" type="range" min="20" max="100" step="5" bind:value={draft.cpuLimit} />
+          </div>
+
+          <div class="row2">
+            <div class="field">
+              <label for="instW">Ширина окна</label>
+              <input id="instW" class="inp mono" type="number" min="640" max="3840" bind:value={draft.width} />
+            </div>
+            <div class="field">
+              <label for="instH">Высота окна</label>
+              <input id="instH" class="inp mono" type="number" min="480" max="2160" bind:value={draft.height} />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="instJava">Версия Java</label>
+            <select id="instJava" class="inp" bind:value={draft.javaPath}>
+              <option value={null}>Автовыбор (Temurin по версии MC)</option>
+              {#each javas as j}
+                <option value={j.path}>{j.label} (Java {j.major})</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="instPreset">Пресет JVM-флагов</label>
+            <select
+              id="instPreset"
+              class="inp"
+              value={jvmPreset}
+              onchange={(e) => applyJvmPreset((e.currentTarget as HTMLSelectElement).value)}
+            >
+              {#each CLIENT_JVM_PRESETS as p}
+                <option value={p.id}>{p.label}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="instJvm">Аргументы JVM</label>
+            <input
+              id="instJvm"
+              class="inp mono"
+              placeholder="-XX:+UseG1GC"
+              bind:value={draft.jvmArgs}
+              oninput={() => (jvmPreset = detectJvmPresetId(draft?.jvmArgs, CLIENT_JVM_PRESETS))}
+            />
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Шаблон настроек и совместимость</h3>
+
+          <div class="field">
+            <label for="tplSrcSel">Перенести options.txt и servers.dat из другого профиля</label>
+            {#if otherInstances.length === 0}
+              <div class="hint">Создайте ещё один профиль, чтобы копировать управление и список серверов.</div>
+            {:else}
+              <div style="display:flex;gap:8px;margin-bottom:8px">
+                <select id="tplSrcSel" class="inp" bind:value={tplSourceId}>
+                  {#each otherInstances as o}
+                    <option value={o.id}>{o.name} ({o.mcVersion})</option>
+                  {/each}
+                </select>
+                <button type="button" class="btn-secondary mini" disabled={copyingTpl} onclick={applyTemplateFromOther}>
+                  {copyingTpl ? '...' : 'Перенести'}
+                </button>
+              </div>
+              <div style="display:flex;gap:14px;font-size:12px;color:var(--text-secondary)">
+                <label style="display:inline-flex;gap:5px;align-items:center;margin:0;cursor:pointer">
+                  <input type="checkbox" bind:checked={tplOptions} />
+                  <span>options.txt (бинды, звук)</span>
+                </label>
+                <label style="display:inline-flex;gap:5px;align-items:center;margin:0;cursor:pointer">
+                  <input type="checkbox" bind:checked={tplServers} />
+                  <span>servers.dat</span>
+                </label>
+              </div>
+            {/if}
+          </div>
+
+          <div class="switch-row" style="margin-top:14px">
+            <div>
+              <div class="sw-label">Встроенный мониторинг HostDeck</div>
+              <div class="sw-hint">
+                {draft.loader === 'fabric' || draft.loader === 'quilt'
+                  ? 'Мод Fabric/Quilt: статус локального сервера по 127.0.0.1'
+                  : 'Java-агент: работает без модов на любом загрузчике'}
+              </div>
+            </div>
+            <button
+              type="button"
+              aria-label="Встроенный мониторинг HostDeck"
+              class="switch"
+              class:on={draft.companionModEnabled}
+              onclick={() => { if (draft) draft.companionModEnabled = !draft.companionModEnabled; }}
+            ></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+{/if}
+
+{#if friendModalOpen && instance}
+  <div class="overlay" role="dialog" aria-modal="true">
+    <div class="modal">
+      <h2>Экспорт «Пакет для друга» (.mrpack)</h2>
+      <div class="sub">Собирает моды, конфиги, ресурспаки и шейдеры профиля «{instance.name}» в архив .mrpack</div>
+      {#if companionServer}
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" bind:checked={friendEmbedServer} />
+          <span>Вшить адрес сервера в список серверов игры (servers.dat)</span>
+        </label>
+        {#if friendEmbedServer}
+          <div class="field">
+            <label for="frAddr">Адрес приглашения</label>
+            <select id="frAddr" class="inp mono" bind:value={friendAddrChoice}>
+              {#each friendAddrOptions as opt}
+                <option value={opt.addr}>{opt.label}</option>
+              {/each}
+            </select>
+          </div>
+        {/if}
+      {:else}
+        <div class="hint">Связанного сервера пока нет — экспорт создаст стандартный .mrpack.</div>
+      {/if}
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" onclick={() => (friendModalOpen = false)}>Отмена</button>
+        <button type="button" class="btn-primary" disabled={exporting} onclick={submitFriendExport}>
+          {exporting ? 'Упаковка...' : 'Сохранить .mrpack'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if shortcutModalOpen && instance}
+  <div class="overlay" role="dialog" aria-modal="true">
+    <div class="modal">
+      <h2>Ярлык на рабочий стол (.lnk)</h2>
+      <div class="sub">Создаёт ярлык запуска «{instance.name}» одним кликом</div>
+      {#if companionServer}
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" bind:checked={shortcutQuickPlay} />
+          <span>Автоподключение к серверу :{companionServer.port} (QuickPlay)</span>
+        </label>
+      {/if}
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary" onclick={() => (shortcutModalOpen = false)}>Отмена</button>
+        <button type="button" class="btn-primary" onclick={createShortcut}>Создать ярлык</button>
       </div>
     </div>
   </div>

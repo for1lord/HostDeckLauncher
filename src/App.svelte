@@ -6,7 +6,6 @@
   import CreateModals from './components/CreateModals.svelte';
   import HoverTip from './components/HoverTip.svelte';
   import InstancesView from './components/InstancesView.svelte';
-  import NetworkView from './components/NetworkView.svelte';
   import ServersView from './components/ServersView.svelte';
   import SettingsView from './components/SettingsView.svelte';
   import SidebarRail from './components/SidebarRail.svelte';
@@ -14,7 +13,6 @@
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
-  import { autoUpdateModsBeforeLaunch } from './lib/modUpdater';
   import type {
     Account,
     Instance,
@@ -61,6 +59,7 @@
     showTooltips: true,
     autoUpdateMods: false,
     curseforgeApiKey: '',
+    sidePanelCollapsed: false,
   });
 
   let selectedInstanceId = $state<string | null>(null);
@@ -229,9 +228,13 @@
           'catalog',
           'worlds',
           'accounts',
-          'network',
           'settings',
         ];
+        if (v === 'network') {
+          activeView = 'servers';
+          serverSubTab = 'network';
+          return;
+        }
         // Старые диагностические ссылки (отдельные пункты «Консоль»/«Конфиг»)
         // открываем как вкладки внутри раздела «Серверы».
         if (v === 'server-console' || v === 'server-settings') {
@@ -356,63 +359,19 @@
     }
   }
 
-  async function handlePrimaryAction() {
-    if (isServerSection) {
-      if (activeServer) {
-        try {
-          if (activeServer.status === 'running') {
-            await api.stopServer(activeServer.id);
-          } else {
-            if (settings.autoUpdateMods) {
-              await autoUpdateModsBeforeLaunch({
-                targetKind: 'server',
-                targetId: String(activeServer.id),
-                mcVersion: activeServer.mcVersion,
-                loader: activeServer.core.toLowerCase(),
-                onToast: addToast,
-              });
-            }
-            await api.startServer(activeServer.id);
-          }
-        } catch (e) {
-          addToast(String(e), 'err');
-        }
-      } else {
-        createModalMode = 'server';
-      }
-      return;
-    }
-
-    if (activeInstance) {
-      try {
-        if (settings.autoUpdateMods) {
-          await autoUpdateModsBeforeLaunch({
-            targetKind: 'instance',
-            targetId: activeInstance.id,
-            mcVersion: activeInstance.mcVersion,
-            loader: activeInstance.loader,
-            onToast: addToast,
-          });
-        }
-        await api.launchInstance(activeInstance.id, null);
-        instances = instances.map((x) =>
-          x.id === activeInstance!.id ? { ...x, status: 'running' } : x
-        );
-      } catch (e) {
-        addToast(String(e), 'err');
-      }
-    } else {
-      createModalMode = 'instance';
-    }
-  }
-
   async function saveSettings(next: LauncherSettings) {
     const saved = await api.updateSettings(next);
     settings = saved;
   }
+
+  function toggleSideCollapse() {
+    const next = { ...settings, sidePanelCollapsed: !settings.sidePanelCollapsed };
+    settings = next;
+    void api.updateSettings(next).catch(() => {});
+  }
 </script>
 
-<div class="app" class:no-side={!showSidePanel}>
+<div class="app" class:no-side={!showSidePanel} class:side-collapsed={showSidePanel && Boolean(settings.sidePanelCollapsed)}>
   <SidebarRail
     {activeView}
     {runningInstances}
@@ -424,10 +383,12 @@
   {#if showSidePanel}
     <SidePanel
       mode={isServerSection ? 'servers' : 'instances'}
+      collapsed={Boolean(settings.sidePanelCollapsed)}
       {instances}
       {servers}
       selectedInstanceId={activeInstance?.id ?? null}
       selectedServerId={activeServer?.id ?? null}
+      onToggleCollapse={toggleSideCollapse}
       onSelectInstance={selectInstance}
       onSelectServer={selectServer}
       onNewInstance={() => (createModalMode = 'instance')}
@@ -445,7 +406,6 @@
       {progress}
       onOpenAccounts={() => selectNavView('accounts')}
       onHideToTray={() => api.hideToTray()}
-      onPrimaryAction={handlePrimaryAction}
     />
 
     {#if !loaded}
@@ -453,10 +413,12 @@
     {:else if activeView === 'instances'}
       <InstancesView
         instance={activeInstance}
+        allInstances={instances}
         autoUpdateMods={settings.autoUpdateMods}
         {pendingRefreshTick}
         dragHovering={dragOverWindow}
         {companionServer}
+        {lanIp}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
         onClearLogs={() => {
@@ -464,6 +426,10 @@
         }}
         onRefreshInstance={(inst) => {
           instances = instances.map((x) => (x.id === inst.id ? inst : x));
+        }}
+        onAddedInstance={(inst) => {
+          instances = [...instances, inst];
+          selectedInstanceId = inst.id;
         }}
         onDeleted={(id) => {
           instances = instances.filter((x) => x.id !== id);
@@ -494,6 +460,8 @@
     {:else if isServerSection}
       <ServersView
         server={activeServer}
+        allServers={servers}
+        {settings}
         autoUpdateMods={settings.autoUpdateMods}
         activeTab={serverSubTab}
         onSelectTab={selectServerTab}
@@ -544,13 +512,6 @@
         onUpdateAccounts={(list) => (accounts = list)}
         onToast={addToast}
       />
-    {:else if activeView === 'network'}
-      <NetworkView
-        {lanIp}
-        {servers}
-        {settings}
-        onToast={addToast}
-      />
     {:else if activeView === 'settings'}
       <SettingsView
         {dataDir}
@@ -568,6 +529,7 @@
 
 <CreateModals
   mode={createModalMode}
+  {instances}
   defaultRamMb={settings.defaultRamMb}
   onClose={() => (createModalMode = null)}
   onCreatedInstance={(inst) => {

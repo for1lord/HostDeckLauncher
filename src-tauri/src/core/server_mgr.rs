@@ -152,6 +152,7 @@ impl ServerManager {
             },
             cpu_limit_applied: None,
             cpu_limit_check: None,
+            jvm_args: String::new(),
         };
         let srv_dir = dirs.server_dir(id);
         let _ = fs::create_dir_all(&srv_dir);
@@ -336,6 +337,16 @@ impl ServerManager {
         let mut cmd_parts = apply_ram_flags(&s.command, s.ram_gb);
         if !cmd_parts.iter().any(|a| a == "-Dfile.encoding=UTF-8") {
             cmd_parts.insert(1.min(cmd_parts.len()), "-Dfile.encoding=UTF-8".into());
+        }
+        let extra_jvm: Vec<String> = s
+            .jvm_args
+            .split_whitespace()
+            .filter(|tok| !tok.starts_with("-Xmx") && !tok.starts_with("-Xms"))
+            .map(str::to_owned)
+            .collect();
+        if !extra_jvm.is_empty() && !cmd_parts.is_empty() {
+            let insert_at = 1.min(cmd_parts.len());
+            cmd_parts.splice(insert_at..insert_at, extra_jvm);
         }
 
         let mut cmd = Command::new(&cmd_parts[0]);

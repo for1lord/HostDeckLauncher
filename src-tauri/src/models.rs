@@ -89,6 +89,10 @@ pub struct InstalledMod {
     pub version_number: Option<String>,
     pub server_side: Option<String>,
     pub client_side: Option<String>,
+    #[serde(default)]
+    pub icon_data: Option<String>,
+    #[serde(default)]
+    pub side_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +179,8 @@ pub struct ServerEntry {
     pub backups: ServerBackups,
     pub cpu_limit_applied: Option<CpuLimitApplied>,
     pub cpu_limit_check: Option<CpuLimitCheck>,
+    #[serde(default)]
+    pub jvm_args: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +215,8 @@ pub struct LauncherSettings {
     pub auto_update_mods: bool,
     #[serde(default)]
     pub curseforge_api_key: String,
+    #[serde(default)]
+    pub side_panel_collapsed: bool,
 }
 
 impl Default for LauncherSettings {
@@ -227,6 +235,7 @@ impl Default for LauncherSettings {
             show_tooltips: true,
             auto_update_mods: false,
             curseforge_api_key: String::new(),
+            side_panel_collapsed: false,
         }
     }
 }

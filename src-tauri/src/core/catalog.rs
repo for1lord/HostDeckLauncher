@@ -2,10 +2,12 @@ use crate::core::dirs::AppDirs;
 use crate::core::fs_ops::sha1_file;
 use crate::core::mc_meta::download_file_verified;
 use crate::models::InstalledMod;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,6 +342,8 @@ async fn install_recursive(
             version_number: Some(chosen_ver.version_number.clone()),
             server_side: proj_info["server_side"].as_str().map(|s| s.to_owned()),
             client_side: proj_info["client_side"].as_str().map(|s| s.to_owned()),
+            icon_url: proj_info["icon_url"].as_str().map(|s| s.to_owned()),
+            side_override: None,
         },
     );
 
@@ -378,6 +382,10 @@ pub struct InstalledModMeta {
     pub version_number: Option<String>,
     pub server_side: Option<String>,
     pub client_side: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub side_override: Option<String>,
 }
 
 pub fn load_content_meta(root: &Path) -> HashMap<String, InstalledModMeta> {
@@ -395,7 +403,162 @@ pub fn save_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) 
     }
 }
 
+pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else {
+        None
+    }
+}
+
+pub fn bytes_to_data_url(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    let mime = detect_image_mime(bytes)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:{mime};base64,{b64}"))
+}
+
+fn pick_icon_from_json_value(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().trim_start_matches('/').to_owned()),
+        Value::Object(map) => {
+            // Fabric allows `"icon": { "128": "assets/...", "64": "assets/..." }` — pick largest numeric key.
+            let mut best: Option<(u32, String)> = None;
+            for (k, val) in map {
+                if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let size_key = k.parse::<u32>().unwrap_or(0);
+                    if best.as_ref().map(|(bs, _)| size_key >= *bs).unwrap_or(true) {
+                        best = Some((size_key, s.trim_start_matches('/').to_owned()));
+                    }
+                }
+            }
+            best.map(|(_, path)| path)
+        }
+        _ => None,
+    }
+}
+
+fn extract_logo_from_toml(toml_str: &str) -> Option<String> {
+    for line in toml_str.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = trimmed.split_once('=') else { continue };
+        if k.trim() == "logoFile" {
+            let val = v.trim().trim_matches(|c| c == '"' || c == '\'').trim_start_matches('/');
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Extracts an embedded icon image from a `.jar` or `.zip` archive (Fabric/Quilt/Forge/NeoForge/pack.png).
+pub fn extract_icon_bytes_from_archive(archive_path: &Path) -> Option<Vec<u8>> {
+    let f = fs::File::open(archive_path).ok()?;
+    let mut za = zip::ZipArchive::new(f).ok()?;
+
+    let mut candidate_paths: Vec<String> = Vec::new();
+
+    if let Ok(mut ent) = za.by_name("fabric.mod.json") {
+        let mut s = String::new();
+        if ent.read_to_string(&mut s).is_ok() {
+            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                if let Some(p) = pick_icon_from_json_value(v.get("icon")) {
+                    candidate_paths.push(p);
+                }
+            }
+        }
+    }
+    if candidate_paths.is_empty() {
+        if let Ok(mut ent) = za.by_name("quilt.mod.json") {
+            let mut s = String::new();
+            if ent.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                    if let Some(p) = pick_icon_from_json_value(v.pointer("/quilt_loader/metadata/icon")) {
+                        candidate_paths.push(p);
+                    }
+                }
+            }
+        }
+    }
+    if candidate_paths.is_empty() {
+        for toml_name in ["META-INF/mods.toml", "META-INF/neoforge.mods.toml"] {
+            if let Ok(mut ent) = za.by_name(toml_name) {
+                let mut s = String::new();
+                if ent.read_to_string(&mut s).is_ok() {
+                    if let Some(p) = extract_logo_from_toml(&s) {
+                        candidate_paths.push(p);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    candidate_paths.push("pack.png".to_owned());
+
+    for rel in candidate_paths {
+        let Ok(mut ent) = za.by_name(&rel) else { continue };
+        if ent.size() == 0 || ent.size() > 512 * 1024 {
+            continue;
+        }
+        let mut buf = Vec::with_capacity(ent.size() as usize);
+        if ent.read_to_end(&mut buf).is_ok() && detect_image_mime(&buf).is_some() {
+            return Some(buf);
+        }
+    }
+    None
+}
+
+fn resolve_mod_icon(
+    cache_dir: Option<&Path>,
+    archive_path: &Path,
+    sha1: Option<&str>,
+    meta_icon_url: Option<&str>,
+) -> Option<String> {
+    if let (Some(cdir), Some(hash)) = (cache_dir, sha1) {
+        let icons_dir = cdir.join("icons");
+        let cached = icons_dir.join(format!("{hash}.img"));
+        if let Ok(bytes) = fs::read(&cached) {
+            if let Some(url) = bytes_to_data_url(&bytes) {
+                return Some(url);
+            }
+        }
+        if let Some(bytes) = extract_icon_bytes_from_archive(archive_path) {
+            let _ = fs::create_dir_all(&icons_dir);
+            let _ = fs::write(&cached, &bytes);
+            if let Some(url) = bytes_to_data_url(&bytes) {
+                return Some(url);
+            }
+        }
+    } else if let Some(bytes) = extract_icon_bytes_from_archive(archive_path) {
+        if let Some(url) = bytes_to_data_url(&bytes) {
+            return Some(url);
+        }
+    }
+
+    meta_icon_url
+        .map(str::trim)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://") || u.starts_with("data:image/"))
+        .map(str::to_owned)
+}
+
 pub fn list_installed_content(root: &Path, project_type: &str) -> Vec<InstalledMod> {
+    list_installed_content_with_cache(root, None, project_type)
+}
+
+pub fn list_installed_content_with_cache(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    project_type: &str,
+) -> Vec<InstalledMod> {
     let dir = root.join(content_subdir(project_type));
     let Ok(rd) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -416,6 +579,15 @@ pub fn list_installed_content(root: &Path, project_type: &str) -> Vec<InstalledM
         let rec = meta.get(base_name).or_else(|| meta.get(&fname));
         let size_bytes = ent.metadata().map(|m| m.len()).unwrap_or(0);
         let sha1 = sha1_file(&p).ok();
+        let icon_data = resolve_mod_icon(
+            cache_dir,
+            &p,
+            sha1.as_deref(),
+            rec.and_then(|r| r.icon_url.as_deref()),
+        );
+        let side_override = rec
+            .and_then(|r| r.side_override.clone())
+            .filter(|s| !s.is_empty());
 
         out.push(InstalledMod {
             file: fname,
@@ -429,10 +601,69 @@ pub fn list_installed_content(root: &Path, project_type: &str) -> Vec<InstalledM
             version_number: rec.and_then(|r| r.version_number.clone()),
             server_side: rec.and_then(|r| r.server_side.clone()),
             client_side: rec.and_then(|r| r.client_side.clone()),
+            icon_data,
+            side_override,
         });
     }
     out.sort_by(|a, b| a.file.to_lowercase().cmp(&b.file.to_lowercase()));
     out
+}
+
+pub fn set_mod_side_override(root: &Path, file: &str, side_override: &str) -> Result<(), String> {
+    let norm = match side_override.trim().to_ascii_lowercase().as_str() {
+        "auto" | "" => None,
+        "client" => Some("client".to_owned()),
+        "server" => Some("server".to_owned()),
+        "both" => Some("both".to_owned()),
+        other => return Err(format!("Недопустимая сторона мода: {other}")),
+    };
+    let safe = sanitize_filename(file);
+    let base_name = safe.strip_suffix(".disabled").unwrap_or(&safe).to_owned();
+    let mut meta = load_content_meta(root);
+    let entry = meta.entry(base_name).or_default();
+    entry.side_override = norm;
+    save_content_meta(root, &meta);
+    Ok(())
+}
+
+pub fn set_content_enabled_batch(
+    root: &Path,
+    project_type: &str,
+    files: &[String],
+    enabled: bool,
+) -> Result<usize, String> {
+    let dir = root.join(content_subdir(project_type));
+    let mut changed = 0usize;
+    for f in files {
+        let safe = sanitize_filename(f);
+        let base = safe.strip_suffix(".disabled").unwrap_or(&safe);
+        let cur_enabled = dir.join(base);
+        let cur_disabled = dir.join(format!("{base}.disabled"));
+        if enabled {
+            if cur_disabled.is_file() && !cur_enabled.exists() {
+                fs::rename(&cur_disabled, &cur_enabled).map_err(|e| e.to_string())?;
+                changed += 1;
+            }
+        } else if cur_enabled.is_file() && !cur_disabled.exists() {
+            fs::rename(&cur_enabled, &cur_disabled).map_err(|e| e.to_string())?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+pub fn delete_content_batch(root: &Path, project_type: &str, files: &[String]) -> Result<usize, String> {
+    let dir = root.join(content_subdir(project_type));
+    let mut deleted = 0usize;
+    for f in files {
+        let safe = sanitize_filename(f);
+        let p = dir.join(&safe);
+        if p.is_file() {
+            fs::remove_file(&p).map_err(|e| e.to_string())?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 pub fn toggle_installed_file(root: &Path, project_type: &str, file: &str) -> Result<bool, String> {
@@ -468,10 +699,23 @@ pub fn delete_installed_file(root: &Path, project_type: &str, file: &str) -> Res
 /// `YetAnotherConfigLib` often expose only a `client`/config entrypoint while still being required
 /// on dedicated servers!
 pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
+    let meta = load_content_meta(root);
+    let base_name = file.strip_suffix(".disabled").unwrap_or(file);
+    if let Some(ov) = meta
+        .get(base_name)
+        .or_else(|| meta.get(file))
+        .and_then(|r| r.side_override.as_deref())
+    {
+        match ov {
+            "client" => return true,
+            "server" | "both" => return false,
+            _ => {}
+        }
+    }
+
     let path = root.join("mods").join(file);
     if let Ok(f) = fs::File::open(&path) {
         if let Ok(mut za) = zip::ZipArchive::new(f) {
-            use std::io::Read;
             if let Ok(mut ent) = za.by_name("fabric.mod.json") {
                 let mut s = String::new();
                 if ent.read_to_string(&mut s).is_ok() {
@@ -1092,6 +1336,8 @@ async fn install_cf_recursive(
             version_number: Some(chosen_ver.version_number.clone()),
             server_side: None,
             client_side: None,
+            icon_url: proj_info.pointer("/logo/url").and_then(|s| s.as_str()).map(str::to_owned),
+            side_override: None,
         },
     );
 
@@ -2146,6 +2392,8 @@ fn match_and_install_pending_files(
                             version_number: None,
                             server_side: None,
                             client_side: None,
+                            icon_url: None,
+                            side_override: None,
                         },
                     );
                 }

@@ -1,8 +1,8 @@
 use crate::core::catalog::{
-    fetch_curseforge_files_batch, fetch_curseforge_mods_batch, fetch_modrinth_versions_by_hashes,
-    find_local_files_by_sha1, load_content_meta, parse_cf_file, resolve_github_release_fallback,
-    resolve_modrinth_fallback, sanitize_filename, save_content_meta, save_pending_cf,
-    InstalledModMeta, PendingCfFile,
+    bytes_to_data_url, detect_image_mime, fetch_curseforge_files_batch,
+    fetch_curseforge_mods_batch, fetch_modrinth_versions_by_hashes, find_local_files_by_sha1,
+    load_content_meta, parse_cf_file, resolve_github_release_fallback, resolve_modrinth_fallback,
+    sanitize_filename, save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
 };
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
@@ -225,6 +225,7 @@ async fn import_mrpack(
     save_content_meta(&mc_dir, &meta);
     emit_progress(app, "mrpack", "Импорт завершён", total, total, true, None);
 
+    let ok_cnt_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     Ok(ImportReport {
         instance: Instance {
             id: inst_id,
@@ -243,14 +244,112 @@ async fn import_mrpack(
             status: "stopped".to_owned(),
             last_played: None,
             play_time_sec: 0,
-            icon: None,
+            icon: ok_cnt_icon,
         },
         downloaded_files: ok_cnt,
         skipped_warnings: warnings,
     })
 }
 
+pub fn save_instance_icon_bytes(inst_dir: &Path, bytes: &[u8]) -> Option<String> {
+    let url = bytes_to_data_url(bytes)?;
+    let _ = fs::create_dir_all(inst_dir);
+    let _ = fs::write(inst_dir.join("icon.img"), bytes);
+    Some(url)
+}
+
+fn extract_archive_instance_icon(za: &mut ZipArchive<File>, inst_dir: &Path) -> Option<String> {
+    let candidates = ["icon.png", "overrides/icon.png", "client-overrides/icon.png"];
+    for cand in candidates {
+        if let Ok(mut ent) = za.by_name(cand) {
+            if ent.size() > 0 && ent.size() <= 512 * 1024 {
+                let mut buf = Vec::with_capacity(ent.size() as usize);
+                if ent.read_to_end(&mut buf).is_ok() {
+                    if let Some(url) = save_instance_icon_bytes(inst_dir, &buf) {
+                        return Some(url);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn set_instance_icon_file(
+    dirs: &AppDirs,
+    inst: &mut Instance,
+    src_path: Option<&Path>,
+) -> Result<(), String> {
+    let inst_dir = dirs.instance_dir(&inst.id);
+    let target = inst_dir.join("icon.img");
+    let Some(src) = src_path else {
+        let _ = fs::remove_file(&target);
+        inst.icon = None;
+        return Ok(());
+    };
+    let meta = fs::metadata(src).map_err(|e| format!("Не открыть изображение: {e}"))?;
+    if meta.len() > 512 * 1024 {
+        return Err("Размер иконки не должен превышать 512 KB".to_owned());
+    }
+    let bytes = fs::read(src).map_err(|e| e.to_string())?;
+    if detect_image_mime(&bytes).is_none() {
+        return Err("Поддерживаются только PNG, JPEG, WEBP или GIF".to_owned());
+    }
+    let data_url = bytes_to_data_url(&bytes).ok_or("Не удалось закодировать иконку")?;
+    fs::create_dir_all(&inst_dir).map_err(|e| e.to_string())?;
+    fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    inst.icon = Some(data_url);
+    Ok(())
+}
+
+/// Encodes a minimal valid uncompressed Minecraft `servers.dat` NBT compound with one server entry.
+pub fn encode_servers_dat_nbt(server_name: &str, server_ip: &str) -> Vec<u8> {
+    fn write_nbt_str(out: &mut Vec<u8>, s: &str) {
+        let bytes = s.as_bytes();
+        let len = bytes.len().min(u16::MAX as usize) as u16;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&bytes[..len as usize]);
+    }
+
+    let mut out = Vec::with_capacity(64 + server_name.len() + server_ip.len());
+    // Root TAG_Compound ("")
+    out.push(0x0A);
+    write_nbt_str(&mut out, "");
+
+    // TAG_List ("servers") of TAG_Compound (0x0A), length 1
+    out.push(0x09);
+    write_nbt_str(&mut out, "servers");
+    out.push(0x0A);
+    out.extend_from_slice(&1i32.to_be_bytes());
+
+    // Element compound
+    out.push(0x08);
+    write_nbt_str(&mut out, "name");
+    write_nbt_str(&mut out, server_name);
+
+    out.push(0x08);
+    write_nbt_str(&mut out, "ip");
+    write_nbt_str(&mut out, server_ip);
+
+    out.push(0x01); // TAG_Byte
+    write_nbt_str(&mut out, "acceptTextures");
+    out.push(1);
+
+    out.push(0x00); // End element compound
+    out.push(0x00); // End root compound
+    out
+}
+
 pub fn export_instance_mrpack(dirs: &AppDirs, inst: &Instance, dst_path: &Path) -> Result<String, String> {
+    export_instance_mrpack_with_server(dirs, inst, dst_path, None)
+}
+
+pub fn export_instance_mrpack_with_server(
+    dirs: &AppDirs,
+    inst: &Instance,
+    dst_path: &Path,
+    server_invite: Option<(&str, &str)>,
+) -> Result<String, String> {
     let mc_dir = dirs.instance_mc_dir(&inst.id);
     if !mc_dir.is_dir() {
         return Err("Папка инстанса не найдена".to_owned());
@@ -316,8 +415,126 @@ pub fn export_instance_mrpack(dirs: &AppDirs, inst: &Instance, dst_path: &Path) 
             }
         }
     }
+
+    if let Some((srv_name, srv_ip)) = server_invite {
+        let nbt = encode_servers_dat_nbt(srv_name, srv_ip);
+        zw.start_file("overrides/servers.dat", opts).map_err(|e| e.to_string())?;
+        zw.write_all(&nbt).map_err(|e| e.to_string())?;
+    } else if mc_dir.join("servers.dat").is_file() {
+        if let Ok(mut src) = File::open(mc_dir.join("servers.dat")) {
+            if zw.start_file("overrides/servers.dat", opts).is_ok() {
+                let _ = std::io::copy(&mut src, &mut zw);
+            }
+        }
+    }
+
     zw.finish().map_err(|e| e.to_string())?;
     Ok(dst_path.to_string_lossy().into_owned())
+}
+
+pub fn clone_instance(
+    dirs: &AppDirs,
+    src: &Instance,
+    new_name: Option<&str>,
+    include_worlds: bool,
+) -> Result<Instance, String> {
+    let clean_name = new_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{} (Копия)", src.name));
+    let new_id = format!(
+        "{}-{}",
+        sanitize_id(&clean_name),
+        &Uuid::new_v4().simple().to_string()[..6]
+    );
+
+    let src_dir = dirs.instance_dir(&src.id);
+    let dst_dir = dirs.instance_dir(&new_id);
+    let src_mc = dirs.instance_mc_dir(&src.id);
+    let dst_mc = dirs.instance_mc_dir(&new_id);
+    fs::create_dir_all(&dst_mc).map_err(|e| e.to_string())?;
+
+    if src_mc.is_dir() {
+        for ent in WalkDir::new(&src_mc).into_iter().filter_map(|e| e.ok()) {
+            let p = ent.path();
+            let Ok(rel) = p.strip_prefix(&src_mc) else { continue };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some(first) = rel.components().next() {
+                let top = first.as_os_str().to_string_lossy();
+                if top == "logs" || top == "crash-reports" || (!include_worlds && top == "saves") {
+                    continue;
+                }
+            }
+            let out = dst_mc.join(rel);
+            if ent.file_type().is_dir() {
+                let _ = fs::create_dir_all(&out);
+            } else if ent.file_type().is_file() {
+                if let Some(parent) = out.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::copy(p, &out);
+            }
+        }
+    }
+
+    let icon_img = src_dir.join("icon.img");
+    if icon_img.is_file() {
+        let _ = fs::copy(icon_img, dst_dir.join("icon.img"));
+    }
+
+    Ok(Instance {
+        id: new_id,
+        name: clean_name,
+        mc_version: src.mc_version.clone(),
+        loader: src.loader.clone(),
+        loader_version: src.loader_version.clone(),
+        ram_mb: src.ram_mb,
+        jvm_args: src.jvm_args.clone(),
+        width: src.width,
+        height: src.height,
+        cpu_limit: src.cpu_limit,
+        java_path: src.java_path.clone(),
+        companion_server_id: None,
+        companion_mod_enabled: src.companion_mod_enabled,
+        status: "stopped".to_owned(),
+        last_played: None,
+        play_time_sec: 0,
+        icon: src.icon.clone(),
+    })
+}
+
+pub fn copy_profile_template(
+    dirs: &AppDirs,
+    src_inst_id: &str,
+    dst_inst_id: &str,
+    include_options: bool,
+    include_servers: bool,
+) -> Result<usize, String> {
+    let src_mc = dirs.instance_mc_dir(src_inst_id);
+    let dst_mc = dirs.instance_mc_dir(dst_inst_id);
+    if !src_mc.is_dir() {
+        return Err("Исходный профиль не найден".to_owned());
+    }
+    fs::create_dir_all(&dst_mc).map_err(|e| e.to_string())?;
+    let mut copied = 0usize;
+    if include_options {
+        for f in ["options.txt", "optionsof.txt", "optionsshaders.txt"] {
+            let s = src_mc.join(f);
+            if s.is_file() && fs::copy(&s, dst_mc.join(f)).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    if include_servers {
+        let s = src_mc.join("servers.dat");
+        if s.is_file() && fs::copy(&s, dst_mc.join("servers.dat")).is_ok() {
+            copied += 1;
+        }
+    }
+    Ok(copied)
 }
 
 async fn import_curseforge_zip(
@@ -394,6 +611,7 @@ async fn import_curseforge_zip(
             std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
         }
     }
+    let cf_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     drop(za);
 
     let file_entries: Vec<(u64, u64)> = man
@@ -752,7 +970,7 @@ async fn import_curseforge_zip(
             status: "stopped".to_owned(),
             last_played: None,
             play_time_sec: 0,
-            icon: None,
+            icon: cf_icon,
         },
         downloaded_files,
         skipped_warnings: warnings,
@@ -842,10 +1060,25 @@ fn import_prism_zip(
     fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
 
     let mut copied = 0usize;
+    let mut cfg_icon_key: Option<String> = None;
     for i in 0..za.len() {
         let mut ent = za.by_index(i).map_err(|e| e.to_string())?;
         let name = ent.name().replace('\\', "/");
         if ent.is_dir() {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("instance.cfg") {
+            let mut cfg_txt = String::new();
+            if ent.read_to_string(&mut cfg_txt).is_ok() {
+                for line in cfg_txt.lines() {
+                    if let Some(k) = line.strip_prefix("iconKey=") {
+                        let clean = k.trim();
+                        if !clean.is_empty() {
+                            cfg_icon_key = Some(clean.to_owned());
+                        }
+                    }
+                }
+            }
             continue;
         }
         let rel_opt = name
@@ -860,6 +1093,25 @@ fn import_prism_zip(
             let mut out = File::create(&dst).map_err(|e| e.to_string())?;
             std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
             copied += 1;
+        }
+    }
+    let mut prism_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
+    if prism_icon.is_none() {
+        if let Some(key) = cfg_icon_key {
+            for ext in ["png", "jpg", "jpeg", "webp"] {
+                let cand = format!("{key}.{ext}");
+                if let Ok(mut ent) = za.by_name(&cand) {
+                    if ent.size() > 0 && ent.size() <= 512 * 1024 {
+                        let mut buf = Vec::with_capacity(ent.size() as usize);
+                        if ent.read_to_end(&mut buf).is_ok() {
+                            if let Some(url) = save_instance_icon_bytes(&dirs.instance_dir(&inst_id), &buf) {
+                                prism_icon = Some(url);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     let _ = sha1_file(zip_path);
@@ -882,7 +1134,7 @@ fn import_prism_zip(
             status: "stopped".to_owned(),
             last_played: None,
             play_time_sec: 0,
-            icon: None,
+            icon: prism_icon,
         },
         downloaded_files: copied,
         skipped_warnings: Vec::new(),

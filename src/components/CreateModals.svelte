@@ -11,6 +11,7 @@
 
   interface Props {
     mode: 'instance' | 'server' | null;
+    instances?: Instance[];
     defaultRamMb: number;
     onClose: () => void;
     onCreatedInstance: (inst: Instance) => void;
@@ -20,6 +21,7 @@
 
   let {
     mode,
+    instances = [],
     defaultRamMb,
     onClose,
     onCreatedInstance,
@@ -40,6 +42,7 @@
   let loaderVersions = $state<LoaderVersionItem[]>([]);
   let instLoaderVer = $state<string>('');
   let instRam = $state(4096);
+  let instTemplateId = $state('');
 
   // New Server form
   let srvName = $state('Мой сервер HostDeck');
@@ -160,6 +163,7 @@
         loader: instLoader,
         loaderVersion: instLoaderVer || null,
         ramMb: instRam,
+        templateSourceId: instTemplateId || null,
       });
       onCreatedInstance(created);
       onClose();
@@ -267,6 +271,18 @@
         </label>
         <input id="newInstRam" type="range" min="1024" max="16384" step="512" bind:value={instRam} />
       </div>
+
+      {#if instances.length > 0}
+        <div class="field">
+          <label for="newInstTpl">Перенести options.txt и servers.dat из (опц.)</label>
+          <select id="newInstTpl" class="inp" bind:value={instTemplateId}>
+            <option value="">Чистый профиль (не переносить)</option>
+            {#each instances as existing}
+              <option value={existing.id}>{existing.name} ({existing.mcVersion})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
 
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={onClose}>Отмена</button>

@@ -699,12 +699,75 @@ mod imp {
         }
         out
     }
+
+    pub fn create_desktop_shortcut(
+        name: &str,
+        target_exe: &std::path::Path,
+        args: &str,
+        work_dir: &std::path::Path,
+        icon_path: Option<&std::path::Path>,
+    ) -> Result<PathBuf, String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let safe_name: String = name
+            .chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => c,
+            })
+            .collect();
+        let clean_name = safe_name.trim().trim_matches('.');
+        let final_name = if clean_name.is_empty() { "HostDeck Profile" } else { clean_name };
+
+        let home = std::env::var_os("USERPROFILE").ok_or("USERPROFILE не задан")?;
+        let desktop = PathBuf::from(home).join("Desktop");
+        let _ = std::fs::create_dir_all(&desktop);
+        let lnk_path = desktop.join(format!("{final_name}.lnk"));
+
+        let icon_loc = icon_path
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "ico" | "exe" | "dll"))
+                        .unwrap_or(false)
+            })
+            .unwrap_or(target_exe);
+
+        let ps_script = r#"
+$ws = New-Object -ComObject WScript.Shell
+$sc = $ws.CreateShortcut($env:HD_LNK_PATH)
+$sc.TargetPath = $env:HD_LNK_TARGET
+$sc.Arguments = $env:HD_LNK_ARGS
+$sc.WorkingDirectory = $env:HD_LNK_WORKDIR
+$sc.IconLocation = $env:HD_LNK_ICON
+$sc.Save()
+"#;
+
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+            .env("HD_LNK_PATH", &lnk_path)
+            .env("HD_LNK_TARGET", target_exe)
+            .env("HD_LNK_ARGS", args)
+            .env("HD_LNK_WORKDIR", work_dir)
+            .env("HD_LNK_ICON", icon_loc)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Не удалось запустить PowerShell: {e}"))?;
+
+        if !status.status.success() {
+            let err = String::from_utf8_lossy(&status.stderr);
+            return Err(format!("Ошибка создания ярлыка: {}", err.trim()));
+        }
+        Ok(lnk_path)
+    }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use super::{RunningProcessMatch, WinAdapterIp};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     pub fn proc_usage_raw(_pid: u32) -> Option<(u64, f64)> { None }
     pub fn win_cpu_limit(_pid: u32, _limit_pct: u32) -> Option<usize> { None }
@@ -721,6 +784,15 @@ mod imp {
         Vec::new()
     }
     pub fn win_list_adapter_ips() -> Vec<WinAdapterIp> { Vec::new() }
+    pub fn create_desktop_shortcut(
+        _name: &str,
+        _target_exe: &Path,
+        _args: &str,
+        _work_dir: &Path,
+        _icon_path: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        Err("Ярлыки рабочего стола поддерживаются только на Windows".to_owned())
+    }
 }
 
 pub use imp::*;

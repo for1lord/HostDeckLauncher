@@ -7,15 +7,20 @@ use crate::core::auth::{
     DeviceCodePrompt,
 };
 use crate::core::catalog::{
-    collect_pending_cf_from_downloads, delete_installed_file, get_curseforge_file,
-    get_curseforge_versions, get_modrinth_version, get_modrinth_versions,
+    collect_pending_cf_from_downloads, delete_content_batch, delete_installed_file,
+    get_curseforge_file, get_curseforge_versions, get_modrinth_version, get_modrinth_versions,
     import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
-    list_installed_content, load_pending_cf, sanitize_filename, save_pending_cf, search_curseforge,
-    search_modrinth, toggle_installed_file, CatalogHit, CatalogVersion, CollectPendingResp,
-    PendingCfFile,
+    list_installed_content_with_cache, load_pending_cf, sanitize_filename, save_pending_cf,
+    search_curseforge, search_modrinth, set_content_enabled_batch, set_mod_side_override,
+    toggle_installed_file, CatalogHit, CatalogVersion, CollectPendingResp, PendingCfFile,
 };
+use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
-use crate::core::importers::{export_instance_mrpack, import_archive_as_instance, ImportReport};
+use crate::core::importers::{
+    clone_instance, copy_profile_template, export_instance_mrpack_with_server,
+    import_archive_as_instance, save_instance_icon_bytes, set_instance_icon_file, ImportReport,
+};
+use crate::core::sys_win::create_desktop_shortcut;
 use crate::core::java::{discover_javas, install_temurin_java};
 use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
 use crate::core::loaders::{
@@ -217,6 +222,16 @@ async fn pick_export_mrpack(default_name: String) -> Result<Option<String>, Stri
     Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
 }
 
+#[tauri::command]
+async fn pick_instance_icon() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Выберите иконку профиля (до 512 KB)")
+        .add_filter("Изображения", &["png", "jpg", "jpeg", "webp", "gif"])
+        .pick_file()
+        .await;
+    Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
 // ---------------------------------------------------------------- Accounts & Skins
 #[tauri::command]
 fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, String> {
@@ -373,6 +388,7 @@ pub struct CreateInstanceReq {
     pub loader: LoaderKind,
     pub loader_version: Option<String>,
     pub ram_mb: Option<u32>,
+    pub template_source_id: Option<String>,
 }
 
 #[tauri::command]
@@ -408,10 +424,99 @@ fn create_instance(st: State<AppState>, req: CreateInstanceReq) -> Result<Instan
     };
     let mc_dir = st.dirs.instance_mc_dir(&id);
     std::fs::create_dir_all(mc_dir.join("mods")).map_err(|e| e.to_string())?;
+    if let Some(src_tpl) = req.template_source_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = copy_profile_template(&st.dirs, src_tpl, &id, true, true);
+    }
     let mut list = st.instances.lock().unwrap();
     list.push(inst.clone());
     save_json_atomic(&st.dirs.instances_file, &*list)?;
     Ok(inst)
+}
+
+#[tauri::command]
+fn set_instance_icon_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    image_path: Option<String>,
+) -> Result<Instance, String> {
+    let mut list = st.instances.lock().unwrap();
+    let slot = list
+        .iter_mut()
+        .find(|x| x.id == instance_id)
+        .ok_or("Инстанс не найден")?;
+    let path_ref = image_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    set_instance_icon_file(&st.dirs, slot, path_ref.as_deref())?;
+    let updated = slot.clone();
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+fn clone_instance_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    new_name: Option<String>,
+    include_worlds: bool,
+) -> Result<Instance, String> {
+    let src = {
+        let list = st.instances.lock().unwrap();
+        list.iter()
+            .find(|x| x.id == instance_id)
+            .cloned()
+            .ok_or("Инстанс не найден")?
+    };
+    let cloned = clone_instance(&st.dirs, &src, new_name.as_deref(), include_worlds)?;
+    let mut list = st.instances.lock().unwrap();
+    list.push(cloned.clone());
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(cloned)
+}
+
+#[tauri::command]
+fn copy_profile_template_cmd(
+    st: State<AppState>,
+    src_instance_id: String,
+    dst_instance_id: String,
+    include_options: bool,
+    include_servers: bool,
+) -> Result<usize, String> {
+    copy_profile_template(
+        &st.dirs,
+        &src_instance_id,
+        &dst_instance_id,
+        include_options,
+        include_servers,
+    )
+}
+
+#[tauri::command]
+fn create_desktop_shortcut_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    quick_play_server_id: Option<u32>,
+) -> Result<String, String> {
+    let inst = {
+        let list = st.instances.lock().unwrap();
+        list.iter()
+            .find(|x| x.id == instance_id)
+            .cloned()
+            .ok_or("Инстанс не найден")?
+    };
+    let exe = std::env::current_exe().map_err(|e| format!("Не найден путь к exe: {e}"))?;
+    let work_dir = exe
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| st.dirs.root.clone());
+    let mut args = format!("--launch \"{}\"", inst.id);
+    if let Some(sid) = quick_play_server_id {
+        args.push_str(&format!(" --quick-play {sid}"));
+    }
+    let lnk = create_desktop_shortcut(&inst.name, &exe, &args, &work_dir, None)?;
+    Ok(lnk.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -443,10 +548,9 @@ fn delete_instance(st: State<AppState>, id: String) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-async fn launch_instance_cmd(
-    app: AppHandle,
-    st: State<'_, AppState>,
+async fn perform_instance_launch(
+    app: &AppHandle,
+    st: &AppState,
     instance_id: String,
     quick_play_server_id: Option<u32>,
 ) -> Result<(), String> {
@@ -492,7 +596,7 @@ async fn launch_instance_cmd(
     });
 
     launch_instance(
-        app,
+        app.clone(),
         st.dirs.clone(),
         inst,
         account,
@@ -502,6 +606,16 @@ async fn launch_instance_cmd(
         Arc::clone(&st.instances),
     )
     .await
+}
+
+#[tauri::command]
+async fn launch_instance_cmd(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    quick_play_server_id: Option<u32>,
+) -> Result<(), String> {
+    perform_instance_launch(&app, &st, instance_id, quick_play_server_id).await
 }
 
 #[tauri::command]
@@ -555,6 +669,7 @@ async fn install_modpack_from_catalog(
     version_id: Option<String>,
     loader: Option<String>,
     mc_version: Option<String>,
+    icon_url: Option<String>,
 ) -> Result<ImportReport, String> {
     let (def_ram, def_cpu) = {
         let s = st.settings.lock().unwrap();
@@ -609,7 +724,7 @@ async fn install_modpack_from_catalog(
         .join(format!("modpack-{}", sanitize_filename(&chosen.file_name)));
     download_file_verified(&client, &chosen.url, &archive, chosen.sha1.as_deref()).await?;
 
-    let report = import_archive_as_instance(
+    let mut report = import_archive_as_instance(
         Some(&app),
         &st.dirs,
         &archive,
@@ -620,6 +735,21 @@ async fn install_modpack_from_catalog(
     )
     .await?;
 
+    if report.instance.icon.is_none() {
+        if let Some(u) = icon_url.as_deref().map(str::trim).filter(|s| s.starts_with("http")) {
+            if let Ok(resp) = client.get(u).send().await {
+                if let Ok(bytes) = resp.bytes().await {
+                    if let Some(data_url) = save_instance_icon_bytes(
+                        &st.dirs.instance_dir(&report.instance.id),
+                        &bytes,
+                    ) {
+                        report.instance.icon = Some(data_url);
+                    }
+                }
+            }
+        }
+    }
+
     let mut list = st.instances.lock().unwrap();
     list.push(report.instance.clone());
     save_json_atomic(&st.dirs.instances_file, &*list)?;
@@ -627,7 +757,13 @@ async fn install_modpack_from_catalog(
 }
 
 #[tauri::command]
-fn export_modpack_cmd(st: State<AppState>, instance_id: String, dest_path: String) -> Result<String, String> {
+fn export_modpack_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    dest_path: String,
+    server_name: Option<String>,
+    server_addr: Option<String>,
+) -> Result<String, String> {
     let inst = {
         let list = st.instances.lock().unwrap();
         list.iter()
@@ -635,7 +771,24 @@ fn export_modpack_cmd(st: State<AppState>, instance_id: String, dest_path: Strin
             .cloned()
             .ok_or("Инстанс не найден")?
     };
-    export_instance_mrpack(&st.dirs, &inst, PathBuf::from(&dest_path).as_path())
+    let invite = server_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|addr| {
+            let sname = server_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(inst.name.as_str());
+            (sname.to_owned(), addr.to_owned())
+        });
+    export_instance_mrpack_with_server(
+        &st.dirs,
+        &inst,
+        PathBuf::from(&dest_path).as_path(),
+        invite.as_ref().map(|(n, a)| (n.as_str(), a.as_str())),
+    )
 }
 
 // ---------------------------------------------------------------- Catalog & Content
@@ -962,6 +1115,15 @@ fn dismiss_pending_cf_files(st: State<AppState>, instance_id: String) {
     save_pending_cf(&mc_dir, &[]);
 }
 
+fn resolve_content_root(st: &AppState, target_kind: &str, target_id: &str) -> Result<PathBuf, String> {
+    if target_kind == "server" {
+        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        Ok(st.dirs.server_dir(sid))
+    } else {
+        Ok(st.dirs.instance_mc_dir(target_id))
+    }
+}
+
 #[tauri::command]
 fn list_installed_content_cmd(
     st: State<AppState>,
@@ -969,13 +1131,63 @@ fn list_installed_content_cmd(
     target_id: String,
     project_type: String,
 ) -> Result<Vec<InstalledMod>, String> {
-    let root = if target_kind == "server" {
-        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
-        st.dirs.server_dir(sid)
-    } else {
-        st.dirs.instance_mc_dir(&target_id)
-    };
-    Ok(list_installed_content(&root, &project_type))
+    let root = resolve_content_root(&st, &target_kind, &target_id)?;
+    Ok(list_installed_content_with_cache(
+        &root,
+        Some(&st.dirs.cache),
+        &project_type,
+    ))
+}
+
+#[tauri::command]
+fn set_mod_side_override_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    file: String,
+    side_override: String,
+) -> Result<(), String> {
+    let root = resolve_content_root(&st, &target_kind, &target_id)?;
+    set_mod_side_override(&root, &file, &side_override)
+}
+
+#[tauri::command]
+fn set_content_enabled_batch_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    project_type: String,
+    files: Vec<String>,
+    enabled: bool,
+) -> Result<usize, String> {
+    let root = resolve_content_root(&st, &target_kind, &target_id)?;
+    set_content_enabled_batch(&root, &project_type, &files, enabled)
+}
+
+#[tauri::command]
+fn delete_content_batch_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    project_type: String,
+    files: Vec<String>,
+) -> Result<usize, String> {
+    let root = resolve_content_root(&st, &target_kind, &target_id)?;
+    delete_content_batch(&root, &project_type, &files)
+}
+
+#[tauri::command]
+fn analyze_logs_cmd(st: State<AppState>, kind: String, id: String) -> Result<CrashDiagnosis, String> {
+    analyze_logs(&st.dirs, &kind, &id)
+}
+
+#[tauri::command]
+async fn upload_log_mclogs_cmd(
+    st: State<'_, AppState>,
+    kind: String,
+    id: String,
+) -> Result<MclogsUploadResp, String> {
+    upload_log_to_mclogs(&st.dirs, &kind, &id).await
 }
 
 #[tauri::command]
@@ -1518,6 +1730,29 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
+            let cli_launch: Option<(String, Option<u32>)> = {
+                let raw_args: Vec<String> = std::env::args().collect();
+                raw_args
+                    .iter()
+                    .position(|a| a == "--launch")
+                    .and_then(|i| raw_args.get(i + 1).cloned())
+                    .map(|id| {
+                        let qp = raw_args
+                            .iter()
+                            .position(|a| a == "--quick-play")
+                            .and_then(|j| raw_args.get(j + 1))
+                            .and_then(|v| v.parse::<u32>().ok());
+                        (id, qp)
+                    })
+            };
+            if let Some((launch_id, launch_qp)) = cli_launch {
+                let app_launch = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = app_launch.state::<AppState>();
+                    let _ = perform_instance_launch(&app_launch, &st, launch_id, launch_qp).await;
+                });
+            }
+
             // Background server metrics watchdog (every 2s)
             let handle = app.handle().clone();
             let dirs_bg = dirs.clone();
@@ -1573,6 +1808,7 @@ pub fn run() {
             quit_app,
             pick_import_archive,
             pick_export_mrpack,
+            pick_instance_icon,
             login_offline,
             login_microsoft_webview,
             start_ms_device_code,
@@ -1586,6 +1822,10 @@ pub fn run() {
             list_mc_versions,
             list_loader_versions_cmd,
             create_instance,
+            set_instance_icon_cmd,
+            clone_instance_cmd,
+            copy_profile_template_cmd,
+            create_desktop_shortcut_cmd,
             update_instance,
             delete_instance,
             launch_instance_cmd,
@@ -1597,6 +1837,11 @@ pub fn run() {
             get_catalog_versions,
             install_catalog_item,
             list_installed_content_cmd,
+            set_mod_side_override_cmd,
+            set_content_enabled_batch_cmd,
+            delete_content_batch_cmd,
+            analyze_logs_cmd,
+            upload_log_mclogs_cmd,
             get_pending_cf_files,
             collect_pending_cf_from_downloads_cmd,
             collect_all_pending_cf_from_downloads_cmd,
@@ -2005,5 +2250,142 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn side_override_and_jar_icon_extraction_work() {
+        use crate::core::catalog::{
+            extract_icon_bytes_from_archive, is_client_only_mod, set_content_enabled_batch,
+            set_mod_side_override,
+        };
+
+        let tmp = std::env::temp_dir().join(format!("hd-test-icons-{}", uuid::Uuid::new_v4().simple()));
+        let mods = tmp.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+
+        // Valid 1x1 PNG bytes
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let jar_path = mods.join("sodium.jar");
+        {
+            let f = std::fs::File::create(&jar_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("fabric.mod.json", opts).unwrap();
+            zw.write_all(br#"{"id":"sodium","environment":"client","icon":"assets/sodium/icon.png"}"#)
+                .unwrap();
+            zw.start_file("assets/sodium/icon.png", opts).unwrap();
+            zw.write_all(png_bytes).unwrap();
+            zw.finish().unwrap();
+        }
+
+        let extracted = extract_icon_bytes_from_archive(&jar_path).unwrap();
+        assert_eq!(extracted.as_slice(), png_bytes);
+
+        // Default auto detects client-only
+        assert!(is_client_only_mod(&tmp, "sodium.jar"));
+        // Manual override -> both forces server inclusion
+        set_mod_side_override(&tmp, "sodium.jar", "both").unwrap();
+        assert!(!is_client_only_mod(&tmp, "sodium.jar"));
+        // Batch disable/enable
+        assert_eq!(
+            set_content_enabled_batch(&tmp, "mod", &["sodium.jar".to_owned()], false).unwrap(),
+            1
+        );
+        assert!(mods.join("sodium.jar.disabled").is_file());
+        assert_eq!(
+            set_content_enabled_batch(&tmp, "mod", &["sodium.jar.disabled".to_owned()], true).unwrap(),
+            1
+        );
+        assert!(jar_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn crash_diagnosis_parses_mod_java_oom_and_port_errors() {
+        use crate::core::diagnostics::parse_crash_diagnosis;
+
+        let d_mod = parse_crash_diagnosis(
+            "inst.log",
+            "[main/WARN]: Mod resolution failed\n[main/ERROR]: Incompatible mods found!\nMod 'yungscavebiomes' requires version 11.1.136 or later of 'cloth-config'!",
+            None,
+        );
+        assert!(d_mod.has_issue);
+        assert!(d_mod.culprit_mod.as_deref().unwrap_or("").contains("yungscavebiomes"));
+
+        let d_java = parse_crash_diagnosis(
+            "inst.log",
+            "java.lang.UnsupportedClassVersionError: net/example/Mod has been compiled by a more recent version of the Java Runtime (class file version 65.0)",
+            None,
+        );
+        assert!(d_java.summary.contains("Java 21"));
+
+        let d_oom = parse_crash_diagnosis("inst.log", "java.lang.OutOfMemoryError: Java heap space", None);
+        assert!(d_oom.summary.contains("OutOfMemoryError"));
+
+        let d_port = parse_crash_diagnosis("srv.log", "[Server thread/WARN]: **** FAILED TO BIND TO PORT!", None);
+        assert!(d_port.has_issue);
+    }
+
+    #[test]
+    fn servers_dat_nbt_clone_and_template_work() {
+        use crate::core::dirs::AppDirs;
+        use crate::core::importers::{clone_instance, copy_profile_template, encode_servers_dat_nbt};
+        use crate::models::{Instance, LoaderKind};
+
+        let nbt = encode_servers_dat_nbt("Zombie Server", "26.108.65.13:25566");
+        let root = parse_level_dat(&nbt).unwrap();
+        let Some(NbtVal::List(servers)) = root.get("servers") else { panic!("expected servers list") };
+        assert_eq!(servers.len(), 1);
+        let NbtVal::Compound(entry) = &servers[0] else { panic!("expected entry compound") };
+        assert!(matches!(entry.get("ip"), Some(NbtVal::String(ip)) if ip == "26.108.65.13:25566"));
+
+        let tmp = std::env::temp_dir().join(format!("hd-test-clone-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = AppDirs::resolve(Some(&tmp));
+        let src_mc = dirs.instance_mc_dir("src-pack");
+        std::fs::create_dir_all(src_mc.join("mods")).unwrap();
+        std::fs::create_dir_all(src_mc.join("saves").join("MyWorld")).unwrap();
+        std::fs::write(src_mc.join("options.txt"), "fov:90.0").unwrap();
+        std::fs::write(src_mc.join("servers.dat"), &nbt).unwrap();
+        std::fs::write(src_mc.join("mods").join("demo.jar"), b"jar").unwrap();
+
+        let src_inst = Instance {
+            id: "src-pack".into(),
+            name: "Source Pack".into(),
+            mc_version: "1.20.1".into(),
+            loader: LoaderKind::Fabric,
+            loader_version: Some("0.16.5".into()),
+            ram_mb: 4096,
+            jvm_args: String::new(),
+            width: 1280,
+            height: 720,
+            cpu_limit: 90,
+            java_path: None,
+            companion_server_id: Some(2),
+            companion_mod_enabled: true,
+            status: "stopped".into(),
+            last_played: None,
+            play_time_sec: 120,
+            icon: None,
+        };
+        let cloned = clone_instance(&dirs, &src_inst, Some("Test Copy"), false).unwrap();
+        assert_eq!(cloned.name, "Test Copy");
+        assert_eq!(cloned.companion_server_id, None);
+        assert!(dirs.instance_mc_dir(&cloned.id).join("mods").join("demo.jar").is_file());
+        assert!(!dirs.instance_mc_dir(&cloned.id).join("saves").join("MyWorld").exists());
+
+        let dst_tpl = dirs.instance_mc_dir("fresh-pack");
+        std::fs::create_dir_all(&dst_tpl).unwrap();
+        assert_eq!(copy_profile_template(&dirs, "src-pack", "fresh-pack", true, true).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(dst_tpl.join("options.txt")).unwrap(), "fov:90.0");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

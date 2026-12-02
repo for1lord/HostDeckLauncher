@@ -10,7 +10,7 @@
     appVersion?: string;
   }
 
-  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.1.5' }: Props = $props();
+  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.3.0' }: Props = $props();
 
   interface RailItem {
     id: NavView;
@@ -19,34 +19,30 @@
     icon: string;
   }
 
-  const clientItems: RailItem[] = [
-    { id: 'instances', label: 'Инстансы', tip: 'Клиентские профили и сборки Minecraft', icon: ICONS.instances },
-    { id: 'catalog', label: 'Каталог', tip: 'Каталог модов, сборок, шейдеров и плагинов', icon: ICONS.catalog },
+  const primaryItems: RailItem[] = [
+    { id: 'instances', label: 'Профили', tip: 'Клиентские профили и сборки Minecraft', icon: ICONS.instances },
+    { id: 'catalog', label: 'Каталог', tip: 'Поиск и установка модов, сборок, шейдеров и плагинов', icon: ICONS.catalog },
   ];
 
-  // Консоль и настройки живут внутри раздела «Серверы» (вкладки), поэтому в рельсе
-  // оставляем только один пункт — без дублирующих переключений.
-  const serverItems: RailItem[] = [
+  const infraItems: RailItem[] = [
     {
       id: 'servers',
       label: 'Серверы',
-      tip: 'Обзор серверов, ресурсы CPU/RAM, ядро, консоль, настройки и бэкапы',
+      tip: 'Встроенные серверы, консоль, моды, бэкапы и сеть (Radmin VPN / ZeroTier / Playit)',
       icon: ICONS.servers,
     },
+    { id: 'worlds', label: 'Миры', tip: 'Одиночные миры и миры серверов', icon: ICONS.worlds },
   ];
 
   const systemItems: RailItem[] = [
-    { id: 'worlds', label: 'Миры', tip: 'Менеджер одиночных миров и миров серверов', icon: ICONS.worlds },
-    { id: 'accounts', label: 'Профиль', tip: 'Аккаунты игроков и загрузка скинов', icon: ICONS.accounts },
-    { id: 'network', label: 'Сеть', tip: 'LAN / WAN адреса, туннели и проверка портов', icon: ICONS.network },
-    { id: 'settings', label: 'Лаунчер', tip: 'Настройки лаунчера, Java и папка данных', icon: ICONS.settings },
+    { id: 'settings', label: 'Настройки', tip: 'Настройки лаунчера, Java и папка данных', icon: ICONS.settings },
   ];
 </script>
 
 <aside class="rail" aria-label="Основная навигация">
   <div class="brand-badge" title="HostDeck Launcher">HD</div>
 
-  {#each clientItems as item}
+  {#each primaryItems as item}
     <button
       type="button"
       class="rail-btn"
@@ -67,7 +63,7 @@
 
   <div class="rail-sep" aria-hidden="true"></div>
 
-  {#each serverItems as item}
+  {#each infraItems as item}
     <button
       type="button"
       class="rail-btn"

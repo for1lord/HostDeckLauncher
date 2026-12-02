@@ -2,13 +2,17 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
+  import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
-  import type { InstalledMod, ServerEntry, ServerTab } from '../lib/types';
+  import type { InstalledMod, LauncherSettings, ServerEntry, ServerTab } from '../lib/types';
+  import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
 
   interface Props {
     server: ServerEntry | null;
+    allServers: ServerEntry[];
+    settings: LauncherSettings;
     autoUpdateMods?: boolean;
     activeTab: ServerTab;
     onSelectTab: (tab: ServerTab) => void;
@@ -24,6 +28,8 @@
 
   let {
     server,
+    allServers,
+    settings,
     autoUpdateMods = false,
     activeTab,
     onSelectTab,
@@ -53,6 +59,7 @@
   let serverMods = $state<InstalledMod[]>([]);
   let cpuHistory = $state<number[]>([]);
   let chartEl = $state<HTMLCanvasElement | null>(null);
+  let srvJvmPreset = $state('auto');
 
   // Bookkeeping that must not trigger the effects below.
   let draftFor: number | null = null;
@@ -88,7 +95,8 @@
       draftFor = sid;
       coreSig = sig;
       untrack(() => {
-        draft = { ...srv, sw: { ...srv.sw } };
+        draft = { ...srv, jvmArgs: srv.jvmArgs ?? '', sw: { ...srv.sw } };
+        srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         draftDirty = false;
         coreChoice = savedCore;
         coreMc = srv.mcVersion;
@@ -103,7 +111,8 @@
       }
       if (!untrack(() => draftDirty)) {
         untrack(() => {
-          draft = { ...srv, sw: { ...srv.sw } };
+          draft = { ...srv, jvmArgs: srv.jvmArgs ?? '', sw: { ...srv.sw } };
+          srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         });
       }
     }
@@ -279,6 +288,7 @@
         ramGb: Number(draft.ramGb) || server.ramGb,
         cpuLimit: Math.round(Number(draft.cpuLimit)) || server.cpuLimit,
         seed: draft.seed,
+        jvmArgs: draft.jvmArgs ?? '',
         sw: { ...draft.sw },
       };
       const updated = await api.updateServer(payload);
@@ -373,21 +383,26 @@
   <div class="srv-tabs-bar">
     <div class="seg" style="flex:1">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => onSelectTab('overview')}>
-        Обзор, ресурсы и ядро
+        Обзор и ядро
       </button>
       <button type="button" class:active={activeTab === 'console'} onclick={() => onSelectTab('console')}>
-        Консоль сервера
+        Консоль и краши
       </button>
       <button type="button" class:active={activeTab === 'properties'} onclick={() => onSelectTab('properties')}>
-        Все настройки (чанки • server.properties)
+        Настройки (properties)
       </button>
       <button type="button" class:active={activeTab === 'mods'} onclick={() => onSelectTab('mods')}>
         {serverContentKind === 'plugin' ? 'Плагины' : 'Моды'} ({serverMods.length}) и бэкапы ({server.backups.items.length})
       </button>
+      <button type="button" class:active={activeTab === 'network'} onclick={() => onSelectTab('network')}>
+        Сеть и туннели
+      </button>
     </div>
   </div>
 
-  {#if activeTab === 'console'}
+  {#if activeTab === 'network'}
+    <NetworkView {lanIp} servers={allServers} {settings} {onToast} />
+  {:else if activeTab === 'console'}
     <ServerConsolePanel
       {server}
       {logs}
@@ -438,7 +453,14 @@
             {:else}
               {#each serverMods as m (m.file)}
                 <div class="inst-item" class:off={!m.enabled}>
-                  <div style="min-width:0">
+                  <div class="mod-row-ico">
+                    {#if m.iconData}
+                      <img src={m.iconData} alt="" />
+                    {:else}
+                      {(m.title || m.file).slice(0, 2).toUpperCase()}
+                    {/if}
+                  </div>
+                  <div style="min-width:0;flex:1">
                     <div class="nm">{m.title || m.file}</div>
                     <div class="sz tnum">{m.file} • {(m.sizeBytes / 1024).toFixed(0)} KB</div>
                   </div>
@@ -663,6 +685,39 @@
             <div class="slider-row">
               <input id="srvCpu" type="range" min="15" max="100" step="5" bind:value={draft.cpuLimit} />
             </div>
+          </div>
+
+          <div class="field">
+            <label for="srvJvmPre">Пресет флагов JVM (GC)</label>
+            <select
+              id="srvJvmPre"
+              class="inp"
+              value={srvJvmPreset}
+              onchange={(e) => {
+                const pid = (e.currentTarget as HTMLSelectElement).value;
+                srvJvmPreset = pid;
+                const found = SERVER_JVM_PRESETS.find((x) => x.id === pid);
+                if (draft && found && pid !== 'custom') {
+                  draft.jvmArgs = found.args;
+                  draftDirty = true;
+                }
+              }}
+            >
+              {#each SERVER_JVM_PRESETS as p}
+                <option value={p.id}>{p.label}</option>
+              {/each}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="srvJvmArgs">Аргументы JVM сервера</label>
+            <input
+              id="srvJvmArgs"
+              class="inp mono"
+              placeholder="-XX:+UseG1GC ..."
+              bind:value={draft.jvmArgs}
+              oninput={() => (srvJvmPreset = detectJvmPresetId(draft?.jvmArgs, SERVER_JVM_PRESETS))}
+            />
           </div>
 
           <div class="hint" style="margin-top:6px">

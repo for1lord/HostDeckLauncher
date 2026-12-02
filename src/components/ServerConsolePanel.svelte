@@ -3,6 +3,7 @@
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { ServerEntry } from '../lib/types';
+  import CrashBanner from './CrashBanner.svelte';
 
   interface Props {
     server: ServerEntry;
@@ -225,6 +226,10 @@
         {pref.trim()} …
       </button>
     {/each}
+  </div>
+
+  <div style="padding:8px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-surface)">
+    <CrashBanner kind="server" targetId={String(server.id)} {logs} {onToast} />
   </div>
 
   <div class="console-body console-body-lg" bind:this={bodyEl}>

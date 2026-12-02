@@ -9,6 +9,7 @@ import type {
   CatalogVersion,
   CollectPendingResp,
   CompanionSyncResp,
+  CrashDiagnosis,
   DeviceCodePrompt,
   ImportReport,
   InstalledMod,
@@ -17,7 +18,9 @@ import type {
   LauncherSettings,
   LoaderKind,
   LoaderVersionItem,
+  MclogsUploadResp,
   McVersionItem,
+  ModSideOverride,
   NetworkInfo,
   PendingCfFile,
   PendingInstanceUpdate,
@@ -114,6 +117,7 @@ function previewBootstrap(): BootstrapData {
       showTooltips: true,
       autoUpdateMods: false,
       curseforgeApiKey: '',
+      sidePanelCollapsed: false,
     },
     javas: [
       { major: 17, path: 'C:\\Program Files\\Eclipse Adoptium\\jdk-17\\bin\\java.exe', label: 'Temurin JDK 17', managed: false },
@@ -166,6 +170,7 @@ export const api = {
   pickImportArchive: () => call<string | null>('pick_import_archive', undefined, () => null),
   pickExportMrpack: (defaultName: string) =>
     call<string | null>('pick_export_mrpack', { defaultName }, () => null),
+  pickInstanceIcon: () => call<string | null>('pick_instance_icon', undefined, () => null),
 
   // Accounts & skins
   loginOffline: (username: string) => call<Account[]>('login_offline', { username }),
@@ -200,7 +205,33 @@ export const api = {
     loader: LoaderKind;
     loaderVersion?: string | null;
     ramMb?: number;
+    templateSourceId?: string | null;
   }) => call<Instance>('create_instance', { req }),
+  setInstanceIcon: (instanceId: string, imagePath?: string | null) =>
+    call<Instance>('set_instance_icon_cmd', { instanceId, imagePath: imagePath ?? null }),
+  cloneInstance: (instanceId: string, newName?: string | null, includeWorlds = false) =>
+    call<Instance>('clone_instance_cmd', {
+      instanceId,
+      newName: newName ?? null,
+      includeWorlds,
+    }),
+  copyProfileTemplate: (
+    srcInstanceId: string,
+    dstInstanceId: string,
+    includeOptions = true,
+    includeServers = true
+  ) =>
+    call<number>('copy_profile_template_cmd', {
+      srcInstanceId,
+      dstInstanceId,
+      includeOptions,
+      includeServers,
+    }),
+  createDesktopShortcut: (instanceId: string, quickPlayServerId?: number | null) =>
+    call<string>('create_desktop_shortcut_cmd', {
+      instanceId,
+      quickPlayServerId: quickPlayServerId ?? null,
+    }),
   updateInstance: (inst: Instance) => call<Instance>('update_instance', { inst }),
   deleteInstance: (id: string) => call<void>('delete_instance', { id }),
   launchInstance: (instanceId: string, quickPlayServerId?: number | null) =>
@@ -221,6 +252,7 @@ export const api = {
     versionId?: string | null;
     loader?: string | null;
     mcVersion?: string | null;
+    iconUrl?: string | null;
   }) =>
     call<ImportReport>('install_modpack_from_catalog', {
       source: params.source || 'modrinth',
@@ -228,9 +260,20 @@ export const api = {
       versionId: params.versionId || null,
       loader: params.loader || null,
       mcVersion: params.mcVersion || null,
+      iconUrl: params.iconUrl || null,
     }),
-  exportModpack: (instanceId: string, destPath: string) =>
-    call<string>('export_modpack_cmd', { instanceId, destPath }),
+  exportModpack: (
+    instanceId: string,
+    destPath: string,
+    serverName?: string | null,
+    serverAddr?: string | null
+  ) =>
+    call<string>('export_modpack_cmd', {
+      instanceId,
+      destPath,
+      serverName: serverName ?? null,
+      serverAddr: serverAddr ?? null,
+    }),
 
   // Modrinth & CurseForge Catalog & Content
   searchCatalog: (params: {
@@ -305,6 +348,48 @@ export const api = {
     call<boolean>('toggle_content_cmd', { targetKind, targetId, projectType, file }),
   deleteContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>
     call<void>('delete_content_cmd', { targetKind, targetId, projectType, file }),
+  setModSideOverride: (
+    targetKind: 'instance' | 'server',
+    targetId: string,
+    file: string,
+    sideOverride: ModSideOverride
+  ) =>
+    call<void>('set_mod_side_override_cmd', {
+      targetKind,
+      targetId,
+      file,
+      sideOverride,
+    }),
+  setContentEnabledBatch: (
+    targetKind: 'instance' | 'server',
+    targetId: string,
+    projectType: string,
+    files: string[],
+    enabled: boolean
+  ) =>
+    call<number>('set_content_enabled_batch_cmd', {
+      targetKind,
+      targetId,
+      projectType,
+      files,
+      enabled,
+    }),
+  deleteContentBatch: (
+    targetKind: 'instance' | 'server',
+    targetId: string,
+    projectType: string,
+    files: string[]
+  ) =>
+    call<number>('delete_content_batch_cmd', {
+      targetKind,
+      targetId,
+      projectType,
+      files,
+    }),
+  analyzeLogs: (kind: 'instance' | 'server', id: string) =>
+    call<CrashDiagnosis>('analyze_logs_cmd', { kind, id }),
+  uploadLogMclogs: (kind: 'instance' | 'server', id: string) =>
+    call<MclogsUploadResp>('upload_log_mclogs_cmd', { kind, id }),
   getPendingCfFiles: (instanceId: string) =>
     call<PendingCfFile[]>('get_pending_cf_files', { instanceId }, () => []),
   collectPendingCfFromDownloads: (instanceId: string, recentHashesOnly = false) =>
