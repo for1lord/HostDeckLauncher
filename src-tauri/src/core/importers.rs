@@ -1,7 +1,8 @@
 use crate::core::catalog::{
     fetch_curseforge_files_batch, fetch_curseforge_mods_batch, fetch_modrinth_versions_by_hashes,
-    load_content_meta, parse_cf_file, resolve_github_release_fallback, resolve_modrinth_fallback,
-    sanitize_filename, save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
+    find_local_files_by_sha1, load_content_meta, parse_cf_file, resolve_github_release_fallback,
+    resolve_modrinth_fallback, sanitize_filename, save_content_meta, save_pending_cf,
+    InstalledModMeta, PendingCfFile,
 };
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
@@ -567,6 +568,24 @@ async fn import_curseforge_zip(
                             }
                         }
 
+                        let unmatched_hashes: Vec<String> = restricted
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, _)| resolved_mr[*idx].is_none())
+                            .filter_map(|(_, r)| r.cv.sha1.clone())
+                            .collect();
+                        let local_by_sha = if unmatched_hashes.is_empty() {
+                            std::collections::HashMap::new()
+                        } else {
+                            let dirs_c = dirs.clone();
+                            let mc_c = mc_dir.clone();
+                            tokio::task::spawn_blocking(move || {
+                                find_local_files_by_sha1(&dirs_c, &mc_c, &unmatched_hashes)
+                            })
+                            .await
+                            .unwrap_or_default()
+                        };
+
                         for (idx, r) in restricted.into_iter().enumerate() {
                             let m_info = cf_mods_meta.get(&r.pid);
                             let cf_slug = m_info
@@ -598,6 +617,32 @@ async fn import_curseforge_zip(
                                     },
                                 );
                                 dl_items.push((mr.url, dst, mr.sha1, mr_fname));
+                            } else if let Some(local_src) = r
+                                .cv
+                                .sha1
+                                .as_ref()
+                                .and_then(|h| local_by_sha.get(&h.to_ascii_lowercase()))
+                            {
+                                let dst_dir = mc_dir.join(r.sub);
+                                let _ = fs::create_dir_all(&dst_dir);
+                                let dst = dst_dir.join(&r.safe_fname);
+                                if fs::copy(local_src, &dst).is_ok() {
+                                    downloaded_files += 1;
+                                    if r.sub == "mods" {
+                                        meta.insert(
+                                            r.safe_fname.clone(),
+                                            InstalledModMeta {
+                                                project_id: Some(r.pid.to_string()),
+                                                slug: if cf_slug.is_empty() { None } else { Some(cf_slug) },
+                                                title: Some(mod_title),
+                                                version_id: Some(r.fid.to_string()),
+                                                version_number: Some(r.cv.version_number.clone()),
+                                                ..Default::default()
+                                            },
+                                        );
+                                    }
+                                    continue;
+                                }
                             } else {
                                 let base_web = m_info
                                     .and_then(|v| v.pointer("/links/websiteUrl"))

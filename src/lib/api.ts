@@ -20,6 +20,7 @@ import type {
   McVersionItem,
   NetworkInfo,
   PendingCfFile,
+  PendingInstanceUpdate,
   PortProbeResult,
   ProgressEvent,
   ServerEntry,
@@ -305,6 +306,12 @@ export const api = {
     call<PendingCfFile[]>('get_pending_cf_files', { instanceId }, () => []),
   collectPendingCfFromDownloads: (instanceId: string, recentHashesOnly = false) =>
     call<CollectPendingResp>('collect_pending_cf_from_downloads_cmd', { instanceId, recentHashesOnly }),
+  collectAllPendingCfFromDownloads: (recentHashesOnly = true) =>
+    call<PendingInstanceUpdate[]>('collect_all_pending_cf_from_downloads_cmd', { recentHashesOnly }, () => []),
+  importDroppedCfFiles: (instanceId: string, paths: string[]) =>
+    call<CollectPendingResp>('import_dropped_cf_files_cmd', { instanceId, paths }),
+  openCfWebviewDownloader: (instanceId: string, startFileId?: number | null) =>
+    call<void>('open_cf_webview_downloader', { instanceId, startFileId: startFileId ?? null }),
   dismissPendingCfFiles: (instanceId: string) =>
     call<void>('dismiss_pending_cf_files', { instanceId }),
 
@@ -415,6 +422,7 @@ export async function subscribeEvents(handlers: {
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
   onDiagSwitchView?: (view: string) => void;
+  onCfPendingUpdated?: (ev: { instanceId: string; collected: number; remaining: PendingCfFile[] }) => void;
 }): Promise<UnlistenFn[]> {
   if (!isTauriEnv()) return [];
   const unsubs: UnlistenFn[] = [];
@@ -446,6 +454,14 @@ export async function subscribeEvents(handlers: {
   if (handlers.onDiagSwitchView) {
     unsubs.push(
       await listen<string>('diag-switch-view', (e) => handlers.onDiagSwitchView?.(e.payload))
+    );
+  }
+  if (handlers.onCfPendingUpdated) {
+    unsubs.push(
+      await listen<{ instanceId: string; collected: number; remaining: PendingCfFile[] }>(
+        'cf-pending-updated',
+        (e) => handlers.onCfPendingUpdated?.(e.payload)
+      )
     );
   }
   return unsubs;

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
   import CreateModals from './components/CreateModals.svelte';
@@ -73,6 +74,9 @@
   let lastUiError = $state<string | null>(null);
   let nextToastId = 1;
   let unsubs: (() => void)[] = [];
+  let pendingRefreshTick = $state(0);
+  let dragOverWindow = $state(false);
+  let globalDownloadsScanBusy = false;
 
   function pushUiHealth(errOverride?: string | null) {
     const htmlLen = document.getElementById('app')?.innerHTML.length ?? 0;
@@ -239,7 +243,73 @@
           selectNavView(v as NavView);
         }
       },
+      onCfPendingUpdated: ({ instanceId, collected, remaining }) => {
+        if (collected > 0) {
+          const instName = instances.find((x) => x.id === instanceId)?.name ?? instanceId;
+          addToast(`${instName}: установлено из встроенного окна (${collected})`, 'ok');
+          if (remaining.length === 0) {
+            addToast(`${instName}: все недостающие моды установлены!`, 'ok');
+          }
+          pendingRefreshTick += 1;
+        }
+      },
     });
+
+    // Глобальный мониторинг Downloads на любой вкладке
+    const runGlobalDownloadsScan = async () => {
+      if (globalDownloadsScanBusy || instances.length === 0) return;
+      globalDownloadsScanBusy = true;
+      try {
+        const updates = await api.collectAllPendingCfFromDownloads(true);
+        let anyCollected = false;
+        for (const u of updates) {
+          if (u.collected > 0) {
+            anyCollected = true;
+            addToast(`${u.instanceName}: перенесено из Загрузок (${u.collected})`, 'ok');
+          }
+        }
+        if (anyCollected) pendingRefreshTick += 1;
+      } catch {
+      } finally {
+        globalDownloadsScanBusy = false;
+      }
+    };
+    const dlTimer = setInterval(runGlobalDownloadsScan, 4000);
+    window.addEventListener('focus', runGlobalDownloadsScan);
+    unsubs.push(() => {
+      clearInterval(dlTimer);
+      window.removeEventListener('focus', runGlobalDownloadsScan);
+    });
+
+    if (isTauriEnv()) {
+      try {
+        const unlistenDrop = await getCurrentWebview().onDragDropEvent(async (ev) => {
+          if (ev.payload.type === 'enter' || ev.payload.type === 'over') {
+            dragOverWindow = true;
+          } else if (ev.payload.type === 'leave') {
+            dragOverWindow = false;
+          } else if (ev.payload.type === 'drop') {
+            dragOverWindow = false;
+            const instId = untrack(() => selectedInstanceId);
+            const paths = ev.payload.paths ?? [];
+            if (!instId || paths.length === 0) return;
+            try {
+              const res = await api.importDroppedCfFiles(instId, paths);
+              if (res.collected > 0) {
+                addToast(`Установлено перетаскиванием: ${res.collected} файл(ов)`, 'ok');
+                pendingRefreshTick += 1;
+              } else {
+                addToast('Перетащённые файлы не совпали с ожидаемыми модами CurseForge', 'info');
+              }
+            } catch (e) {
+              addToast(String(e), 'err');
+            }
+          }
+        });
+        unsubs.push(unlistenDrop);
+      } catch {}
+    }
+
     pushUiHealth();
   });
 
@@ -384,6 +454,8 @@
       <InstancesView
         instance={activeInstance}
         autoUpdateMods={settings.autoUpdateMods}
+        {pendingRefreshTick}
+        dragHovering={dragOverWindow}
         {companionServer}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}

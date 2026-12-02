@@ -8,10 +8,11 @@ use crate::core::auth::{
 };
 use crate::core::catalog::{
     collect_pending_cf_from_downloads, delete_installed_file, get_curseforge_file,
-    get_curseforge_versions, get_modrinth_version, get_modrinth_versions, install_curseforge_item,
-    install_modrinth_item, list_installed_content, load_pending_cf, sanitize_filename,
-    save_pending_cf, search_curseforge, search_modrinth, toggle_installed_file, CatalogHit,
-    CatalogVersion, CollectPendingResp, PendingCfFile,
+    get_curseforge_versions, get_modrinth_version, get_modrinth_versions,
+    import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
+    list_installed_content, load_pending_cf, sanitize_filename, save_pending_cf, search_curseforge,
+    search_modrinth, toggle_installed_file, CatalogHit, CatalogVersion, CollectPendingResp,
+    PendingCfFile,
 };
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
 use crate::core::importers::{export_instance_mrpack, import_archive_as_instance, ImportReport};
@@ -38,11 +39,12 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use uuid::Uuid;
 
 pub struct AppState {
@@ -771,6 +773,186 @@ fn collect_pending_cf_from_downloads_cmd(
     collect_pending_cf_from_downloads(&mc_dir, recent_hashes_only.unwrap_or(false))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInstanceUpdate {
+    pub instance_id: String,
+    pub instance_name: String,
+    pub collected: usize,
+    pub remaining_count: usize,
+}
+
+#[tauri::command]
+fn collect_all_pending_cf_from_downloads_cmd(
+    st: State<AppState>,
+    recent_hashes_only: Option<bool>,
+) -> Vec<PendingInstanceUpdate> {
+    let insts: Vec<(String, String)> = st
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| (i.id.clone(), i.name.clone()))
+        .collect();
+    let recent_only = recent_hashes_only.unwrap_or(true);
+    let mut out = Vec::new();
+    for (id, name) in insts {
+        let mc_dir = st.dirs.instance_mc_dir(&id);
+        if load_pending_cf(&mc_dir).is_empty() {
+            continue;
+        }
+        if let Ok(res) = collect_pending_cf_from_downloads(&mc_dir, recent_only) {
+            out.push(PendingInstanceUpdate {
+                instance_id: id,
+                instance_name: name,
+                collected: res.collected,
+                remaining_count: res.remaining.len(),
+            });
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn import_dropped_cf_files_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    paths: Vec<String>,
+) -> Result<CollectPendingResp, String> {
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    let pbufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    import_paths_for_pending_cf(&mc_dir, &pbufs, None)
+}
+
+#[tauri::command]
+fn open_cf_webview_downloader(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    start_file_id: Option<u64>,
+) -> Result<(), String> {
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    let pending = load_pending_cf(&mc_dir);
+    if pending.is_empty() {
+        return Err("Нет ожидающих скачивания файлов CurseForge".to_owned());
+    }
+    let first = start_file_id
+        .and_then(|fid| pending.iter().find(|p| p.file_id == fid))
+        .unwrap_or(&pending[0])
+        .clone();
+
+    let url_str = if first.download_url.is_empty() {
+        &first.page_url
+    } else {
+        &first.download_url
+    };
+    let parsed_url: tauri::Url = url_str
+        .parse()
+        .map_err(|e| format!("Некорректный URL загрузки: {e}"))?;
+
+    if let Some(existing) = app.get_webview_window("cf-downloader") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let _ = existing.set_title(&format!(
+            "CurseForge — {} (осталось {})",
+            first.mod_name,
+            pending.len()
+        ));
+        let _ = existing.navigate(parsed_url);
+        return Ok(());
+    }
+
+    let cache_dir = st.dirs.cache.join("cf_webview");
+    let dl_tmp = mc_dir.join("hostdeck").join("cf_dl_tmp");
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::create_dir_all(&dl_tmp);
+
+    let current_file_id = Arc::new(Mutex::new(first.file_id));
+    let last_dl_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+
+    let cur_id_cb = Arc::clone(&current_file_id);
+    let last_path_cb = Arc::clone(&last_dl_path);
+    let dl_tmp_cb = dl_tmp.clone();
+    let mc_dir_cb = mc_dir.clone();
+    let app_cb = app.clone();
+    let inst_id_cb = instance_id.clone();
+
+    tauri::WebviewWindowBuilder::new(&app, "cf-downloader", tauri::WebviewUrl::External(parsed_url))
+        .title(format!(
+            "CurseForge — {} (осталось {})",
+            first.mod_name,
+            pending.len()
+        ))
+        .inner_size(980.0, 720.0)
+        .center()
+        .data_directory(cache_dir)
+        .on_download(move |_webview, event| match event {
+            tauri::webview::DownloadEvent::Requested { url: _, destination } => {
+                let fname = destination
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "mod.jar".to_owned());
+                let safe = sanitize_filename(&fname);
+                let target = dl_tmp_cb.join(safe);
+                *destination = target.clone();
+                *last_path_cb.lock().unwrap() = Some(target);
+                true
+            }
+            tauri::webview::DownloadEvent::Finished {
+                url: _,
+                path,
+                success,
+            } => {
+                if success {
+                    let saved = path.or_else(|| last_path_cb.lock().unwrap().take());
+                    if let Some(file_path) = saved {
+                        let cur_fid = *cur_id_cb.lock().unwrap();
+                        if let Ok(res) =
+                            import_paths_for_pending_cf(&mc_dir_cb, &[file_path.clone()], Some(cur_fid))
+                        {
+                            let _ = fs::remove_file(&file_path);
+                            let _ = app_cb.emit(
+                                "cf-pending-updated",
+                                serde_json::json!({
+                                    "instanceId": inst_id_cb,
+                                    "collected": res.collected,
+                                    "remaining": res.remaining,
+                                }),
+                            );
+                            if let Some(next) = res.remaining.first() {
+                                *cur_id_cb.lock().unwrap() = next.file_id;
+                                let next_str = if next.download_url.is_empty() {
+                                    &next.page_url
+                                } else {
+                                    &next.download_url
+                                };
+                                if let Some(win) = app_cb.get_webview_window("cf-downloader") {
+                                    let _ = win.set_title(&format!(
+                                        "CurseForge — {} (осталось {})",
+                                        next.mod_name,
+                                        res.remaining.len()
+                                    ));
+                                    if let Ok(u) = next_str.parse::<tauri::Url>() {
+                                        let _ = win.navigate(u);
+                                    }
+                                }
+                            } else if let Some(win) = app_cb.get_webview_window("cf-downloader") {
+                                let _ = win.close();
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            _ => true,
+        })
+        .build()
+        .map_err(|e| format!("Не удалось открыть встроенное окно загрузки: {e}"))?;
+
+    Ok(())
+}
+
 #[tauri::command]
 fn dismiss_pending_cf_files(st: State<AppState>, instance_id: String) {
     let mc_dir = st.dirs.instance_mc_dir(&instance_id);
@@ -1409,6 +1591,9 @@ pub fn run() {
             list_installed_content_cmd,
             get_pending_cf_files,
             collect_pending_cf_from_downloads_cmd,
+            collect_all_pending_cf_from_downloads_cmd,
+            import_dropped_cf_files_cmd,
+            open_cf_webview_downloader,
             dismiss_pending_cf_files,
             toggle_content_cmd,
             delete_content_cmd,

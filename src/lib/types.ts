@@ -277,3 +277,10 @@ export interface CollectPendingResp {
   remaining: PendingCfFile[];
 }
 
+export interface PendingInstanceUpdate {
+  instanceId: string;
+  instanceName: string;
+  collected: number;
+  remainingCount: number;
+}
+

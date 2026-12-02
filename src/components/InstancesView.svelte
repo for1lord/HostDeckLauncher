@@ -7,6 +7,8 @@
   interface Props {
     instance: Instance | null;
     autoUpdateMods?: boolean;
+    pendingRefreshTick?: number;
+    dragHovering?: boolean;
     companionServer: ServerEntry | null;
     javas: JavaRuntime[];
     logs: string;
@@ -24,6 +26,8 @@
   let {
     instance,
     autoUpdateMods = false,
+    pendingRefreshTick = 0,
+    dragHovering = false,
     companionServer,
     javas,
     logs,
@@ -60,8 +64,7 @@
   $effect(() => {
     const id = instance?.id;
     const pt = contentTab;
-    queueActive = false;
-    queueCurrentFileId = null;
+    void pendingRefreshTick;
     if (!id) {
       installed = [];
       pendingCf = [];
@@ -73,6 +76,13 @@
       return;
     }
     loadContent(id, pt);
+  });
+
+  $effect(() => {
+    if (!instance?.id) {
+      queueActive = false;
+      queueCurrentFileId = null;
+    }
   });
 
   // Авто-сканирование Downloads каждые 2.5с и при возврате фокуса, пока есть pendingCf
@@ -545,18 +555,34 @@
         </h3>
 
         {#if pendingCf.length > 0}
-          <div style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:var(--bg-input);border:1px solid rgba(255,212,92,0.45)">
+          <div
+            style={`margin-bottom:10px;padding:10px 12px;border-radius:8px;background:${dragHovering ? 'rgba(255,212,92,0.08)' : 'var(--bg-input)'};border:1px solid ${dragHovering ? 'var(--accent-primary)' : 'rgba(255,212,92,0.45)'}`}
+          >
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
               <div style="font-size:12px;font-weight:700;color:var(--accent-primary)">
-                Требуется скачать вручную с CurseForge ({pendingCf.length})
+                Требуется скачать с CurseForge ({pendingCf.length})
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
                 <button
                   type="button"
-                  class={queueActive ? 'btn-secondary mini' : 'btn-primary mini'}
+                  class="btn-primary mini"
+                  onclick={() => {
+                    if (instance && pendingCf[0]) {
+                      queueCurrentFileId = pendingCf[0].fileId;
+                      api.openCfWebviewDownloader(instance.id, pendingCf[0].fileId).catch((e) =>
+                        onToast(String(e), 'err')
+                      );
+                    }
+                  }}
+                >
+                  Скачать в окне
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary mini"
                   onclick={toggleBrowserQueue}
                 >
-                  {queueActive ? 'Стоп очередь' : 'Скачать по очереди'}
+                  {queueActive ? 'Стоп очередь' : 'Очередь в браузере'}
                 </button>
                 <button
                   type="button"
@@ -564,7 +590,7 @@
                   disabled={collectingPending}
                   onclick={() => collectFromDownloads(false)}
                 >
-                  {collectingPending ? 'Поиск...' : 'Проверить сейчас'}
+                  {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть список">
                   ×
@@ -572,9 +598,11 @@
               </div>
             </div>
             <div class="hint" style="margin-bottom:6px">
-              {queueActive
-                ? 'Очередь активна: как только файл сохранится в Загрузки, он установится и откроется следующий.'
-                : 'Следим за папкой Загрузки автоматически — скачанные в браузере файлы перенесутся в профиль сами.'}
+              {dragHovering
+                ? 'Отпустите файлы (.jar / .zip), чтобы установить в профиль'
+                : queueActive
+                  ? 'Очередь активна: как только файл сохранится в Загрузки, он установится и откроется следующий.'
+                  : 'Встроенное окно сохраняет файлы напрямую в mods/ (Cloudflare достаточно пройти 1 раз за сессию). Также работает авто-сбор из Загрузок и перетаскивание .jar/.zip сюда.'}
             </div>
             <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
               {#each pendingCf as pf (pf.fileId)}
@@ -584,16 +612,32 @@
                   <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)">
                     {pf.modName} <span class="mono" style="color:var(--text-muted)">({pf.fileName})</span>
                   </span>
-                  <button
-                    type="button"
-                    class="btn-secondary mini"
-                    onclick={() => {
-                      queueCurrentFileId = pf.fileId;
-                      void openPendingUrl(pf.downloadUrl || pf.pageUrl);
-                    }}
-                  >
-                    {queueCurrentFileId === pf.fileId ? 'Открыт' : 'Скачать'}
-                  </button>
+                  <div style="display:flex;gap:4px;flex-shrink:0">
+                    <button
+                      type="button"
+                      class="btn-secondary mini"
+                      onclick={() => {
+                        if (instance) {
+                          queueCurrentFileId = pf.fileId;
+                          api.openCfWebviewDownloader(instance.id, pf.fileId).catch((e) =>
+                            onToast(String(e), 'err')
+                          );
+                        }
+                      }}
+                    >
+                      Окно
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-secondary mini"
+                      onclick={() => {
+                        queueCurrentFileId = pf.fileId;
+                        void openPendingUrl(pf.downloadUrl || pf.pageUrl);
+                      }}
+                    >
+                      Браузер
+                    </button>
+                  </div>
                 </div>
               {/each}
             </div>
