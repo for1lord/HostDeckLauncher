@@ -1,10 +1,12 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
+  import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type { InstalledMod, Instance, JavaRuntime, ServerEntry } from '../lib/types';
 
   interface Props {
     instance: Instance | null;
+    autoUpdateMods?: boolean;
     companionServer: ServerEntry | null;
     javas: JavaRuntime[];
     logs: string;
@@ -21,6 +23,7 @@
 
   let {
     instance,
+    autoUpdateMods = true,
     companionServer,
     javas,
     logs,
@@ -94,6 +97,15 @@
   async function launch(quickServerId?: number | null) {
     if (!instance) return;
     try {
+      if (autoUpdateMods) {
+        await autoUpdateModsBeforeLaunch({
+          targetKind: 'instance',
+          targetId: instance.id,
+          mcVersion: instance.mcVersion,
+          loader: instance.loader,
+          onToast,
+        });
+      }
       await api.launchInstance(instance.id, quickServerId ?? null);
       onRefreshInstance({ ...instance, status: 'running' });
       onToast(

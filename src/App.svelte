@@ -13,6 +13,7 @@
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
+  import { autoUpdateModsBeforeLaunch } from './lib/modUpdater';
   import type {
     Account,
     Instance,
@@ -57,6 +58,7 @@
     zerotierEnabled: false,
     companionIpcPort: 29485,
     showTooltips: true,
+    autoUpdateMods: true,
     curseforgeApiKey: '',
   });
 
@@ -291,6 +293,15 @@
           if (activeServer.status === 'running') {
             await api.stopServer(activeServer.id);
           } else {
+            if (settings.autoUpdateMods) {
+              await autoUpdateModsBeforeLaunch({
+                targetKind: 'server',
+                targetId: String(activeServer.id),
+                mcVersion: activeServer.mcVersion,
+                loader: activeServer.core.toLowerCase(),
+                onToast: addToast,
+              });
+            }
             await api.startServer(activeServer.id);
           }
         } catch (e) {
@@ -304,6 +315,15 @@
 
     if (activeInstance) {
       try {
+        if (settings.autoUpdateMods) {
+          await autoUpdateModsBeforeLaunch({
+            targetKind: 'instance',
+            targetId: activeInstance.id,
+            mcVersion: activeInstance.mcVersion,
+            loader: activeInstance.loader,
+            onToast: addToast,
+          });
+        }
         await api.launchInstance(activeInstance.id, null);
         instances = instances.map((x) =>
           x.id === activeInstance!.id ? { ...x, status: 'running' } : x
@@ -363,6 +383,7 @@
     {:else if activeView === 'instances'}
       <InstancesView
         instance={activeInstance}
+        autoUpdateMods={settings.autoUpdateMods}
         {companionServer}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
@@ -401,6 +422,7 @@
     {:else if isServerSection}
       <ServersView
         server={activeServer}
+        autoUpdateMods={settings.autoUpdateMods}
         activeTab={serverSubTab}
         onSelectTab={selectServerTab}
         {lanIp}

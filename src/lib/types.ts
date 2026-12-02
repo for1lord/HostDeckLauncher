@@ -146,6 +146,7 @@ export interface LauncherSettings {
   zerotierEnabled: boolean;
   companionIpcPort: number;
   showTooltips: boolean;
+  autoUpdateMods: boolean;
   curseforgeApiKey: string;
 }
 

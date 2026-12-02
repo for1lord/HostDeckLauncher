@@ -105,6 +105,15 @@
       onToast(String(e), 'err');
     }
   }
+
+  async function toggleAutoUpdateModsImmediate() {
+    draft.autoUpdateMods = !draft.autoUpdateMods;
+    try {
+      await onSaveSettings({ ...settings, autoUpdateMods: draft.autoUpdateMods });
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
 </script>
 
 <div class="view-scroll">
@@ -210,6 +219,14 @@
           <div class="sw-hint">Краткие пояснения для неочевидных параметров (вкл/выкл сразу)</div>
         </div>
         <button type="button" aria-label="Показывать подсказки при наведении" class="switch" class:on={draft.showTooltips} onclick={toggleTooltipsImmediate}></button>
+      </div>
+
+      <div class="switch-row" data-tip="Перед запуском клиента или сервера проверяет и обновляет установленные моды с Modrinth/CurseForge">
+        <div>
+          <div class="sw-label">Автообновление модов перед запуском</div>
+          <div class="sw-hint">Проверяет и скачивает свежие совместимые версии модов при старте игры или сервера</div>
+        </div>
+        <button type="button" aria-label="Автообновление модов перед запуском" class="switch" class:on={draft.autoUpdateMods} onclick={toggleAutoUpdateModsImmediate}></button>
       </div>
 
       <div class="switch-row">

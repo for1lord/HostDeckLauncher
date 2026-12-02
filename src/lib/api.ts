@@ -108,6 +108,7 @@ function previewBootstrap(): BootstrapData {
       zerotierEnabled: false,
       companionIpcPort: 29485,
       showTooltips: true,
+      autoUpdateMods: true,
       curseforgeApiKey: '',
     },
     javas: [

@@ -2,12 +2,14 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
+  import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type { InstalledMod, ServerEntry, ServerTab } from '../lib/types';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
 
   interface Props {
     server: ServerEntry | null;
+    autoUpdateMods?: boolean;
     activeTab: ServerTab;
     onSelectTab: (tab: ServerTab) => void;
     lanIp: string;
@@ -22,6 +24,7 @@
 
   let {
     server,
+    autoUpdateMods = true,
     activeTab,
     onSelectTab,
     lanIp,
@@ -214,6 +217,15 @@
           const ok = await saveServer(true);
           if (!ok) return;
         }
+        if (autoUpdateMods) {
+          await autoUpdateModsBeforeLaunch({
+            targetKind: 'server',
+            targetId: String(server.id),
+            mcVersion: server.mcVersion,
+            loader: server.core.toLowerCase(),
+            onToast,
+          });
+        }
         await api.startServer(server.id);
         onToast(`Сервер ${server.name} запускается`, 'ok');
       }
@@ -236,6 +248,15 @@
       if (server.status === 'running') {
         await api.stopServer(server.id);
         await new Promise((r) => setTimeout(r, 700));
+      }
+      if (autoUpdateMods) {
+        await autoUpdateModsBeforeLaunch({
+          targetKind: 'server',
+          targetId: String(server.id),
+          mcVersion: server.mcVersion,
+          loader: server.core.toLowerCase(),
+          onToast,
+        });
       }
       await api.startServer(server.id);
       onToast(`Сервер ${server.name} перезапущен`, 'ok');
