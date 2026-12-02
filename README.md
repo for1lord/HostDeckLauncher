@@ -1,6 +1,6 @@
 # HostDeck Launcher
 
-Открытый лаунчер Minecraft (лицензия **MIT**) со встроенным менеджером выделенных серверов, созданный с нуля на **Tauri v2** (Rust), **Svelte 5**, **TypeScript** и в визуальной системе **HostDeck Wootility UI**.
+Открытый лаунчер Minecraft (лицензия **MIT**) со встроенным менеджером выделенных серверов, созданный с нуля на **Tauri v2** (Rust), **Svelte 5**, **TypeScript** в фирменном тёмном интерфейсе **HostDeck UI**.
 
 ## Скачать готовую сборку (Windows x64)
 Готовые файлы доступны в разделе [Releases (v0.1.1)](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.1.1):
@@ -17,7 +17,7 @@
 - **Системный трей и мод-спутник**: сворачивание в трей с сохранением работы серверов в фоне и локальный HTTP IPC (`127.0.0.1:<companionIpcPort>`) для встроенного Fabric-мода (`companion-mod/`).
 
 ## Структура репозитория
-- `src/` — интерфейс на Svelte 5 + TypeScript (Wootility UI)
+- `src/` — интерфейс на Svelte 5 + TypeScript (HostDeck UI)
 - `src-tauri/` — бэкенд на Rust и конфигурация Tauri v2 (`--ms-oauth` изоляция, `/diag` телеметрия, NSIS хук для `WebView2Loader.dll`)
 - `companion-mod/` — исходники и скрипт сборки клиентского Fabric-мода (`hostdeck-companion-fabric.jar`)
 - `mcp-inspector/` — локальный MCP-сервер и однофайловый MCP App (`hostdeck-launcher-mcp.exe` + `@modelcontextprotocol/ext-apps`) для диагностики WebView2, процессов и DOM прямо внутри IDE

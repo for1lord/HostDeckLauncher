@@ -96,7 +96,7 @@ textarea:focus-visible {
   background: var(--border-strong);
 }
 
-/* 3-Column Wootility Command Center Layout */
+/* 3-Column HostDeck Command Center Layout */
 .app {
   display: grid;
   grid-template-columns: 76px 250px minmax(0, 1fr);
