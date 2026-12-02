@@ -24,6 +24,7 @@ import type {
   PortProbeResult,
   ProgressEvent,
   ServerEntry,
+  TunnelInfo,
   WorldInfo,
 } from './types';
 
@@ -409,6 +410,7 @@ export const api = {
       tcpListening: false,
       udpFree: true,
     })),
+  detectTunnels: () => call<TunnelInfo[]>('detect_tunnels_cmd', undefined, () => []),
   getNetworkInfo: () =>
     call<NetworkInfo>('get_network_info', undefined, () => ({
       lanIp: '127.0.0.1',

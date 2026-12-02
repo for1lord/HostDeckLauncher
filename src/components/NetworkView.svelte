@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { LauncherSettings, NetworkInfo, PortProbeResult, ServerEntry } from '../lib/types';
@@ -18,6 +18,7 @@
   let probeRes = $state<PortProbeResult | null>(null);
   let probing = $state(false);
   let fetchingWan = $state(false);
+  let refreshingTunnels = $state(false);
 
   $effect(() => {
     const ip = lanIp;
@@ -37,13 +38,27 @@
     });
   });
 
-  let loadedOnce = false;
-  $effect(() => {
-    if (!loadedOnce) {
-      loadedOnce = true;
-      refreshNet();
-    }
+  onMount(() => {
+    refreshTunnelsOnly();
+    refreshNet();
+    const onFocus = () => {
+      refreshTunnelsOnly();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   });
+
+  async function refreshTunnelsOnly() {
+    refreshingTunnels = true;
+    try {
+      const tunnels = await api.detectTunnels();
+      net = { ...net, tunnels };
+    } catch {
+      /* ignore */
+    } finally {
+      refreshingTunnels = false;
+    }
+  }
 
   async function refreshNet() {
     fetchingWan = true;
@@ -139,7 +154,12 @@
     </div>
 
     <div class="card">
-      <h3>Проверка порта и туннели</h3>
+      <h3>
+        <span>Проверка порта и туннели</span>
+        <button type="button" class="btn-secondary mini" disabled={refreshingTunnels} onclick={refreshTunnelsOnly}>
+          {refreshingTunnels ? 'Поиск...' : 'Обновить'}
+        </button>
+      </h3>
 
       <div style="display:flex;gap:8px;align-items:end;margin-bottom:12px">
         <div class="field" style="flex:1;margin-bottom:0">

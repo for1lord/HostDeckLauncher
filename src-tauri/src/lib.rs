@@ -1384,10 +1384,15 @@ fn probe_server_port_cmd(port: u16) -> Value {
 }
 
 #[tauri::command]
+fn detect_tunnels_cmd() -> Vec<Value> {
+    detect_tunnels()
+}
+
+#[tauri::command]
 async fn get_network_info() -> Value {
     let lan = lan_ip();
-    let wan = wan_ip().await.ok();
     let tunnels = detect_tunnels();
+    let wan = wan_ip().await.ok();
     json!({ "lanIp": lan, "wanIp": wan, "tunnels": tunnels })
 }
 
@@ -1621,6 +1626,7 @@ pub fn run() {
             get_server_logs_cmd,
             backup_server_cmd,
             probe_server_port_cmd,
+            detect_tunnels_cmd,
             get_network_info,
         ])
         .run(tauri::generate_context!())
@@ -1949,5 +1955,55 @@ mod tests {
         assert_eq!(ids, vec!["sodium".to_owned(), "sodium-alias".to_owned()]);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tunnel_command_extraction_and_detection_smoke() {
+        use crate::core::sys_win::extract_exe_from_cmd_line;
+
+        assert_eq!(
+            extract_exe_from_cmd_line(r#""C:\Program Files (x86)\Radmin VPN\RvControlSvc.exe" -service"#),
+            Some(PathBuf::from(r"C:\Program Files (x86)\Radmin VPN\RvControlSvc.exe"))
+        );
+        assert_eq!(
+            extract_exe_from_cmd_line(r#"C:\Program Files (x86)\ZeroTier\One\zerotier-one_x64.exe -q"#),
+            Some(PathBuf::from(r"C:\Program Files (x86)\ZeroTier\One\zerotier-one_x64.exe"))
+        );
+        assert_eq!(
+            extract_exe_from_cmd_line(r#""C:\Program Files\playit_gg\bin\playit.exe",0"#),
+            Some(PathBuf::from(r"C:\Program Files\playit_gg\bin\playit.exe"))
+        );
+        let tunnels = crate::core::server_mgr::detect_tunnels();
+        assert_eq!(tunnels.len(), 3);
+        let sim_adapters = vec![
+            crate::core::sys_win::WinAdapterIp {
+                friendly_name: "Radmin VPN".into(),
+                description: "Famatech Radmin VPN Ethernet Adapter".into(),
+                ipv4: Some("26.108.65.13".into()),
+            },
+            crate::core::sys_win::WinAdapterIp {
+                friendly_name: "ZeroTier One [8056c2e21c000001]".into(),
+                description: "ZeroTier One Virtual Port".into(),
+                ipv4: Some("10.147.20.42".into()),
+            },
+        ];
+        assert_eq!(
+            crate::core::server_mgr::find_adapter_ip(&sim_adapters, &["radmin", "famatech"]),
+            (true, Some("26.108.65.13".into()))
+        );
+        assert_eq!(
+            crate::core::server_mgr::find_adapter_ip(&sim_adapters, &["zerotier"]),
+            (true, Some("10.147.20.42".into()))
+        );
+        #[cfg(windows)]
+        {
+            let adapters = crate::core::sys_win::win_list_adapter_ips();
+            assert!(!adapters.is_empty());
+            for a in &adapters {
+                if let Some(ref ip) = a.ipv4 {
+                    assert!(ip.parse::<std::net::Ipv4Addr>().is_ok(), "invalid ipv4 from adapter: {ip}");
+                }
+            }
+        }
     }
 }

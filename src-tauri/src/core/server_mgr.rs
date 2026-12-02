@@ -4,8 +4,9 @@ use crate::core::fs_ops::{backup_zip, dir_size_bytes};
 use crate::core::loaders::install_server_core;
 use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
 use crate::core::sys_win::{
-    is_any_process_running, loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit,
-    win_close_handle, win_cpu_limit, win_cpu_limit_update,
+    find_running_processes, loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit,
+    win_close_handle, win_cpu_limit, win_cpu_limit_update, win_find_install_dirs,
+    win_list_adapter_ips, win_service_image_path, RunningProcessMatch, WinAdapterIp,
 };
 use crate::models::{
     Account, BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups,
@@ -1094,15 +1095,24 @@ pub async fn wan_ip() -> Result<String, String> {
     Err("Не удалось определить внешний IP".to_owned())
 }
 
-fn find_in_path_or(candidates: &[PathBuf], bin_name: &str) -> Option<PathBuf> {
-    for p in candidates {
-        if p.is_file() {
-            return Some(p.clone());
-        }
-    }
+fn find_in_path(bins: &[&str]) -> Option<PathBuf> {
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let p = dir.join(bin_name);
+            for bin in bins {
+                let p = dir.join(bin);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_exe_in_dirs(dirs: &[PathBuf], file_names: &[&str]) -> Option<PathBuf> {
+    for name in file_names {
+        for d in dirs {
+            let p = d.join(name);
             if p.is_file() {
                 return Some(p);
             }
@@ -1111,73 +1121,304 @@ fn find_in_path_or(candidates: &[PathBuf], bin_name: &str) -> Option<PathBuf> {
     None
 }
 
-pub fn detect_tunnels() -> Vec<Value> {
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+fn scan_flat_dir_for_exe(dir: &Path, prefix_lower: &str) -> Option<PathBuf> {
+    let rd = fs::read_dir(dir).ok()?;
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let fname = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if fname.starts_with(prefix_lower)
+            && fname.ends_with(".exe")
+            && !fname.contains("setup")
+            && !fname.contains("install")
+            && !fname.contains("unins")
+        {
+            return Some(p);
+        }
+    }
+    None
+}
 
-    // 1. Playit.gg
-    let mut playit_cands = Vec::new();
-    if let Some(ref p) = pf {
-        playit_cands.push(p.join("playit_gg").join("bin").join("playit.exe"));
-        playit_cands.push(p.join("Playit").join("playit.exe"));
+fn prefer_running_exe(
+    procs: &[RunningProcessMatch],
+    preferred_names_lower: &[&str],
+) -> Option<PathBuf> {
+    for pref in preferred_names_lower {
+        if let Some(p) = procs
+            .iter()
+            .find(|m| m.name_lower == *pref)
+            .and_then(|m| m.exe_path.as_ref())
+            .filter(|p| p.is_file())
+        {
+            return Some(p.clone());
+        }
     }
-    if let Some(ref l) = local {
-        playit_cands.push(l.join("Programs").join("playit").join("playit.exe"));
-    }
-    let playit_exe = find_in_path_or(&playit_cands, if cfg!(windows) { "playit.exe" } else { "playit" });
-    let playit_running = is_any_process_running(&["playit.exe", "playit-windows-x86_64.exe"]);
+    procs
+        .iter()
+        .find_map(|m| m.exe_path.as_ref().filter(|p| p.is_file()).cloned())
+}
 
-    // 2. ZeroTier One
-    let mut zt_cands = Vec::new();
-    if let Some(ref p) = pf86 {
-        zt_cands.push(p.join("ZeroTier").join("One").join("zerotier-cli.bat"));
+fn push_dir_if_new(dirs: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dir.as_os_str().is_empty() && !dirs.iter().any(|existing| existing == &dir) {
+        dirs.push(dir);
     }
-    if let Some(ref p) = pf {
-        zt_cands.push(p.join("ZeroTier").join("One").join("zerotier-cli.bat"));
+}
+
+fn push_service_dir(dirs: &mut Vec<PathBuf>, svc_names: &[&str]) -> Option<PathBuf> {
+    let mut first_exe = None;
+    for svc in svc_names {
+        if let Some(exe) = win_service_image_path(svc) {
+            if let Some(parent) = exe.parent() {
+                push_dir_if_new(dirs, parent.to_path_buf());
+            }
+            if first_exe.is_none() && exe.is_file() {
+                first_exe = Some(exe);
+            }
+        }
     }
-    let zt_cli = find_in_path_or(&zt_cands, if cfg!(windows) { "zerotier-cli.bat" } else { "zerotier-cli" });
-    let zt_running = is_any_process_running(&["zerotier-one_x64.exe", "zerotier-one_x86.exe", "zerotier desktop ui.exe"]);
-    let mut zt_ip: Option<String> = None;
-    if zt_running {
-        if let Some(ref cli) = zt_cli {
-            let mut cmd = Command::new(cli);
-            cmd.args(["-j", "listnetworks"]);
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            if let Ok(out) = cmd.output() {
-                if out.status.success() {
-                    if let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out.stdout) {
-                        for net in arr {
-                            if let Some(addrs) = net.get("assignedAddresses").and_then(|v| v.as_array()) {
-                                for a in addrs {
-                                    if let Some(s) = a.as_str() {
-                                        let ip_only = s.split('/').next().unwrap_or(s);
-                                        if ip_only.contains('.') {
-                                            zt_ip = Some(ip_only.to_owned());
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if zt_ip.is_some() {
-                                break;
-                            }
-                        }
+    first_exe
+}
+
+pub(crate) fn find_adapter_ip(
+    adapters: &[WinAdapterIp],
+    keywords_lower: &[&str],
+) -> (bool, Option<String>) {
+    let mut found = false;
+    let mut ip: Option<String> = None;
+    for a in adapters {
+        let f_lower = a.friendly_name.to_ascii_lowercase();
+        let d_lower = a.description.to_ascii_lowercase();
+        if keywords_lower
+            .iter()
+            .any(|kw| f_lower.contains(kw) || d_lower.contains(kw))
+        {
+            found = true;
+            if ip.is_none() {
+                if let Some(ref addr) = a.ipv4 {
+                    ip = Some(addr.clone());
+                }
+            }
+        }
+    }
+    (found, ip)
+}
+
+fn query_zerotier_cli_ip(zt_cli: &Path) -> Option<String> {
+    let mut cmd = Command::new(zt_cli);
+    cmd.args(["-j", "listnetworks"]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let arr = serde_json::from_slice::<Vec<Value>>(&out.stdout).ok()?;
+    for net in arr {
+        if let Some(addrs) = net.get("assignedAddresses").and_then(|v| v.as_array()) {
+            for a in addrs {
+                if let Some(s) = a.as_str() {
+                    let ip_only = s.split('/').next().unwrap_or(s);
+                    if ip_only.contains('.') && !ip_only.starts_with("169.254.") {
+                        return Some(ip_only.to_owned());
                     }
                 }
             }
         }
     }
+    None
+}
+
+pub fn detect_tunnels() -> Vec<Value> {
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
+    let adapters = win_list_adapter_ips();
+
+    // 1. Playit.gg
+    let playit_procs: Vec<RunningProcessMatch> = find_running_processes(
+        &[
+            "playit.exe",
+            "playitd.exe",
+            "playit-windows-x86_64.exe",
+            "playit-windows-x86.exe",
+        ],
+        &["playit-", "playit_"],
+    )
+    .into_iter()
+    .filter(|m| {
+        !m.name_lower.contains("setup")
+            && !m.name_lower.contains("install")
+            && !m.name_lower.contains("unins")
+    })
+    .collect();
+    let playit_running = !playit_procs.is_empty();
+    let mut playit_dirs = win_find_install_dirs(&["SOFTWARE\\DevelopedMethods\\playit"], &["playit"]);
+    let playit_svc_exe = push_service_dir(&mut playit_dirs, &["playitd", "playit"]);
+    if let Some(ref p) = pf {
+        push_dir_if_new(&mut playit_dirs, p.join("playit_gg").join("bin"));
+        push_dir_if_new(&mut playit_dirs, p.join("playit_gg"));
+        push_dir_if_new(&mut playit_dirs, p.join("Playit"));
+    }
+    if let Some(ref p) = pf86 {
+        push_dir_if_new(&mut playit_dirs, p.join("playit_gg").join("bin"));
+        push_dir_if_new(&mut playit_dirs, p.join("playit_gg"));
+    }
+    if let Some(ref l) = local {
+        push_dir_if_new(&mut playit_dirs, l.join("Programs").join("playit"));
+        push_dir_if_new(&mut playit_dirs, l.join("playit_gg"));
+        push_dir_if_new(&mut playit_dirs, l.join("Microsoft").join("WinGet").join("Links"));
+    }
+    if let Some(ref d) = program_data {
+        push_dir_if_new(&mut playit_dirs, d.join("playit_gg"));
+    }
+    if let Some(ref h) = home {
+        push_dir_if_new(&mut playit_dirs, h.join("scoop").join("shims"));
+    }
+    let playit_exe = prefer_running_exe(&playit_procs, &["playit.exe", "playit-windows-x86_64.exe"])
+        .or_else(|| {
+            find_exe_in_dirs(
+                &playit_dirs,
+                &[
+                    "playit.exe",
+                    "playit-windows-x86_64.exe",
+                    "playit-windows-x86.exe",
+                    "playit",
+                ],
+            )
+        })
+        .or_else(|| {
+            find_in_path(&[
+                if cfg!(windows) { "playit.exe" } else { "playit" },
+                "playit-windows-x86_64.exe",
+            ])
+        })
+        .or_else(|| {
+            local
+                .as_ref()
+                .and_then(|l| scan_flat_dir_for_exe(&l.join("Programs").join("playit"), "playit"))
+                .or_else(|| {
+                    home.as_ref().and_then(|h| {
+                        scan_flat_dir_for_exe(&h.join("Desktop"), "playit")
+                            .or_else(|| scan_flat_dir_for_exe(&h.join("Downloads"), "playit"))
+                    })
+                })
+        })
+        .or_else(|| find_exe_in_dirs(&playit_dirs, &["playitd.exe"]))
+        .or(playit_svc_exe);
+
+    // 2. ZeroTier One
+    let zt_procs = find_running_processes(
+        &[
+            "zerotier-one_x64.exe",
+            "zerotier-one_x86.exe",
+            "zerotier_desktop_ui.exe",
+            "zerotier desktop ui.exe",
+            "zerotier.exe",
+        ],
+        &["zerotier"],
+    );
+    let zt_running = !zt_procs.is_empty();
+    let mut zt_dirs =
+        win_find_install_dirs(&["SOFTWARE\\ZeroTier, Inc.\\ZeroTier One"], &["zerotier"]);
+    let zt_svc_exe = push_service_dir(&mut zt_dirs, &["ZeroTierOneService"]);
+    if let Some(ref p) = pf86 {
+        push_dir_if_new(&mut zt_dirs, p.join("ZeroTier").join("One"));
+    }
+    if let Some(ref p) = pf {
+        push_dir_if_new(&mut zt_dirs, p.join("ZeroTier").join("One"));
+    }
+    if let Some(ref d) = program_data {
+        push_dir_if_new(&mut zt_dirs, d.join("ZeroTier").join("One"));
+    }
+    let zt_cli = find_exe_in_dirs(
+        &zt_dirs,
+        if cfg!(windows) {
+            &["zerotier-cli.bat", "zerotier-cli.exe", "zerotier-one_x64.exe"]
+        } else {
+            &["zerotier-cli"]
+        },
+    )
+    .or_else(|| {
+        find_in_path(&[if cfg!(windows) {
+            "zerotier-cli.bat"
+        } else {
+            "zerotier-cli"
+        }])
+    });
+    let zt_ui_exe = prefer_running_exe(
+        &zt_procs,
+        &["zerotier_desktop_ui.exe", "zerotier desktop ui.exe"],
+    )
+    .or_else(|| {
+        find_exe_in_dirs(
+            &zt_dirs,
+            &[
+                "zerotier_desktop_ui.exe",
+                "ZeroTier Desktop UI.exe",
+                "zerotier-one_x64.exe",
+                "zerotier-one_x86.exe",
+                "zerotier-cli.bat",
+            ],
+        )
+    })
+    .or(zt_svc_exe)
+    .or_else(|| zt_cli.clone());
+    let (zt_adapter_seen, mut zt_ip) = find_adapter_ip(&adapters, &["zerotier"]);
+    if zt_ip.is_none() && zt_running {
+        if let Some(ref cli) = zt_cli {
+            zt_ip = query_zerotier_cli_ip(cli);
+        }
+    }
+    let zt_active = zt_running || zt_ip.is_some();
+    let zt_installed = zt_active || zt_adapter_seen || zt_ui_exe.is_some() || zt_cli.is_some();
 
     // 3. Radmin VPN
-    let radmin_running = is_any_process_running(&["rvpnservice.exe", "radminvpn.exe", "radmin vpn.exe"]);
-    let mut radmin_cands = Vec::new();
+    let radmin_procs = find_running_processes(
+        &[
+            "rvcontrolsvc.exe",
+            "rvgui.exe",
+            "rvpnservice.exe",
+            "radminvpn.exe",
+            "radmin vpn.exe",
+            "radmin_vpn.exe",
+        ],
+        &["radmin vpn", "radminvpn"],
+    );
+    let mut radmin_dirs = win_find_install_dirs(
+        &["SOFTWARE\\Famatech\\RadminVPN\\1.0"],
+        &["radmin vpn", "famatech radmin vpn"],
+    );
+    let radmin_svc_exe = push_service_dir(&mut radmin_dirs, &["RvControlSvc", "RadminVPN"]);
     if let Some(ref p) = pf86 {
-        radmin_cands.push(p.join("Radmin VPN").join("RvControl.exe"));
-        radmin_cands.push(p.join("Radmin VPN").join("RadminVPN.exe"));
+        push_dir_if_new(&mut radmin_dirs, p.join("Radmin VPN"));
     }
-    let radmin_installed = radmin_running || radmin_cands.iter().any(|p| p.is_file());
+    if let Some(ref p) = pf {
+        push_dir_if_new(&mut radmin_dirs, p.join("Radmin VPN"));
+    }
+    let radmin_exec = prefer_running_exe(&radmin_procs, &["rvgui.exe", "radminvpn.exe", "radmin vpn.exe"])
+        .or_else(|| {
+            find_exe_in_dirs(
+                &radmin_dirs,
+                &[
+                    "RvGui.exe",
+                    "RadminVPN.exe",
+                    "RvControlSvc.exe",
+                    "RvControl.exe",
+                ],
+            )
+        })
+        .or(radmin_svc_exe);
+    let (radmin_adapter_seen, radmin_ip) = find_adapter_ip(&adapters, &["radmin", "famatech"]);
+    let radmin_running = !radmin_procs.is_empty() || radmin_ip.is_some();
+    let radmin_installed = radmin_running || radmin_adapter_seen || radmin_exec.is_some();
 
     vec![
         json!({
@@ -1194,10 +1435,10 @@ pub fn detect_tunnels() -> Vec<Value> {
             "id": "zerotier",
             "name": "ZeroTier One",
             "hint": "Виртуальная LAN-сеть между друзьями",
-            "installed": zt_running || zt_cli.is_some(),
-            "running": zt_running,
+            "installed": zt_installed,
+            "running": zt_active,
             "address": zt_ip,
-            "execPath": zt_cli.map(|p| p.to_string_lossy().into_owned()),
+            "execPath": zt_ui_exe.map(|p| p.to_string_lossy().into_owned()),
             "downloadUrl": "https://www.zerotier.com/download/"
         }),
         json!({
@@ -1206,8 +1447,8 @@ pub fn detect_tunnels() -> Vec<Value> {
             "hint": "Игровая VPN-сеть для прямого LAN-входа",
             "installed": radmin_installed,
             "running": radmin_running,
-            "address": Value::Null,
-            "execPath": radmin_cands.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()),
+            "address": radmin_ip,
+            "execPath": radmin_exec.map(|p| p.to_string_lossy().into_owned()),
             "downloadUrl": "https://www.radmin-vpn.com/"
         }),
     ]
