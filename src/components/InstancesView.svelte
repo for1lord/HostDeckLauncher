@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
-  import type { InstalledMod, Instance, JavaRuntime, ServerEntry } from '../lib/types';
+  import type { InstalledMod, Instance, JavaRuntime, PendingCfFile, ServerEntry } from '../lib/types';
 
   interface Props {
     instance: Instance | null;
@@ -47,6 +47,8 @@
   let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack' | 'modpack'>('mod');
   let installed = $state<InstalledMod[]>([]);
   let loadingContent = $state(false);
+  let pendingCf = $state<PendingCfFile[]>([]);
+  let collectingPending = $state(false);
 
   $effect(() => {
     draft = instance ? { ...instance } : null;
@@ -55,12 +57,68 @@
   $effect(() => {
     const id = instance?.id;
     const pt = contentTab;
-    if (!id || pt === 'modpack') {
+    if (!id) {
+      installed = [];
+      pendingCf = [];
+      return;
+    }
+    loadPendingCf(id);
+    if (pt === 'modpack') {
       installed = [];
       return;
     }
     loadContent(id, pt);
   });
+
+  async function loadPendingCf(instId: string) {
+    try {
+      pendingCf = await api.getPendingCfFiles(instId);
+    } catch {
+      pendingCf = [];
+    }
+  }
+
+  async function collectFromDownloads() {
+    if (!instance) return;
+    collectingPending = true;
+    try {
+      const res = await api.collectPendingCfFromDownloads(instance.id);
+      pendingCf = res.remaining;
+      if (res.collected > 0) {
+        onToast(`Перенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
+        if (contentTab !== 'modpack') {
+          await loadContent(instance.id, contentTab);
+        }
+      } else {
+        onToast('В папке «Загрузки» (Downloads) пока нет совпадающих файлов', 'info');
+      }
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      collectingPending = false;
+    }
+  }
+
+  async function openPendingUrl(url: string) {
+    try {
+      await api.openExternalTarget(url);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openAllPendingUrls() {
+    for (const item of pendingCf.slice(0, 10)) {
+      await openPendingUrl(item.downloadUrl || item.pageUrl);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+
+  async function dismissPending() {
+    if (!instance) return;
+    await api.dismissPendingCfFiles(instance.id);
+    pendingCf = [];
+  }
 
   async function loadContent(instId: string, pt: string) {
     loadingContent = true;
@@ -435,6 +493,51 @@
             {contentTab === 'modpack' ? 'Каталог сборок' : 'Открыть каталог'}
           </button>
         </h3>
+
+        {#if pendingCf.length > 0}
+          <div style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:var(--bg-input);border:1px solid rgba(255,212,92,0.45)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+              <div style="font-size:12px;font-weight:700;color:var(--accent-primary)">
+                Требуется скачать вручную с CurseForge ({pendingCf.length})
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn-secondary mini" onclick={openAllPendingUrls}>
+                  Открыть в браузере
+                </button>
+                <button
+                  type="button"
+                  class="btn-primary mini"
+                  disabled={collectingPending}
+                  onclick={collectFromDownloads}
+                >
+                  {collectingPending ? 'Поиск...' : 'Подтянуть из Загрузок'}
+                </button>
+                <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть список">
+                  ×
+                </button>
+              </div>
+            </div>
+            <div class="hint" style="margin-bottom:6px">
+              Авторы ограничили API-скачивание и зеркало не нашлось на Modrinth. Скачайте в браузере и нажмите «Подтянуть из Загрузок».
+            </div>
+            <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+              {#each pendingCf as pf (pf.fileId)}
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)">
+                    {pf.modName} <span class="mono" style="color:var(--text-muted)">({pf.fileName})</span>
+                  </span>
+                  <button
+                    type="button"
+                    class="btn-secondary mini"
+                    onclick={() => openPendingUrl(pf.downloadUrl || pf.pageUrl)}
+                  >
+                    Скачать
+                  </button>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
 
         <div class="seg" style="margin-bottom:10px">
           <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>

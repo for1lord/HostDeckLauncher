@@ -260,3 +260,20 @@ export interface PortProbeResult {
   udpFree: boolean;
 }
 
+export interface PendingCfFile {
+  projectId: number;
+  fileId: number;
+  modName: string;
+  slug: string;
+  fileName: string;
+  sha1?: string | null;
+  subdir: string;
+  pageUrl: string;
+  downloadUrl: string;
+}
+
+export interface CollectPendingResp {
+  collected: number;
+  remaining: PendingCfFile[];
+}
+

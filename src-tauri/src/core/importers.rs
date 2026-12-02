@@ -1,6 +1,7 @@
 use crate::core::catalog::{
-    fetch_curseforge_files_batch, load_content_meta, parse_cf_file, sanitize_filename,
-    save_content_meta, InstalledModMeta,
+    fetch_curseforge_files_batch, fetch_curseforge_mods_batch, fetch_modrinth_versions_by_hashes,
+    load_content_meta, parse_cf_file, resolve_modrinth_fallback, sanitize_filename,
+    save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
 };
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
@@ -431,6 +432,17 @@ async fn import_curseforge_zip(
                         .map_err(|e| e.to_string())?;
                     let mut meta = load_content_meta(&mc_dir);
                     let mut dl_items = Vec::new();
+                    let mut pending_cf: Vec<PendingCfFile> = Vec::new();
+
+                    struct RestrictedCfEntry {
+                        pid: u64,
+                        fid: u64,
+                        cv: crate::core::catalog::CatalogVersion,
+                        safe_fname: String,
+                        sub: &'static str,
+                        modrinth_type: Option<&'static str>,
+                    }
+                    let mut restricted = Vec::new();
 
                     for (pid, fid) in &file_entries {
                         let Some(fval) = resolved.get(fid) else {
@@ -440,30 +452,25 @@ async fn import_curseforge_zip(
                         let Some(cv) = parse_cf_file(fval) else {
                             continue;
                         };
-                        let mut download_url = cv.url.clone();
-                        let mut file_sha1 = cv.sha1.clone();
-                        if download_url.is_empty() {
-                            if let Some((mr_url, mr_sha1)) = resolve_modrinth_fallback(
-                                &client,
-                                fval,
-                                &cv.file_name,
-                                &mc_ver,
-                                loader.as_str(),
-                            )
-                            .await
-                            {
-                                download_url = mr_url;
-                                file_sha1 = mr_sha1;
-                            } else {
-                                warnings.push(format!(
-                                    "{}: автор отключил скачивание на CurseForge и файл не найден на Modrinth",
-                                    cv.file_name
-                                ));
-                                continue;
-                            }
-                        }
                         let safe_fname = sanitize_filename(&cv.file_name);
                         let sub = classify_cf_pack_file(fval, &safe_fname);
+                        if cv.url.is_empty() {
+                            let mr_type = match sub {
+                                "mods" => Some("mod"),
+                                "resourcepacks" => Some("resourcepack"),
+                                "shaderpacks" => Some("shader"),
+                                _ => None,
+                            };
+                            restricted.push(RestrictedCfEntry {
+                                pid: *pid,
+                                fid: *fid,
+                                cv,
+                                safe_fname,
+                                sub,
+                                modrinth_type: mr_type,
+                            });
+                            continue;
+                        }
                         let dst_dir = mc_dir.join(sub);
                         let _ = fs::create_dir_all(&dst_dir);
                         let dst = dst_dir.join(&safe_fname);
@@ -477,8 +484,146 @@ async fn import_curseforge_zip(
                                 ..Default::default()
                             },
                         );
-                        dl_items.push((download_url, dst, file_sha1, cv.file_name));
+                        dl_items.push((cv.url, dst, cv.sha1, cv.file_name));
                     }
+
+                    if !restricted.is_empty() {
+                        emit_progress(
+                            app,
+                            "cfpack",
+                            &format!("Поиск зеркал Modrinth для {} модов...", restricted.len()),
+                            0,
+                            file_entries.len() as u64,
+                            false,
+                            None,
+                        );
+                        let pids: Vec<u64> = restricted.iter().map(|r| r.pid).collect();
+                        let cf_mods_meta = fetch_curseforge_mods_batch(key, &pids).await.unwrap_or_default();
+                        let hashes: Vec<String> = restricted
+                            .iter()
+                            .filter_map(|r| r.cv.sha1.clone())
+                            .collect();
+                        let mr_by_hash = fetch_modrinth_versions_by_hashes(&client, &hashes).await;
+
+                        // Fallback search concurrently for those not matched by batch SHA-1
+                        let mut search_targets: Vec<usize> = Vec::new();
+                        let mut resolved_mr: Vec<Option<crate::core::catalog::ModrinthMatch>> =
+                            vec![None; restricted.len()];
+                        for (idx, r) in restricted.iter().enumerate() {
+                            if let Some(ref h) = r.cv.sha1 {
+                                if let Some(m) = mr_by_hash.get(&h.to_ascii_lowercase()) {
+                                    resolved_mr[idx] = Some(m.clone());
+                                    continue;
+                                }
+                            }
+                            search_targets.push(idx);
+                        }
+
+                        if !search_targets.is_empty() {
+                            let mc_ver_ref = &mc_ver;
+                            let loader_str = loader.as_str();
+                            let client_ref = &client;
+                            let cf_meta_ref = &cf_mods_meta;
+                            let res_ref = &restricted;
+                            let found_list: Vec<(usize, Option<crate::core::catalog::ModrinthMatch>)> =
+                                stream::iter(search_targets)
+                                    .map(|idx| async move {
+                                        let r = &res_ref[idx];
+                                        let m_info = cf_meta_ref.get(&r.pid);
+                                        let cf_slug = m_info.and_then(|v| v["slug"].as_str());
+                                        let mod_name = m_info.and_then(|v| v["name"].as_str());
+                                        let m = resolve_modrinth_fallback(
+                                            client_ref,
+                                            None, // already checked in batch
+                                            cf_slug,
+                                            mod_name,
+                                            &r.cv.file_name,
+                                            mc_ver_ref,
+                                            loader_str,
+                                            r.modrinth_type,
+                                        )
+                                        .await;
+                                        (idx, m)
+                                    })
+                                    .buffer_unordered(6)
+                                    .collect()
+                                    .await;
+                            for (idx, m) in found_list {
+                                resolved_mr[idx] = m;
+                            }
+                        }
+
+                        for (idx, r) in restricted.into_iter().enumerate() {
+                            let m_info = cf_mods_meta.get(&r.pid);
+                            let cf_slug = m_info
+                                .and_then(|v| v["slug"].as_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            let mod_title = m_info
+                                .and_then(|v| v["name"].as_str())
+                                .unwrap_or(&r.cv.name)
+                                .to_owned();
+                            if let Some(mr) = resolved_mr[idx].take() {
+                                let mr_fname = mr
+                                    .file_name
+                                    .as_deref()
+                                    .map(sanitize_filename)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| r.safe_fname.clone());
+                                let dst_dir = mc_dir.join(r.sub);
+                                let _ = fs::create_dir_all(&dst_dir);
+                                let dst = dst_dir.join(&mr_fname);
+                                meta.insert(
+                                    mr_fname.clone(),
+                                    InstalledModMeta {
+                                        project_id: mr.project_id.or_else(|| Some(r.pid.to_string())),
+                                        version_id: mr.version_id.or_else(|| Some(r.fid.to_string())),
+                                        version_number: Some(r.cv.version_number.clone()),
+                                        title: Some(mod_title),
+                                        ..Default::default()
+                                    },
+                                );
+                                dl_items.push((mr.url, dst, mr.sha1, mr_fname));
+                            } else {
+                                let base_web = m_info
+                                    .and_then(|v| v.pointer("/links/websiteUrl"))
+                                    .and_then(|u| u.as_str())
+                                    .map(|s| s.trim_end_matches('/').to_owned())
+                                    .unwrap_or_else(|| {
+                                        if cf_slug.is_empty() {
+                                            format!("https://www.curseforge.com/minecraft/mc-mods/search?search={}", r.pid)
+                                        } else {
+                                            format!("https://www.curseforge.com/minecraft/mc-mods/{cf_slug}")
+                                        }
+                                    });
+                                let page_url = if base_web.contains("/search?") {
+                                    base_web
+                                } else {
+                                    format!("{base_web}/files/{}", r.fid)
+                                };
+                                let download_url = format!(
+                                    "https://www.curseforge.com/api/v1/mods/{}/files/{}/download",
+                                    r.pid, r.fid
+                                );
+                                warnings.push(format!(
+                                    "{}: автор отключил API-скачивание и файл не найден на Modrinth (можно скачать вручную с CurseForge)",
+                                    r.cv.file_name
+                                ));
+                                pending_cf.push(PendingCfFile {
+                                    project_id: r.pid,
+                                    file_id: r.fid,
+                                    mod_name: mod_title,
+                                    slug: cf_slug,
+                                    file_name: r.cv.file_name,
+                                    sha1: r.cv.sha1,
+                                    subdir: r.sub.to_owned(),
+                                    page_url,
+                                    download_url,
+                                });
+                            }
+                        }
+                    }
+                    save_pending_cf(&mc_dir, &pending_cf);
 
                     let total = dl_items.len() as u64;
                     let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -683,89 +828,4 @@ fn import_prism_zip(
         downloaded_files: copied,
         skipped_warnings: Vec::new(),
     })
-}
-
-async fn resolve_modrinth_fallback(
-    client: &reqwest::Client,
-    fval: &Value,
-    file_name: &str,
-    mc_version: &str,
-    loader: &str,
-) -> Option<(String, Option<String>)> {
-    let pick_file = |files_parent: &Value| -> Option<(String, Option<String>)> {
-        let files = files_parent.get("files").and_then(|f| f.as_array())?;
-        let primary = files
-            .iter()
-            .find(|f| f.get("primary").and_then(|b| b.as_bool()) == Some(true))
-            .or_else(|| files.first())?;
-        let url = primary.get("url").and_then(|u| u.as_str())?.to_owned();
-        let sha1 = primary
-            .pointer("/hashes/sha1")
-            .and_then(|s| s.as_str())
-            .map(str::to_owned);
-        Some((url, sha1))
-    };
-
-    // 1. Try exact SHA-1 lookup on Modrinth
-    if let Some(hashes) = fval.get("hashes").and_then(|h| h.as_array()) {
-        for h in hashes {
-            if h.get("algo").and_then(|a| a.as_u64()) == Some(1) {
-                if let Some(sha1) = h.get("value").and_then(|v| v.as_str()) {
-                    let url = format!("https://api.modrinth.com/v2/version_file/{sha1}?algorithm=sha1");
-                    if let Ok(resp) = client.get(&url).send().await {
-                        if resp.status().is_success() {
-                            if let Ok(v) = resp.json::<Value>().await {
-                                if let Some(found) = pick_file(&v) {
-                                    return Some(found);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Fallback: search Modrinth by cleaned mod name + MC version + loader
-    let stem = file_name
-        .strip_suffix(".jar")
-        .unwrap_or(file_name)
-        .split(['-', '_'])
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ");
-    if stem.trim().is_empty() {
-        return None;
-    }
-    let facets = if loader.is_empty() || loader == "vanilla" {
-        format!(r#"[["versions:{mc_version}"]]"#)
-    } else {
-        format!(r#"[["versions:{mc_version}"],["categories:{loader}"]]"#)
-    };
-    let resp = client
-        .get("https://api.modrinth.com/v2/search")
-        .query(&[("query", stem.as_str()), ("limit", "1"), ("facets", facets.as_str())])
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let search_json: Value = resp.json().await.ok()?;
-    let project_id = search_json.pointer("/hits/0/project_id")?.as_str()?;
-
-    let mut ver_req = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"));
-    let gv = format!(r#"["{mc_version}"]"#);
-    if !loader.is_empty() && loader != "vanilla" {
-        let ld = format!(r#"["{loader}"]"#);
-        ver_req = ver_req.query(&[("game_versions", gv.as_str()), ("loaders", ld.as_str())]);
-    } else {
-        ver_req = ver_req.query(&[("game_versions", gv.as_str())]);
-    }
-    let ver_resp = ver_req.send().await.ok()?;
-    if !ver_resp.status().is_success() {
-        return None;
-    }
-    let versions: Value = ver_resp.json().await.ok()?;
-    versions.as_array().and_then(|arr| arr.first()).and_then(pick_file)
 }

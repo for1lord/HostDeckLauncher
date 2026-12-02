@@ -976,24 +976,63 @@ async fn install_cf_recursive(
 
     let safe_fname = sanitize_filename(&chosen_ver.file_name);
     let mod_title = proj_info["name"].as_str().unwrap_or(&safe_fname);
-    if chosen_ver.url.is_empty() {
-        return Err(format!(
-            "Автор «{mod_title}» отключил скачивание через сторонние лаунчеры на CurseForge — скачайте файл вручную с curseforge.com или установите аналог из Modrinth"
-        ));
+    let cf_slug = proj_info["slug"].as_str();
+    let mut final_fname = safe_fname.clone();
+    let mut download_url = chosen_ver.url.clone();
+    let mut download_sha1 = chosen_ver.sha1.clone();
+    let mut resolved_project_id = mod_id.to_owned();
+    let mut resolved_version_id = chosen_ver.id.clone();
+    let mut resolved_slug = cf_slug.map(str::to_owned);
+
+    if download_url.is_empty() {
+        if let Some(mr) = resolve_modrinth_fallback(
+            client,
+            chosen_ver.sha1.as_deref(),
+            cf_slug,
+            Some(mod_title),
+            &chosen_ver.file_name,
+            mc_ver.unwrap_or(""),
+            loader.unwrap_or(""),
+            Some(project_type),
+        )
+        .await
+        {
+            download_url = mr.url;
+            download_sha1 = mr.sha1;
+            if let Some(fname) = mr.file_name.as_deref().map(sanitize_filename).filter(|s| !s.is_empty()) {
+                final_fname = fname;
+            }
+            if let Some(pid) = mr.project_id {
+                resolved_project_id = pid;
+                resolved_slug = None;
+            }
+            if let Some(vid) = mr.version_id {
+                resolved_version_id = vid;
+            }
+        } else {
+            let web_url = proj_info
+                .pointer("/links/websiteUrl")
+                .and_then(|u| u.as_str())
+                .map(|b| format!("{}/files/{}", b.trim_end_matches('/'), chosen_ver.id))
+                .unwrap_or_else(|| "https://www.curseforge.com".to_owned());
+            return Err(format!(
+                "Автор «{mod_title}» отключил скачивание через сторонние лаунчеры на CurseForge, а зеркало на Modrinth не найдено. Скачайте файл вручную: {web_url}"
+            ));
+        }
     }
-    let dest_path = dest_dir.join(&safe_fname);
-    download_file_verified(client, &chosen_ver.url, &dest_path, chosen_ver.sha1.as_deref())
+    let dest_path = dest_dir.join(&final_fname);
+    download_file_verified(client, &download_url, &dest_path, download_sha1.as_deref())
         .await
         .map_err(|e| format!("Не удалось скачать {mod_title}: {e}"))?;
-    installed_files.push(safe_fname.clone());
+    installed_files.push(final_fname.clone());
 
     meta.insert(
-        safe_fname,
+        final_fname,
         InstalledModMeta {
-            project_id: Some(mod_id.to_owned()),
-            slug: proj_info["slug"].as_str().map(str::to_owned),
+            project_id: Some(resolved_project_id),
+            slug: resolved_slug,
             title: proj_info["name"].as_str().map(str::to_owned),
-            version_id: Some(chosen_ver.id.clone()),
+            version_id: Some(resolved_version_id),
             version_number: Some(chosen_ver.version_number.clone()),
             server_side: None,
             client_side: None,
@@ -1061,4 +1100,554 @@ pub async fn fetch_curseforge_files_batch(
         }
     }
     Ok(out)
+}
+
+pub async fn fetch_curseforge_mods_batch(
+    api_key: &str,
+    mod_ids: &[u64],
+) -> Result<HashMap<u64, Value>, String> {
+    let key = require_cf_key(api_key)?;
+    if mod_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut unique: Vec<u64> = Vec::new();
+    let mut seen = HashSet::new();
+    for &id in mod_ids {
+        if seen.insert(id) {
+            unique.push(id);
+        }
+    }
+
+    let mut out = HashMap::new();
+    for chunk in unique.chunks(100) {
+        let raw_resp = client
+            .post(format!("{CURSEFORGE_API_BASE}/mods"))
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({ "modIds": chunk }))
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge batch mods: {e}"))?;
+        let resp: Value = check_cf_status(raw_resp, "mods")?
+            .json()
+            .await
+            .map_err(|e| format!("CurseForge batch mods JSON: {e}"))?;
+        for item in resp["data"].as_array().into_iter().flatten() {
+            if let Some(mid) = item["id"].as_u64() {
+                out.insert(mid, item.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+pub struct ModrinthMatch {
+    pub url: String,
+    pub sha1: Option<String>,
+    pub file_name: Option<String>,
+    pub project_id: Option<String>,
+    pub version_id: Option<String>,
+}
+
+fn pick_modrinth_version_match(ver_obj: &Value) -> Option<ModrinthMatch> {
+    let files = ver_obj.get("files").and_then(|f| f.as_array())?;
+    let primary = files
+        .iter()
+        .find(|f| f.get("primary").and_then(|b| b.as_bool()) == Some(true))
+        .or_else(|| files.first())?;
+    let url = primary.get("url").and_then(|u| u.as_str())?.to_owned();
+    let sha1 = primary
+        .pointer("/hashes/sha1")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned);
+    let file_name = primary
+        .get("filename")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned);
+    let project_id = ver_obj
+        .get("project_id")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned);
+    let version_id = ver_obj
+        .get("id")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned);
+    Some(ModrinthMatch {
+        url,
+        sha1,
+        file_name,
+        project_id,
+        version_id,
+    })
+}
+
+/// Batch lookup of Modrinth versions by SHA-1 hashes (`POST /v2/version_files`).
+pub async fn fetch_modrinth_versions_by_hashes(
+    client: &reqwest::Client,
+    hashes: &[String],
+) -> HashMap<String, ModrinthMatch> {
+    let mut out = HashMap::new();
+    let clean: Vec<String> = hashes
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean.is_empty() {
+        return out;
+    }
+    for chunk in clean.chunks(100) {
+        let Ok(resp) = client
+            .post("https://api.modrinth.com/v2/version_files")
+            .json(&serde_json::json!({ "hashes": chunk, "algorithm": "sha1" }))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(map) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(obj) = map.as_object() {
+            for (hash, ver_obj) in obj {
+                if let Some(m) = pick_modrinth_version_match(ver_obj) {
+                    out.insert(hash.to_ascii_lowercase(), m);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn norm_ident(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn clean_mod_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0u32;
+    for c in raw.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = out
+        .split_whitespace()
+        .filter(|w| {
+            let low = w.to_ascii_lowercase();
+            !matches!(
+                low.as_str(),
+                "-" | "|" | "/" | "forge" | "fabric" | "neoforge" | "quilt" | "mod"
+            )
+        })
+        .collect();
+    words.join(" ").trim().to_owned()
+}
+
+fn clean_jar_query(file_name: &str) -> String {
+    let stem = file_name
+        .strip_suffix(".jar")
+        .or_else(|| file_name.strip_suffix(".zip"))
+        .unwrap_or(file_name);
+    let mut kept: Vec<&str> = Vec::new();
+    for tok in stem.split(['-', '_', '+']) {
+        let low = tok.to_ascii_lowercase();
+        if low.is_empty() {
+            continue;
+        }
+        if matches!(
+            low.as_str(),
+            "fabric" | "forge" | "neoforge" | "quilt" | "mc" | "universal" | "client" | "all"
+        ) {
+            if !kept.is_empty() {
+                break;
+            }
+            continue;
+        }
+        // Stop at version-like tokens (starts with digit or `v`+digit or `mc`+digit)
+        let starts_ver = tok.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+            || ((low.starts_with('v') || low.starts_with("mc"))
+                && low.chars().skip_while(|c| c.is_ascii_alphabetic()).next().map(|c| c.is_ascii_digit()).unwrap_or(false));
+        if starts_ver && !kept.is_empty() {
+            break;
+        }
+        if !starts_ver {
+            kept.push(tok);
+        }
+        if kept.len() >= 4 {
+            break;
+        }
+    }
+    kept.join(" ")
+}
+
+async fn fetch_modrinth_project_compat(
+    client: &reqwest::Client,
+    id_or_slug: &str,
+    mc_version: &str,
+    loader: &str,
+    expected_type: Option<&str>,
+) -> Option<ModrinthMatch> {
+    if let Some(exp) = expected_type {
+        let proj_resp = client
+            .get(format!("https://api.modrinth.com/v2/project/{id_or_slug}"))
+            .send()
+            .await
+            .ok()?;
+        if !proj_resp.status().is_success() {
+            return None;
+        }
+        let proj_json: Value = proj_resp.json().await.ok()?;
+        let pt = proj_json.get("project_type").and_then(|v| v.as_str()).unwrap_or("mod");
+        if pt != exp {
+            return None;
+        }
+    }
+
+    let mut req = client.get(format!("https://api.modrinth.com/v2/project/{id_or_slug}/version"));
+    let mut qp: Vec<(&str, String)> = Vec::new();
+    if !mc_version.is_empty() {
+        qp.push(("game_versions", format!(r#"["{mc_version}"]"#)));
+    }
+    if !loader.is_empty() && loader != "vanilla" && expected_type.unwrap_or("mod") == "mod" {
+        qp.push(("loaders", format!(r#"["{loader}"]"#)));
+    }
+    for (k, v) in &qp {
+        req = req.query(&[(k, v.as_str())]);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let versions: Value = resp.json().await.ok()?;
+    let arr = versions.as_array()?;
+    let mut picked = arr.first().and_then(pick_modrinth_version_match)?;
+    if picked.project_id.is_none() {
+        picked.project_id = Some(id_or_slug.to_owned());
+    }
+    Some(picked)
+}
+
+/// Resolves a restricted CurseForge file against Modrinth using SHA-1, exact CurseForge slug,
+/// and cleaned name/filename search (`limit=5`).
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_modrinth_fallback(
+    client: &reqwest::Client,
+    sha1: Option<&str>,
+    cf_slug: Option<&str>,
+    mod_name: Option<&str>,
+    file_name: &str,
+    mc_version: &str,
+    loader: &str,
+    project_type: Option<&str>,
+) -> Option<ModrinthMatch> {
+    // 1. Exact SHA-1 lookup
+    if let Some(h) = sha1.map(str::trim).filter(|s| !s.is_empty()) {
+        let url = format!("https://api.modrinth.com/v2/version_file/{h}?algorithm=sha1");
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(m) = pick_modrinth_version_match(&v) {
+                        return Some(m);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Exact CurseForge slug lookup on Modrinth
+    if let Some(slug) = cf_slug.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(m) = fetch_modrinth_project_compat(client, slug, mc_version, loader, project_type).await {
+            return Some(m);
+        }
+    }
+
+    // 3. Cleaned name / filename search (`limit=5`)
+    let mut queries: Vec<String> = Vec::new();
+    if let Some(name) = mod_name {
+        let q = clean_mod_query(name);
+        if !q.is_empty() {
+            queries.push(q);
+        }
+    }
+    let fq = clean_jar_query(file_name);
+    if !fq.is_empty() && !queries.iter().any(|x| x.eq_ignore_ascii_case(&fq)) {
+        queries.push(fq);
+    }
+
+    let mut facet_parts: Vec<String> = Vec::new();
+    if let Some(pt) = project_type {
+        facet_parts.push(format!(r#"["project_type:{pt}"]"#));
+    }
+    if !mc_version.is_empty() {
+        facet_parts.push(format!(r#"["versions:{mc_version}"]"#));
+    }
+    if !loader.is_empty() && loader != "vanilla" && project_type.unwrap_or("mod") == "mod" {
+        facet_parts.push(format!(r#"["categories:{loader}"]"#));
+    }
+    let facets = format!("[{}]", facet_parts.join(","));
+
+    let target_norm_name = mod_name.map(clean_mod_query).map(|s| norm_ident(&s)).unwrap_or_default();
+    let target_norm_slug = cf_slug.map(norm_ident).unwrap_or_default();
+    let target_norm_file = norm_ident(&clean_jar_query(file_name));
+
+    for q in queries {
+        let Ok(resp) = client
+            .get("https://api.modrinth.com/v2/search")
+            .query(&[("query", q.as_str()), ("limit", "5"), ("facets", facets.as_str())])
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(search_json) = resp.json::<Value>().await else {
+            continue;
+        };
+        let Some(hits) = search_json.get("hits").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        if hits.is_empty() {
+            continue;
+        }
+
+        // Pick best matching hit: exact normalized slug/title match first
+        let mut chosen_pid: Option<&str> = None;
+        for hit in hits {
+            let hs = hit.get("slug").and_then(|v| v.as_str()).map(norm_ident).unwrap_or_default();
+            let ht = hit.get("title").and_then(|v| v.as_str()).map(norm_ident).unwrap_or_default();
+            if (!target_norm_slug.is_empty() && (hs == target_norm_slug || ht == target_norm_slug))
+                || (!target_norm_name.is_empty() && (ht == target_norm_name || hs == target_norm_name))
+                || (!target_norm_file.is_empty() && (hs == target_norm_file || ht == target_norm_file))
+            {
+                chosen_pid = hit.get("project_id").and_then(|v| v.as_str());
+                break;
+            }
+        }
+
+        // Secondary match: both normalized strings contain each other (at least 4 chars)
+        if chosen_pid.is_none() {
+            let needle = if target_norm_name.len() >= 4 {
+                &target_norm_name
+            } else if target_norm_slug.len() >= 4 {
+                &target_norm_slug
+            } else {
+                &target_norm_file
+            };
+            if needle.len() >= 4 {
+                for hit in hits {
+                    let hs = hit.get("slug").and_then(|v| v.as_str()).map(norm_ident).unwrap_or_default();
+                    let ht = hit.get("title").and_then(|v| v.as_str()).map(norm_ident).unwrap_or_default();
+                    if ht.contains(needle) || hs.contains(needle) {
+                        chosen_pid = hit.get("project_id").and_then(|v| v.as_str());
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(pid) = chosen_pid {
+            if let Some(m) = fetch_modrinth_project_compat(client, pid, mc_version, loader, None).await {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------- Pending restricted CurseForge files
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCfFile {
+    pub project_id: u64,
+    pub file_id: u64,
+    pub mod_name: String,
+    pub slug: String,
+    pub file_name: String,
+    pub sha1: Option<String>,
+    pub subdir: String,
+    pub page_url: String,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectPendingResp {
+    pub collected: usize,
+    pub remaining: Vec<PendingCfFile>,
+}
+
+fn pending_cf_path(mc_dir: &Path) -> std::path::PathBuf {
+    mc_dir.join("hostdeck").join("pending_cf.json")
+}
+
+pub fn load_pending_cf(mc_dir: &Path) -> Vec<PendingCfFile> {
+    let p = pending_cf_path(mc_dir);
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_pending_cf(mc_dir: &Path, items: &[PendingCfFile]) {
+    let p = pending_cf_path(mc_dir);
+    if items.is_empty() {
+        let _ = fs::remove_file(&p);
+        return;
+    }
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(items) {
+        let _ = fs::write(&p, json);
+    }
+}
+
+fn candidate_download_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let base = std::path::PathBuf::from(up);
+        for sub in ["Downloads", "Desktop"] {
+            let d = base.join(sub);
+            if d.is_dir() {
+                dirs.push(d);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let base = std::path::PathBuf::from(home);
+        let d = base.join("Downloads");
+        if d.is_dir() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+/// Scans the user's Downloads folder for manually downloaded CurseForge files matching pending items
+/// by exact filename or SHA-1 hash, and moves/copies them into the instance's content directory.
+pub fn collect_pending_cf_from_downloads(mc_dir: &Path) -> Result<CollectPendingResp, String> {
+    let pending = load_pending_cf(mc_dir);
+    if pending.is_empty() {
+        return Ok(CollectPendingResp {
+            collected: 0,
+            remaining: Vec::new(),
+        });
+    }
+
+    let mut download_files: Vec<std::path::PathBuf> = Vec::new();
+    for dir in candidate_download_dirs() {
+        if let Ok(rd) = fs::read_dir(&dir) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    download_files.push(p);
+                } else if p.is_dir() {
+                    if let Ok(sub_rd) = fs::read_dir(&p) {
+                        for sub_ent in sub_rd.flatten() {
+                            let sp = sub_ent.path();
+                            if sp.is_file() {
+                                download_files.push(sp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut meta = load_content_meta(mc_dir);
+    let mut sha_cache: HashMap<std::path::PathBuf, String> = HashMap::new();
+    let mut remaining = Vec::new();
+    let mut collected = 0usize;
+
+    for item in pending {
+        let want_name = item.file_name.to_ascii_lowercase();
+        let want_safe = sanitize_filename(&item.file_name).to_ascii_lowercase();
+        let mut matched: Option<std::path::PathBuf> = download_files
+            .iter()
+            .find(|p| {
+                let n = p.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                n == want_name || n == want_safe
+            })
+            .cloned();
+
+        if matched.is_none() {
+            if let Some(ref want_sha) = item.sha1 {
+                for p in &download_files {
+                    let ext_ok = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("jar") || e.eq_ignore_ascii_case("zip"))
+                        .unwrap_or(false);
+                    if !ext_ok {
+                        continue;
+                    }
+                    let size_ok = fs::metadata(p).map(|m| m.len() <= 250 * 1024 * 1024).unwrap_or(false);
+                    if !size_ok {
+                        continue;
+                    }
+                    let got_sha = if let Some(cached) = sha_cache.get(p) {
+                        cached.clone()
+                    } else if let Ok(h) = sha1_file(p) {
+                        sha_cache.insert(p.clone(), h.clone());
+                        h
+                    } else {
+                        continue;
+                    };
+                    if got_sha.eq_ignore_ascii_case(want_sha) {
+                        matched = Some(p.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(src_path) = matched {
+            let safe_fname = sanitize_filename(&item.file_name);
+            let dst_dir = mc_dir.join(&item.subdir);
+            let _ = fs::create_dir_all(&dst_dir);
+            let dst = dst_dir.join(&safe_fname);
+            if fs::copy(&src_path, &dst).is_ok() {
+                collected += 1;
+                if item.subdir == "mods" {
+                    meta.insert(
+                        safe_fname,
+                        InstalledModMeta {
+                            project_id: Some(item.project_id.to_string()),
+                            slug: if item.slug.is_empty() { None } else { Some(item.slug.clone()) },
+                            title: Some(item.mod_name.clone()),
+                            version_id: Some(item.file_id.to_string()),
+                            version_number: None,
+                            server_side: None,
+                            client_side: None,
+                        },
+                    );
+                }
+                continue;
+            }
+        }
+        remaining.push(item);
+    }
+
+    save_content_meta(mc_dir, &meta);
+    save_pending_cf(mc_dir, &remaining);
+    Ok(CollectPendingResp { collected, remaining })
 }

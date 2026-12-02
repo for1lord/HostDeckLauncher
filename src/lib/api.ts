@@ -7,6 +7,7 @@ import type {
   CatalogHit,
   CatalogSource,
   CatalogVersion,
+  CollectPendingResp,
   CompanionSyncResp,
   DeviceCodePrompt,
   ImportReport,
@@ -18,6 +19,7 @@ import type {
   LoaderVersionItem,
   McVersionItem,
   NetworkInfo,
+  PendingCfFile,
   PortProbeResult,
   ProgressEvent,
   ServerEntry,
@@ -299,6 +301,12 @@ export const api = {
     call<boolean>('toggle_content_cmd', { targetKind, targetId, projectType, file }),
   deleteContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>
     call<void>('delete_content_cmd', { targetKind, targetId, projectType, file }),
+  getPendingCfFiles: (instanceId: string) =>
+    call<PendingCfFile[]>('get_pending_cf_files', { instanceId }, () => []),
+  collectPendingCfFromDownloads: (instanceId: string) =>
+    call<CollectPendingResp>('collect_pending_cf_from_downloads_cmd', { instanceId }),
+  dismissPendingCfFiles: (instanceId: string) =>
+    call<void>('dismiss_pending_cf_files', { instanceId }),
 
   // Worlds
   listWorlds: (instanceId: string) => call<WorldInfo[]>('list_worlds_cmd', { instanceId }, () => []),

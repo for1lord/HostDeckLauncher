@@ -7,10 +7,11 @@ use crate::core::auth::{
     DeviceCodePrompt,
 };
 use crate::core::catalog::{
-    delete_installed_file, get_curseforge_file, get_curseforge_versions, get_modrinth_version,
-    get_modrinth_versions, install_curseforge_item, install_modrinth_item, list_installed_content,
-    sanitize_filename, search_curseforge, search_modrinth, toggle_installed_file, CatalogHit,
-    CatalogVersion,
+    collect_pending_cf_from_downloads, delete_installed_file, get_curseforge_file,
+    get_curseforge_versions, get_modrinth_version, get_modrinth_versions, install_curseforge_item,
+    install_modrinth_item, list_installed_content, load_pending_cf, sanitize_filename,
+    save_pending_cf, search_curseforge, search_modrinth, toggle_installed_file, CatalogHit,
+    CatalogVersion, CollectPendingResp, PendingCfFile,
 };
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
 use crate::core::importers::{export_instance_mrpack, import_archive_as_instance, ImportReport};
@@ -755,6 +756,27 @@ async fn install_catalog_item(
 }
 
 #[tauri::command]
+fn get_pending_cf_files(st: State<AppState>, instance_id: String) -> Vec<PendingCfFile> {
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    load_pending_cf(&mc_dir)
+}
+
+#[tauri::command]
+fn collect_pending_cf_from_downloads_cmd(
+    st: State<AppState>,
+    instance_id: String,
+) -> Result<CollectPendingResp, String> {
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    collect_pending_cf_from_downloads(&mc_dir)
+}
+
+#[tauri::command]
+fn dismiss_pending_cf_files(st: State<AppState>, instance_id: String) {
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    save_pending_cf(&mc_dir, &[]);
+}
+
+#[tauri::command]
 fn list_installed_content_cmd(
     st: State<AppState>,
     target_kind: String,
@@ -1384,6 +1406,9 @@ pub fn run() {
             get_catalog_versions,
             install_catalog_item,
             list_installed_content_cmd,
+            get_pending_cf_files,
+            collect_pending_cf_from_downloads_cmd,
+            dismiss_pending_cf_files,
             toggle_content_cmd,
             delete_content_cmd,
             list_worlds_cmd,
