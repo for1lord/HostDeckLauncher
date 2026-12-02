@@ -104,7 +104,15 @@ fn apply_ui_scale(app: &AppHandle, scale: u32) {
 #[tauri::command]
 fn get_bootstrap(st: State<AppState>) -> BootstrapData {
     let accounts = st.accounts.lock().unwrap().clone();
-    let instances = st.instances.lock().unwrap().clone();
+    let running_ids: std::collections::HashSet<String> = {
+        st.running_instances.lock().unwrap().keys().cloned().collect()
+    };
+    let mut instances = st.instances.lock().unwrap().clone();
+    for inst in &mut instances {
+        if running_ids.contains(&inst.id) {
+            inst.status = "running".to_owned();
+        }
+    }
     let servers = st.server_mgr.servers.lock().unwrap().clone();
     let settings = st.settings.lock().unwrap().clone();
     let javas = discover_javas(&st.dirs);
@@ -526,15 +534,16 @@ fn create_desktop_shortcut_cmd(
 #[tauri::command]
 fn update_instance(st: State<AppState>, inst: Instance) -> Result<Instance, String> {
     let mut list = st.instances.lock().unwrap();
-    if let Some(slot) = list.iter_mut().find(|x| x.id == inst.id) {
+    let updated = if let Some(slot) = list.iter_mut().find(|x| x.id == inst.id) {
         let keep_status = slot.status.clone();
-        *slot = inst.clone();
+        *slot = inst;
         slot.status = keep_status;
+        slot.clone()
     } else {
         return Err("Инстанс не найден".to_owned());
-    }
+    };
     save_json_atomic(&st.dirs.instances_file, &*list)?;
-    Ok(inst)
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -620,6 +629,137 @@ async fn launch_instance_cmd(
     quick_play_server_id: Option<u32>,
 ) -> Result<(), String> {
     perform_instance_launch(&app, &st, instance_id, quick_play_server_id).await
+}
+
+pub(crate) fn spawn_remote_launch(
+    app: AppHandle,
+    instance_id: String,
+    quick_play_server_id: Option<u32>,
+) {
+    let _ = app.emit("instance-select", &instance_id);
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        if let Err(err) = perform_instance_launch(&app, &st, instance_id, quick_play_server_id).await {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            let _ = app.emit("launch-error", err);
+        }
+    });
+}
+
+fn parse_cli_launch(raw_args: &[String]) -> Option<(String, Option<u32>)> {
+    let id = raw_args
+        .iter()
+        .position(|a| a == "--launch")
+        .and_then(|i| raw_args.get(i + 1).cloned())
+        .or_else(|| {
+            raw_args
+                .iter()
+                .find_map(|a| a.strip_prefix("--launch=").map(|v| v.to_owned()))
+        })
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())?;
+    let qp = raw_args
+        .iter()
+        .position(|a| a == "--quick-play")
+        .and_then(|j| raw_args.get(j + 1))
+        .and_then(|v| v.parse::<u32>().ok())
+        .or_else(|| {
+            raw_args
+                .iter()
+                .find_map(|a| a.strip_prefix("--quick-play="))
+                .and_then(|v| v.parse::<u32>().ok())
+        });
+    Some((id, qp))
+}
+
+fn same_dir_path(remote_dir: &str, local_dir: &std::path::Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (
+        std::fs::canonicalize(std::path::Path::new(remote_dir)),
+        std::fs::canonicalize(local_dir),
+    ) {
+        return ca == cb;
+    }
+    let norm = |s: &str| {
+        s.replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    norm(remote_dir) == norm(&local_dir.to_string_lossy())
+}
+
+fn ipc_http_exchange(port: u16, method: &str, path: &str, body: Option<&str>) -> Option<(u16, String)> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(200)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let payload = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    stream.flush().ok()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let txt = String::from_utf8_lossy(&raw);
+    let (head, resp_body) = txt.split_once("\r\n\r\n")?;
+    let status = head
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse::<u16>()
+        .ok()?;
+    Some((status, resp_body.to_owned()))
+}
+
+fn try_delegate_to_running_launcher(
+    port: u16,
+    data_dir: &std::path::Path,
+    cli_launch: Option<&(String, Option<u32>)>,
+) -> bool {
+    let Some((200, diag_body)) = ipc_http_exchange(port, "GET", "/diag", None) else {
+        return false;
+    };
+    let Ok(diag) = serde_json::from_str::<Value>(&diag_body) else {
+        return false;
+    };
+    if diag.get("app").and_then(|v| v.as_str()) != Some("HostDeckLauncher") {
+        return false;
+    }
+    let Some(remote_dir) = diag.get("dataDir").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if !same_dir_path(remote_dir, data_dir) {
+        return false;
+    }
+
+    if let Some((inst_id, qp)) = cli_launch {
+        let payload = json!({
+            "id": inst_id,
+            "quickPlayServerId": qp,
+        })
+        .to_string();
+        for _ in 0..6 {
+            match ipc_http_exchange(port, "POST", "/diag/launch", Some(&payload)) {
+                Some((200, _)) => return true,
+                Some((503, _)) => std::thread::sleep(std::time::Duration::from_millis(120)),
+                _ => return false,
+            }
+        }
+        false
+    } else {
+        matches!(ipc_http_exchange(port, "POST", "/diag/show", Some("{}")), Some((200, _)))
+    }
 }
 
 #[tauri::command]
@@ -1627,14 +1767,20 @@ pub fn run() {
         return;
     }
 
+    let cli_launch = parse_cli_launch(&args);
+
     let dirs = AppDirs::resolve(None);
+    let settings: LauncherSettings = load_json_or(&dirs.settings_file, LauncherSettings::default());
+    let ipc_port = settings.companion_ipc_port;
+    if try_delegate_to_running_launcher(ipc_port, &dirs.root, cli_launch.as_ref()) {
+        return;
+    }
+
     let accounts: Vec<Account> = load_json_or(&dirs.accounts_file, Vec::new());
     let mut instances: Vec<Instance> = load_json_or(&dirs.instances_file, Vec::new());
     for i in &mut instances {
         i.status = "stopped".to_owned();
     }
-    let settings: LauncherSettings = load_json_or(&dirs.settings_file, LauncherSettings::default());
-    let ipc_port = settings.companion_ipc_port;
 
     let initial_scale = settings.ui_scale;
     let mgr = Arc::new(ServerManager::load(&dirs));
@@ -1734,27 +1880,8 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
-            let cli_launch: Option<(String, Option<u32>)> = {
-                let raw_args: Vec<String> = std::env::args().collect();
-                raw_args
-                    .iter()
-                    .position(|a| a == "--launch")
-                    .and_then(|i| raw_args.get(i + 1).cloned())
-                    .map(|id| {
-                        let qp = raw_args
-                            .iter()
-                            .position(|a| a == "--quick-play")
-                            .and_then(|j| raw_args.get(j + 1))
-                            .and_then(|v| v.parse::<u32>().ok());
-                        (id, qp)
-                    })
-            };
-            if let Some((launch_id, launch_qp)) = cli_launch {
-                let app_launch = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let st = app_launch.state::<AppState>();
-                    let _ = perform_instance_launch(&app_launch, &st, launch_id, launch_qp).await;
-                });
+            if let Some((launch_id, launch_qp)) = parse_cli_launch(&std::env::args().collect::<Vec<_>>()) {
+                spawn_remote_launch(app.handle().clone(), launch_id, launch_qp);
             }
 
             // Background server metrics watchdog (every 2s)
@@ -2444,5 +2571,71 @@ mod tests {
         assert_eq!(&std::fs::read(&ico_path).unwrap()[0..6], &[0, 0, 1, 0, 1, 0]);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cli_launch_parse_and_ipc_delegation() {
+        use crate::{parse_cli_launch, same_dir_path, try_delegate_to_running_launcher};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let a1 = vec!["hd.exe".into(), "--launch".into(), "pack-1".into(), "--quick-play".into(), "3".into()];
+        assert_eq!(parse_cli_launch(&a1), Some(("pack-1".into(), Some(3))));
+
+        let a2 = vec!["hd.exe".into(), "--launch=pack-2".into()];
+        assert_eq!(parse_cli_launch(&a2), Some(("pack-2".into(), None)));
+
+        let a3 = vec!["hd.exe".into()];
+        assert_eq!(parse_cli_launch(&a3), None);
+
+        assert!(same_dir_path("D:/HostDeck/Data/", std::path::Path::new(r"d:\hostdeck\data")));
+        assert!(!same_dir_path("D:\\Other\\Data", std::path::Path::new("D:\\HostDeck\\Data")));
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let tmp_dir = std::env::temp_dir().join(format!("hd-ipc-{}", uuid::Uuid::new_v4().simple()));
+        let wrong_dir = std::env::temp_dir().join("hd-ipc-wrong");
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let diag_dir = tmp_dir.to_string_lossy().into_owned();
+
+        let srv = std::thread::spawn(move || {
+            let mut recorded = Vec::new();
+            for _ in 0..5 {
+                let (mut st, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = st.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = req.lines().next().unwrap_or("");
+                let resp = if line.starts_with("GET /diag ") {
+                    serde_json::json!({ "app": "HostDeckLauncher", "dataDir": diag_dir }).to_string()
+                } else {
+                    recorded.push(req);
+                    serde_json::json!({ "accepted": true }).to_string()
+                };
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp.len(),
+                    resp
+                );
+                st.write_all(http.as_bytes()).unwrap();
+            }
+            recorded
+        });
+
+        let target = ("Sodium-Plus".to_owned(), Some(1u32));
+        // Wrong dataDir must NOT delegate
+        assert!(!try_delegate_to_running_launcher(port, &wrong_dir, Some(&target)));
+        // Matching dataDir MUST delegate /diag/launch and /diag/show
+        assert!(try_delegate_to_running_launcher(port, &tmp_dir, Some(&target)));
+        assert!(try_delegate_to_running_launcher(port, &tmp_dir, None));
+
+        let calls = srv.join().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains("POST /diag/launch"));
+        assert!(calls[0].contains("Sodium-Plus"));
+        assert!(calls[0].contains("\"quickPlayServerId\":1"));
+        assert!(calls[1].contains("POST /diag/show"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

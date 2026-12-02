@@ -504,9 +504,19 @@ export const api = {
     })),
 };
 
+export interface InstanceStatusEvent {
+  id: string;
+  status: 'stopped' | 'preparing' | 'running';
+  lastPlayed?: number | null;
+  playTimeSec?: number | null;
+}
+
 export async function subscribeEvents(handlers: {
   onProgress?: (ev: ProgressEvent) => void;
   onServersTick?: (servers: ServerEntry[]) => void;
+  onInstanceStatus?: (ev: InstanceStatusEvent) => void;
+  onInstanceSelect?: (id: string) => void;
+  onLaunchError?: (err: string) => void;
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
@@ -520,6 +530,17 @@ export async function subscribeEvents(handlers: {
   }
   if (handlers.onServersTick) {
     unsubs.push(await listen<ServerEntry[]>('servers-tick', (e) => handlers.onServersTick?.(e.payload)));
+  }
+  if (handlers.onInstanceStatus) {
+    unsubs.push(
+      await listen<InstanceStatusEvent>('instance-status', (e) => handlers.onInstanceStatus?.(e.payload))
+    );
+  }
+  if (handlers.onInstanceSelect) {
+    unsubs.push(await listen<string>('instance-select', (e) => handlers.onInstanceSelect?.(e.payload)));
+  }
+  if (handlers.onLaunchError) {
+    unsubs.push(await listen<string>('launch-error', (e) => handlers.onLaunchError?.(e.payload)));
   }
   if (handlers.onInstanceLog) {
     unsubs.push(

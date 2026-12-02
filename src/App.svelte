@@ -36,7 +36,7 @@
   let catalogProjectType = $state('mod');
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
-  let appVersion = $state('0.1.5');
+  let appVersion = $state('0.3.2');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let cpuCores = $state(4);
@@ -160,36 +160,14 @@
       () => window.removeEventListener('unhandledrejection', onRej)
     );
 
-    try {
-      const boot = await api.getBootstrap();
-      appVersion = boot.appVersion || '0.1.5';
-      dataDir = boot.dataDir;
-      accounts = boot.accounts;
-      instances = boot.instances;
-      servers = boot.servers;
-      settings = boot.settings;
-      javas = boot.javas;
-      lanIp = boot.lanIp;
-      cpuCores = boot.cpuCores;
-      hasEmbeddedCfKey = Boolean(boot.hasEmbeddedCfKey);
-      selectedInstanceId = instances[0]?.id ?? null;
-      selectedServerId = servers[0]?.id ?? null;
+    const pendingStatus = new Map<
+      string,
+      { status: 'stopped' | 'preparing' | 'running'; lastPlayed?: number | null; playTimeSec?: number | null }
+    >();
+    let pendingSelectId: string | null = null;
+    let bootDone = false;
 
-      if (selectedInstanceId) {
-        const log = await api.getInstanceLogs(selectedInstanceId);
-        if (log) instanceLogs = { ...instanceLogs, [selectedInstanceId]: log };
-      }
-      if (selectedServerId) {
-        const slog = await api.getServerLogs(selectedServerId);
-        if (slog) serverLogs = { ...serverLogs, [selectedServerId]: slog };
-      }
-    } catch (e) {
-      addToast(`Ошибка инициализации: ${e}`, 'err');
-    } finally {
-      loaded = true;
-    }
-
-    unsubs = await subscribeEvents({
+    const evUnsubs = await subscribeEvents({
       onProgress: (ev) => {
         progress = ev;
         if (ev.done) {
@@ -200,6 +178,35 @@
       },
       onServersTick: (list) => {
         servers = list;
+      },
+      onInstanceStatus: ({ id, status, lastPlayed, playTimeSec }) => {
+        if (!bootDone) {
+          pendingStatus.set(id, { status, lastPlayed, playTimeSec });
+          return;
+        }
+        instances = instances.map((x) =>
+          x.id === id
+            ? {
+                ...x,
+                status,
+                lastPlayed: lastPlayed ?? x.lastPlayed,
+                playTimeSec: playTimeSec ?? x.playTimeSec,
+              }
+            : x
+        );
+      },
+      onInstanceSelect: (id) => {
+        if (!bootDone) {
+          pendingSelectId = id;
+          return;
+        }
+        if (instances.some((x) => x.id === id)) {
+          selectedInstanceId = id;
+          activeView = 'instances';
+        }
+      },
+      onLaunchError: (err) => {
+        addToast(err, 'err');
       },
       onInstanceLog: ({ id, line }) => {
         const prev = instanceLogs[id] ?? '';
@@ -257,6 +264,53 @@
         }
       },
     });
+    unsubs.push(...evUnsubs);
+
+    try {
+      const boot = await api.getBootstrap();
+      appVersion = boot.appVersion || '0.3.1';
+      dataDir = boot.dataDir;
+      accounts = boot.accounts;
+      instances = boot.instances.map((x) => {
+        const p = pendingStatus.get(x.id);
+        return p
+          ? {
+              ...x,
+              status: p.status,
+              lastPlayed: p.lastPlayed ?? x.lastPlayed,
+              playTimeSec: p.playTimeSec ?? x.playTimeSec,
+            }
+          : x;
+      });
+      servers = boot.servers;
+      settings = boot.settings;
+      javas = boot.javas;
+      lanIp = boot.lanIp;
+      cpuCores = boot.cpuCores;
+      hasEmbeddedCfKey = Boolean(boot.hasEmbeddedCfKey);
+      selectedInstanceId =
+        pendingSelectId && instances.some((x) => x.id === pendingSelectId)
+          ? pendingSelectId
+          : (instances[0]?.id ?? null);
+      if (pendingSelectId && instances.some((x) => x.id === pendingSelectId)) {
+        activeView = 'instances';
+      }
+      selectedServerId = servers[0]?.id ?? null;
+
+      if (selectedInstanceId) {
+        const log = await api.getInstanceLogs(selectedInstanceId);
+        if (log) instanceLogs = { ...instanceLogs, [selectedInstanceId]: log };
+      }
+      if (selectedServerId) {
+        const slog = await api.getServerLogs(selectedServerId);
+        if (slog) serverLogs = { ...serverLogs, [selectedServerId]: slog };
+      }
+    } catch (e) {
+      addToast(`Ошибка инициализации: ${e}`, 'err');
+    } finally {
+      bootDone = true;
+      loaded = true;
+    }
 
     // Глобальный мониторинг Downloads на любой вкладке
     const runGlobalDownloadsScan = async () => {

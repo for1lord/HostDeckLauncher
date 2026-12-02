@@ -42,7 +42,7 @@ export interface Instance {
   companionServerId?: number | null;
   companionModEnabled: boolean;
   status: 'stopped' | 'preparing' | 'running';
-  lastPlayed?: string | null;
+  lastPlayed?: number | string | null;
   playTimeSec: number;
   icon?: string | null;
 }

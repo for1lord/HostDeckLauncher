@@ -659,7 +659,7 @@
               onclick={() => launch(null)}
             >
               {@html ICONS.play}
-              <span>{instance.status === 'running' ? 'Запущено' : 'Играть'}</span>
+              <span>{instance.status === 'running' ? 'Запущено' : instance.status === 'preparing' ? 'Подготовка...' : 'Играть'}</span>
             </button>
             <button
               type="button"

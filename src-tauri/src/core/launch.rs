@@ -99,6 +99,61 @@ pub fn read_instance_log(dirs: &AppDirs, inst_id: &str, tail_bytes: usize) -> St
     String::from_utf8_lossy(slice).into_owned()
 }
 
+pub fn emit_instance_status(
+    app: &AppHandle,
+    instances_state: &Arc<Mutex<Vec<Instance>>>,
+    inst_id: &str,
+    status: &str,
+    last_played: Option<i64>,
+    play_time_sec: Option<u64>,
+) {
+    {
+        if let Ok(mut list) = instances_state.lock() {
+            if let Some(item) = list.iter_mut().find(|x| x.id == inst_id) {
+                item.status = status.to_owned();
+                if let Some(lp) = last_played {
+                    item.last_played = Some(lp);
+                }
+                if let Some(pt) = play_time_sec {
+                    item.play_time_sec = pt;
+                }
+            }
+        }
+    }
+    let _ = app.emit(
+        "instance-status",
+        serde_json::json!({
+            "id": inst_id,
+            "status": status,
+            "lastPlayed": last_played,
+            "playTimeSec": play_time_sec,
+        }),
+    );
+}
+
+struct PreparingResetGuard {
+    active: bool,
+    app: AppHandle,
+    instances_state: Arc<Mutex<Vec<Instance>>>,
+    inst_id: String,
+}
+
+impl PreparingResetGuard {
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for PreparingResetGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        emit_instance_status(&self.app, &self.instances_state, &self.inst_id, "stopped", None, None);
+        emit_progress(Some(&self.app), "launch", "Запуск прерван", 100, 100, true, Some("Ошибка запуска".to_owned()));
+    }
+}
+
 pub async fn launch_instance(
     app: AppHandle,
     dirs: AppDirs,
@@ -111,10 +166,24 @@ pub async fn launch_instance(
 ) -> Result<(), String> {
     {
         let map = running_map.lock().unwrap();
-        if map.contains_key(&inst.id) {
-            return Err("Этот инстанс уже запущен".to_owned());
+        let list = instances_state.lock().unwrap();
+        let busy_status = list
+            .iter()
+            .find(|x| x.id == inst.id)
+            .map(|x| x.status.as_str())
+            .unwrap_or("stopped");
+        if map.contains_key(&inst.id) || matches!(busy_status, "running" | "preparing") {
+            return Err("Этот инстанс уже запущен или подготавливается".to_owned());
         }
     }
+
+    emit_instance_status(&app, &instances_state, &inst.id, "preparing", None, None);
+    let mut prep_guard = PreparingResetGuard {
+        active: true,
+        app: app.clone(),
+        instances_state: Arc::clone(&instances_state),
+        inst_id: inst.id.clone(),
+    };
 
     let mc_dir = dirs.instance_mc_dir(&inst.id);
     fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
@@ -318,13 +387,15 @@ pub async fn launch_instance(
             },
         );
     }
-    {
-        let mut list = instances_state.lock().unwrap();
-        if let Some(item) = list.iter_mut().find(|x| x.id == inst.id) {
-            item.status = "running".to_owned();
-            item.last_played = Some(crate::core::auth::now_unix());
-        }
-    }
+    prep_guard.disarm();
+    emit_instance_status(
+        &app,
+        &instances_state,
+        &inst.id,
+        "running",
+        Some(crate::core::auth::now_unix()),
+        None,
+    );
 
     if settings.hide_on_game_launch {
         if let Some(w) = app.get_webview_window("main") {
@@ -383,14 +454,18 @@ pub async fn launch_instance(
             };
             if let Some((code, elapsed, jh)) = exited {
                 win_close_handle(jh);
-                {
+                let updated_play_time = {
                     let mut list = ilist_mon.lock().unwrap();
+                    let mut total_pt = None;
                     if let Some(item) = list.iter_mut().find(|x| x.id == id_mon) {
                         item.status = "stopped".to_owned();
                         item.play_time_sec += elapsed;
+                        total_pt = Some(item.play_time_sec);
                     }
                     let _ = crate::core::dirs::save_json_atomic(&dirs_mon.instances_file, &*list);
-                }
+                    total_pt
+                };
+                emit_instance_status(&app_mon, &ilist_mon, &id_mon, "stopped", None, updated_play_time);
                 let _ = app_mon.emit(
                     "instance-exit",
                     serde_json::json!({ "id": id_mon, "code": code }),

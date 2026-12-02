@@ -1523,9 +1523,68 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: String) {
     let _ = stream.write_all(resp.as_bytes());
 }
 
+fn read_http_request(st: &mut TcpStream) -> Option<(String, String, String)> {
+    let _ = st.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut raw = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 1024];
+    let mut header_end = None;
+    while raw.len() < 16_384 {
+        let n = st.read(&mut chunk).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = Some(pos + 4);
+            break;
+        }
+    }
+    let hend = header_end?;
+    let headers = String::from_utf8_lossy(&raw[..hend]).into_owned();
+    let content_len = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                v.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
+        .min(16_384);
+    while raw.len() < hend + content_len {
+        let n = st.read(&mut chunk).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+    }
+    let first_line = headers.lines().next().unwrap_or("GET / HTTP/1.1");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_owned();
+    let path = parts
+        .next()
+        .unwrap_or("/")
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .to_owned();
+    let body_end = (hend + content_len).min(raw.len());
+    let body = String::from_utf8_lossy(&raw[hend..body_end]).into_owned();
+    Some((method, path, body))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteLaunchReq {
+    id: String,
+    quick_play_server_id: Option<u32>,
+}
+
 /// Starts a localhost HTTP JSON endpoint (`127.0.0.1:<port>`) serving:
 /// - `GET /` for the optional universal companion inside Minecraft
-/// - `GET /diag` & `POST /diag/reload|view/...` for HostDeck Launcher Inspector MCP checks.
+/// - `GET /diag` & `POST /diag/reload|view/...|show|launch` for diagnostics & shortcut delegation.
 pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
     use tauri::Manager;
 
@@ -1535,14 +1594,59 @@ pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
         };
         for stream in listener.incoming().flatten() {
             let mut st = stream;
-            let _ = st.set_read_timeout(Some(Duration::from_millis(250)));
-            let mut buf = [0u8; 2048];
-            let n = st.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req.lines().next().unwrap_or("GET / HTTP/1.1");
-            let mut parts = first_line.split_whitespace();
-            let method = parts.next().unwrap_or("GET");
-            let path = parts.next().unwrap_or("/");
+            let Some((method, path, req_body)) = read_http_request(&mut st) else {
+                continue;
+            };
+
+            if method == "POST" && path == "/diag/show" {
+                let mut shown = false;
+                if let Some(app) = ctx.app_handle.lock().unwrap().clone() {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                        shown = true;
+                    }
+                }
+                write_http_json(&mut st, "200 OK", json!({ "shown": shown }).to_string());
+                continue;
+            }
+
+            if method == "POST" && path == "/diag/launch" {
+                let Ok(req_payload) = serde_json::from_str::<RemoteLaunchReq>(&req_body) else {
+                    write_http_json(
+                        &mut st,
+                        "400 Bad Request",
+                        json!({ "error": "Invalid JSON payload" }).to_string(),
+                    );
+                    continue;
+                };
+                let exists = ctx
+                    .instances
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|x| x.id == req_payload.id);
+                if !exists {
+                    write_http_json(
+                        &mut st,
+                        "404 Not Found",
+                        json!({ "error": "Инстанс не найден" }).to_string(),
+                    );
+                    continue;
+                }
+                let Some(app) = ctx.app_handle.lock().unwrap().clone() else {
+                    write_http_json(
+                        &mut st,
+                        "503 Service Unavailable",
+                        json!({ "error": "Инициализация" }).to_string(),
+                    );
+                    continue;
+                };
+                crate::spawn_remote_launch(app, req_payload.id, req_payload.quick_play_server_id);
+                write_http_json(&mut st, "200 OK", json!({ "accepted": true }).to_string());
+                continue;
+            }
 
             if method == "POST" && path == "/diag/reload" {
                 let mut reloaded = false;
