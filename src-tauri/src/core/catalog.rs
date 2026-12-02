@@ -175,6 +175,27 @@ pub async fn get_modrinth_versions(
     Ok(arr.into_iter().filter_map(parse_version_obj).collect())
 }
 
+/// One specific Modrinth version by its id.
+pub async fn get_modrinth_version(version_id: &str) -> Result<CatalogVersion, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let v: Value = client
+        .get(format!("https://api.modrinth.com/v2/version/{version_id}"))
+        .send()
+        .await
+        .map_err(|e| format!("Modrinth version: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Modrinth version HTTP: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Modrinth version JSON: {e}"))?;
+
+    parse_version_obj(v).ok_or_else(|| "Версия не содержит файлов".to_owned())
+}
+
 fn parse_version_obj(v: Value) -> Option<CatalogVersion> {
     let files = v["files"].as_array()?;
     let primary = files
@@ -229,6 +250,9 @@ pub async fn install_modrinth_item(
     mc_ver: Option<&str>,
     install_deps: bool,
 ) -> Result<Vec<String>, String> {
+    if project_type == "modpack" {
+        return Err("Сборка скачивается как отдельный профиль — используйте «Скачать сборку» в каталоге".to_owned());
+    }
     let sub = content_subdir(project_type);
     let dest_dir = target_root.join(sub);
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
@@ -291,17 +315,7 @@ async fn install_recursive(
         .map_err(|e| format!("Modrinth project JSON: {e}"))?;
 
     let chosen_ver = if let Some(vid) = ver_id {
-        let v: Value = client
-            .get(format!("https://api.modrinth.com/v2/version/{vid}"))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
-        parse_version_obj(v).ok_or("Версия не содержит файлов")?
+        get_modrinth_version(vid).await?
     } else {
         let vers = get_modrinth_versions(proj, loader, mc_ver).await?;
         vers.into_iter()

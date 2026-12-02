@@ -152,7 +152,9 @@ impl ServerManager {
             cpu_limit_applied: None,
             cpu_limit_check: None,
         };
-        let _ = fs::create_dir_all(dirs.server_dir(id));
+        let srv_dir = dirs.server_dir(id);
+        let _ = fs::create_dir_all(&srv_dir);
+        write_server_properties(&srv_dir, &entry);
         refresh_backups(dirs, &mut entry);
         list.push(entry.clone());
         let _ = save_json_atomic(&dirs.servers_file, &*list);
@@ -700,28 +702,83 @@ fn apply_ram_flags(cmd: &[String], ram_gb: f64) -> Vec<String> {
 fn java_prop_escape(val: &str) -> String {
     let mut out = String::new();
     for ch in val.chars() {
-        if (ch as u32) > 0x7E {
-            out.push_str(&format!("\\u{:04x}", ch as u32));
-        } else {
-            out.push(ch);
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) > 0x7E => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
     out
 }
 
-fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
+fn java_prop_unescape(val: &str) -> String {
+    let chars: Vec<char> = val.chars().collect();
+    let mut out = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                'n' => {
+                    out.push('\n');
+                    i += 2;
+                }
+                'r' => {
+                    out.push('\r');
+                    i += 2;
+                }
+                't' => {
+                    out.push('\t');
+                    i += 2;
+                }
+                'u' if i + 5 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 6].iter().collect();
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    out.push(chars[i + 1]);
+                    i += 2;
+                }
+                other => {
+                    out.push(other);
+                    i += 2;
+                }
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
+    let _ = fs::create_dir_all(srv_dir);
     let path = srv_dir.join("server.properties");
     let mut lines: Vec<String> = fs::read_to_string(&path)
         .unwrap_or_default()
         .lines()
         .map(|l| l.to_owned())
         .collect();
+    let has_custom_motd = lines.iter().any(|l| {
+        l.strip_prefix("motd=")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    });
     let mut pairs = vec![
         ("server-port", s.port.to_string()),
         ("max-players", s.max_players.to_string()),
         ("level-seed", java_prop_escape(&s.seed)),
-        ("motd", java_prop_escape(&s.name)),
     ];
+    if !has_custom_motd {
+        pairs.push(("motd", java_prop_escape(&s.name)));
+    }
     if let Some(&v) = s.sw.get("onlineMode").or_else(|| s.sw.get("online")) {
         pairs.push(("online-mode", if v { "true" } else { "false" }.into()));
     }
@@ -747,6 +804,150 @@ fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
         }
     }
     let _ = fs::write(path, lines.join("\n") + "\n");
+}
+
+pub fn read_server_properties_map(srv_dir: &Path, s: &ServerEntry) -> HashMap<String, String> {
+    let bool_str = |b: bool| -> String { if b { "true" } else { "false" }.to_owned() };
+    let mut map: HashMap<String, String> = HashMap::new();
+    let defaults: &[(&str, &str)] = &[
+        ("view-distance", "10"),
+        ("simulation-distance", "10"),
+        ("entity-broadcast-range-percentage", "100"),
+        ("pause-when-empty-seconds", "60"),
+        ("max-tick-time", "60000"),
+        ("network-compression-threshold", "256"),
+        ("max-chained-neighbor-updates", "1000000"),
+        ("sync-chunk-writes", "true"),
+        ("use-native-transport", "true"),
+        ("gamemode", "survival"),
+        ("force-gamemode", "false"),
+        ("difficulty", "easy"),
+        ("hardcore", "false"),
+        ("pvp", "true"),
+        ("allow-flight", "false"),
+        ("enable-command-block", "false"),
+        ("spawn-protection", "16"),
+        ("player-idle-timeout", "0"),
+        ("op-permission-level", "4"),
+        ("function-permission-level", "2"),
+        ("level-name", "world"),
+        ("level-seed", ""),
+        ("level-type", "minecraft:normal"),
+        ("generator-settings", "{}"),
+        ("max-world-size", "29999984"),
+        ("generate-structures", "true"),
+        ("allow-nether", "true"),
+        ("spawn-monsters", "true"),
+        ("spawn-animals", "true"),
+        ("spawn-npcs", "true"),
+        ("server-ip", ""),
+        ("online-mode", "false"),
+        ("enforce-secure-profile", "false"),
+        ("white-list", "false"),
+        ("enforce-whitelist", "false"),
+        ("hide-online-players", "false"),
+        ("enable-status", "true"),
+        ("prevent-proxy-connections", "false"),
+        ("accepts-transfers", "false"),
+        ("log-ips", "true"),
+        ("rate-limit", "0"),
+        ("resource-pack", ""),
+        ("resource-pack-sha1", ""),
+        ("require-resource-pack", "false"),
+        ("resource-pack-prompt", ""),
+        ("enable-query", "false"),
+        ("enable-rcon", "false"),
+        ("rcon.port", "25575"),
+        ("rcon.password", ""),
+        ("broadcast-console-to-ops", "true"),
+        ("broadcast-rcon-to-ops", "true"),
+    ];
+    for &(k, v) in defaults {
+        map.insert(k.to_owned(), v.to_owned());
+    }
+
+    map.insert("server-port".to_owned(), s.port.to_string());
+    map.insert("query.port".to_owned(), s.port.to_string());
+    map.insert("max-players".to_owned(), s.max_players.to_string());
+    map.insert("level-seed".to_owned(), s.seed.clone());
+    map.insert("motd".to_owned(), s.name.clone());
+    if let Some(&v) = s.sw.get("onlineMode").or_else(|| s.sw.get("online")) {
+        map.insert("online-mode".to_owned(), bool_str(v));
+    }
+    if let Some(&v) = s.sw.get("whitelist") {
+        map.insert("white-list".to_owned(), bool_str(v));
+    }
+    if let Some(&v) = s.sw.get("pvp") {
+        map.insert("pvp".to_owned(), bool_str(v));
+    }
+    if let Some(&v) = s.sw.get("commandBlocks") {
+        map.insert("enable-command-block".to_owned(), bool_str(v));
+    }
+    if let Some(&v) = s.sw.get("flight") {
+        map.insert("allow-flight".to_owned(), bool_str(v));
+    }
+
+    let path = srv_dir.join("server.properties");
+    if let Ok(raw) = fs::read_to_string(&path) {
+        for line in raw.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if !key.is_empty() {
+                    map.insert(key.to_owned(), java_prop_unescape(v));
+                }
+            }
+        }
+    }
+    map
+}
+
+pub fn save_server_properties_map(
+    srv_dir: &Path,
+    props: &HashMap<String, String>,
+) -> Result<(), String> {
+    fs::create_dir_all(srv_dir).map_err(|e| e.to_string())?;
+    let path = srv_dir.join("server.properties");
+    let mut lines: Vec<String> = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.to_owned())
+        .collect();
+    if lines.is_empty() {
+        lines.push("#Minecraft server properties".to_owned());
+    }
+
+    let mut written = std::collections::HashSet::new();
+    for line in &mut lines {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+            continue;
+        }
+        if let Some((k, _)) = trimmed.split_once('=') {
+            let key = k.trim().to_owned();
+            if let Some(val) = props.get(&key) {
+                *line = format!("{key}={}", java_prop_escape(val));
+                written.insert(key);
+            }
+        }
+    }
+
+    let mut remaining: Vec<(&String, &String)> = props
+        .iter()
+        .filter(|(k, _)| !k.trim().is_empty() && !written.contains(*k))
+        .collect();
+    remaining.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in remaining {
+        let clean_key = k.trim().replace(['\n', '\r', '='], "");
+        if !clean_key.is_empty() {
+            lines.push(format!("{clean_key}={}", java_prop_escape(v)));
+        }
+    }
+
+    fs::write(path, lines.join("\n") + "\n").map_err(|e| format!("Не удалось записать server.properties: {e}"))
 }
 
 pub fn append_server_log(dirs: &AppDirs, sid: u32, line: &str) {

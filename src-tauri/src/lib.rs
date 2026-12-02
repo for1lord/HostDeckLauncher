@@ -7,20 +7,27 @@ use crate::core::auth::{
     DeviceCodePrompt,
 };
 use crate::core::catalog::{
-    delete_installed_file, get_modrinth_versions, install_modrinth_item, list_installed_content,
-    search_modrinth, toggle_installed_file, CatalogHit, CatalogVersion,
+    delete_installed_file, get_modrinth_version, get_modrinth_versions, install_modrinth_item,
+    list_installed_content, sanitize_filename, search_modrinth, toggle_installed_file, CatalogHit,
+    CatalogVersion,
 };
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
 use crate::core::importers::{export_instance_mrpack, import_archive_as_instance, ImportReport};
 use crate::core::java::{discover_javas, install_temurin_java};
 use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
-use crate::core::loaders::{install_server_core, list_loader_versions, LoaderVersionItem};
-use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
+use crate::core::loaders::{
+    install_server_core, list_loader_versions, list_server_versions, LoaderVersionItem,
+};
+use crate::core::mc_meta::{download_file_verified, fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
     detect_tunnels, lan_ip, open_external_path_or_url, probe_port, read_server_log,
-    spawn_companion_ipc_server, wan_ip, DiagContext, ServerManager, UiHealthReport,
+    read_server_properties_map, save_server_properties_map, spawn_companion_ipc_server, wan_ip,
+    write_server_properties, DiagContext, ServerManager, UiHealthReport,
 };
-use crate::core::worlds::{backup_world, list_worlds, transfer_world_to_server};
+use crate::core::worlds::{
+    backup_server_world, backup_world, list_instance_worlds, list_server_worlds,
+    transfer_server_world_to_instance, transfer_world_to_server,
+};
 use crate::models::{
     Account, AccountKind, BackupItem, InstalledMod, Instance, JavaRuntime, LauncherSettings,
     LoaderKind, ServerEntry, WorldInfo,
@@ -506,6 +513,56 @@ async fn import_modpack_cmd(
     Ok(report)
 }
 
+/// Downloads a Modrinth modpack (`.mrpack`) and turns it into a new profile.
+#[tauri::command]
+async fn install_modpack_from_catalog(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    project_id: String,
+    version_id: Option<String>,
+    mc_version: Option<String>,
+) -> Result<ImportReport, String> {
+    let (def_ram, def_cpu) = {
+        let s = st.settings.lock().unwrap();
+        (s.default_ram_mb, s.default_cpu_limit)
+    };
+
+    let chosen = match version_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(vid) => get_modrinth_version(vid).await?,
+        None => {
+            let vers = get_modrinth_versions(&project_id, None, mc_version.as_deref()).await?;
+            vers.into_iter()
+                .next()
+                .ok_or_else(|| format!("У сборки {project_id} нет версий для выбранных фильтров"))?
+        }
+    };
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let archive = st
+        .dirs
+        .cache
+        .join(format!("modpack-{}", sanitize_filename(&chosen.file_name)));
+    download_file_verified(&client, &chosen.url, &archive, chosen.sha1.as_deref()).await?;
+
+    let report = import_archive_as_instance(
+        Some(&app),
+        &st.dirs,
+        &archive,
+        None,
+        def_ram,
+        def_cpu,
+    )
+    .await?;
+
+    let mut list = st.instances.lock().unwrap();
+    list.push(report.instance.clone());
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(report)
+}
+
 #[tauri::command]
 fn export_modpack_cmd(st: State<AppState>, instance_id: String, dest_path: String) -> Result<String, String> {
     let inst = {
@@ -643,13 +700,76 @@ fn delete_content_cmd(
 // ---------------------------------------------------------------- Worlds
 #[tauri::command]
 fn list_worlds_cmd(st: State<AppState>, instance_id: String) -> Vec<WorldInfo> {
-    list_worlds(&st.dirs.instance_mc_dir(&instance_id))
+    let inst_name = st
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|i| i.id == instance_id)
+        .map(|i| i.name.clone())
+        .unwrap_or_else(|| instance_id.clone());
+    list_instance_worlds(&st.dirs.instance_mc_dir(&instance_id), &instance_id, &inst_name)
+}
+
+#[tauri::command]
+fn list_server_worlds_cmd(st: State<AppState>, server_id: u32) -> Vec<WorldInfo> {
+    let srv_name = st
+        .server_mgr
+        .servers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.id == server_id)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| format!("Сервер #{server_id}"));
+    list_server_worlds(&st.dirs.server_dir(server_id), server_id, &srv_name)
+}
+
+#[tauri::command]
+fn list_all_worlds_cmd(st: State<AppState>) -> Vec<WorldInfo> {
+    let inst_pairs: Vec<(String, String)> = st
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|i| (i.id.clone(), i.name.clone()))
+        .collect();
+    let srv_pairs: Vec<(u32, String)> = st
+        .server_mgr
+        .servers
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| (s.id, s.name.clone()))
+        .collect();
+
+    let mut out = Vec::new();
+    for (id, name) in inst_pairs {
+        out.extend(list_instance_worlds(&st.dirs.instance_mc_dir(&id), &id, &name));
+    }
+    for (sid, sname) in srv_pairs {
+        out.extend(list_server_worlds(&st.dirs.server_dir(sid), sid, &sname));
+    }
+    out
 }
 
 #[tauri::command]
 fn backup_world_cmd(st: State<AppState>, instance_id: String, world_folder: String) -> Result<String, String> {
     backup_world(
         &st.dirs.instance_mc_dir(&instance_id),
+        &world_folder,
+        &st.dirs.backups.join("worlds"),
+    )
+}
+
+#[tauri::command]
+fn backup_server_world_cmd(
+    st: State<AppState>,
+    server_id: u32,
+    world_folder: String,
+) -> Result<String, String> {
+    backup_server_world(
+        &st.dirs.server_dir(server_id),
         &world_folder,
         &st.dirs.backups.join("worlds"),
     )
@@ -675,7 +795,96 @@ fn transfer_world_to_server_cmd(
     )
 }
 
+#[tauri::command]
+fn transfer_server_world_to_instance_cmd(
+    st: State<AppState>,
+    server_id: u32,
+    world_folder: String,
+    instance_id: String,
+) -> Result<String, String> {
+    transfer_server_world_to_instance(
+        &st.dirs.server_dir(server_id),
+        &world_folder,
+        &st.dirs.instance_mc_dir(&instance_id),
+    )
+}
+
 // ---------------------------------------------------------------- Built-in Servers
+#[tauri::command]
+async fn list_server_versions_cmd(st: State<'_, AppState>, core: String) -> Result<Vec<String>, String> {
+    list_server_versions(&st.dirs, &core).await
+}
+
+#[tauri::command]
+fn get_server_properties_cmd(
+    st: State<AppState>,
+    server_id: u32,
+) -> Result<HashMap<String, String>, String> {
+    let srv = st
+        .server_mgr
+        .servers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.id == server_id)
+        .cloned()
+        .ok_or_else(|| "Сервер не найден".to_owned())?;
+    Ok(read_server_properties_map(&st.dirs.server_dir(server_id), &srv))
+}
+
+#[tauri::command]
+fn save_server_properties_cmd(
+    st: State<AppState>,
+    server_id: u32,
+    props: HashMap<String, String>,
+) -> Result<ServerEntry, String> {
+    let srv_dir = st.dirs.server_dir(server_id);
+    save_server_properties_map(&srv_dir, &props)?;
+
+    let updated = {
+        let mut list = st.server_mgr.servers.lock().unwrap();
+        let slot = list
+            .iter_mut()
+            .find(|s| s.id == server_id)
+            .ok_or_else(|| "Сервер не найден".to_owned())?;
+
+        if let Some(port) = props
+            .get("server-port")
+            .and_then(|v| v.trim().parse::<u16>().ok())
+        {
+            if port >= 1024 {
+                slot.port = port;
+            }
+        }
+        if let Some(mp) = props
+            .get("max-players")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        {
+            if mp >= 1 {
+                slot.max_players = mp;
+            }
+        }
+        if let Some(sd) = props.get("level-seed") {
+            slot.seed = sd.clone();
+        }
+        for (prop_key, sw_key) in [
+            ("online-mode", "onlineMode"),
+            ("white-list", "whitelist"),
+            ("pvp", "pvp"),
+            ("enable-command-block", "commandBlocks"),
+            ("allow-flight", "flight"),
+        ] {
+            if let Some(val) = props.get(prop_key) {
+                slot.sw
+                    .insert(sw_key.to_owned(), val.trim().eq_ignore_ascii_case("true"));
+            }
+        }
+        slot.clone()
+    };
+    st.server_mgr.save(&st.dirs);
+    Ok(updated)
+}
+
 #[tauri::command]
 fn create_server_cmd(
     st: State<AppState>,
@@ -723,6 +932,7 @@ fn update_server_cmd(st: State<AppState>, server: ServerEntry) -> Result<ServerE
         .find(|s| s.id == server.id)
         .cloned()
         .ok_or("Сервер не найден")?;
+    write_server_properties(&st.dirs.server_dir(updated.id), &updated);
     Ok(updated)
 }
 
@@ -1061,6 +1271,7 @@ pub fn run() {
             launch_instance_cmd,
             get_instance_logs,
             import_modpack_cmd,
+            install_modpack_from_catalog,
             export_modpack_cmd,
             search_catalog,
             get_catalog_versions,
@@ -1069,9 +1280,16 @@ pub fn run() {
             toggle_content_cmd,
             delete_content_cmd,
             list_worlds_cmd,
+            list_server_worlds_cmd,
+            list_all_worlds_cmd,
             backup_world_cmd,
+            backup_server_world_cmd,
             transfer_world_to_server_cmd,
+            transfer_server_world_to_instance_cmd,
             create_server_cmd,
+            list_server_versions_cmd,
+            get_server_properties_cmd,
+            save_server_properties_cmd,
             update_server_cmd,
             delete_server_cmd,
             install_server_core_cmd,
@@ -1093,6 +1311,7 @@ mod tests {
     use crate::core::auth::offline_uuid;
     use crate::core::java::parse_java_major;
     use crate::core::launch::ensure_native_paths;
+    use crate::core::loaders::neoforge_mc_version;
     use crate::core::mc_meta::{classpath_artifact, maven_coords_to_relpath, merge_dedup_classpath};
     use crate::core::worlds::{parse_level_dat, NbtVal};
     use flate2::write::GzEncoder;
@@ -1355,5 +1574,19 @@ mod tests {
         assert!(tmp.join("java").is_dir());
         assert!(tmp.join("lwjgl").is_dir());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn neoforge_versions_map_to_minecraft_versions() {
+        assert_eq!(neoforge_mc_version("21.1.77").as_deref(), Some("1.21.1"));
+        assert_eq!(neoforge_mc_version("21.0.66").as_deref(), Some("1.21"));
+        assert_eq!(neoforge_mc_version("21.11.48").as_deref(), Some("1.21.11"));
+        assert_eq!(neoforge_mc_version("20.2.93").as_deref(), Some("1.20.2"));
+        assert_eq!(neoforge_mc_version("26.3.0.119").as_deref(), Some("26.3"));
+        assert_eq!(neoforge_mc_version("26.2.0.95").as_deref(), Some("26.2"));
+        assert_eq!(neoforge_mc_version("26.1.2.71").as_deref(), Some("26.1.2"));
+        assert_eq!(neoforge_mc_version("26.1.0.71").as_deref(), Some("26.1"));
+        assert_eq!(neoforge_mc_version("26.2.0.95-beta"), None);
+        assert_eq!(neoforge_mc_version("0.25w14craftmine.3-beta"), None);
     }
 }

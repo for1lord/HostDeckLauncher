@@ -207,6 +207,16 @@ export const api = {
       archivePath,
       customName: customName ?? null,
     }),
+  installModpack: (params: {
+    projectId: string;
+    versionId?: string | null;
+    mcVersion?: string | null;
+  }) =>
+    call<ImportReport>('install_modpack_from_catalog', {
+      projectId: params.projectId,
+      versionId: params.versionId || null,
+      mcVersion: params.mcVersion || null,
+    }),
   exportModpack: (instanceId: string, destPath: string) =>
     call<string>('export_modpack_cmd', { instanceId, destPath }),
 
@@ -268,14 +278,66 @@ export const api = {
 
   // Worlds
   listWorlds: (instanceId: string) => call<WorldInfo[]>('list_worlds_cmd', { instanceId }, () => []),
+  listServerWorlds: (serverId: number) =>
+    call<WorldInfo[]>('list_server_worlds_cmd', { serverId }, () => []),
+  listAllWorlds: () =>
+    call<WorldInfo[]>('list_all_worlds_cmd', undefined, () => [
+      {
+        folder: 'world',
+        name: 'SMP Companion World',
+        gameMode: 'Выживание',
+        hardcore: false,
+        versionName: '1.21.4',
+        seed: 849102938412,
+        sizeMb: 42.6,
+        sourceKind: 'server',
+        sourceId: '1',
+        sourceName: 'SMP Companion',
+      },
+    ]),
   backupWorld: (instanceId: string, worldFolder: string) =>
     call<string>('backup_world_cmd', { instanceId, worldFolder }),
+  backupServerWorld: (serverId: number, worldFolder: string) =>
+    call<string>('backup_server_world_cmd', { serverId, worldFolder }),
   transferWorldToServer: (instanceId: string, worldFolder: string, serverId: number) =>
     call<void>('transfer_world_to_server_cmd', { instanceId, worldFolder, serverId }),
+  transferServerWorldToInstance: (serverId: number, worldFolder: string, instanceId: string) =>
+    call<string>('transfer_server_world_to_instance_cmd', { serverId, worldFolder, instanceId }),
 
   // Built-in Dedicated Servers
   createServer: (name: string, core: string, mcVersion: string, port?: number | null, ramGb = 4) =>
     call<ServerEntry>('create_server_cmd', { name, core, mcVersion, port: port ?? null, ramGb }),
+  listServerVersions: (core: string) =>
+    call<string[]>('list_server_versions_cmd', { core }, () => []),
+  getServerProperties: (serverId: number) =>
+    call<Record<string, string>>('get_server_properties_cmd', { serverId }, () => ({
+      'view-distance': '10',
+      'simulation-distance': '10',
+      'entity-broadcast-range-percentage': '100',
+      gamemode: 'survival',
+      difficulty: 'easy',
+      hardcore: 'false',
+      pvp: 'true',
+      'allow-flight': 'true',
+      'enable-command-block': 'false',
+      'spawn-protection': '16',
+      'level-name': 'world',
+      'level-seed': '',
+      'level-type': 'minecraft:normal',
+      'generate-structures': 'true',
+      'allow-nether': 'true',
+      'spawn-monsters': 'true',
+      'spawn-animals': 'true',
+      'spawn-npcs': 'true',
+      motd: 'SMP Companion',
+      'server-port': '25565',
+      'max-players': '10',
+      'online-mode': 'false',
+      'enforce-secure-profile': 'false',
+      'white-list': 'false',
+    })),
+  saveServerProperties: (serverId: number, props: Record<string, string>) =>
+    call<ServerEntry>('save_server_properties_cmd', { serverId, props }),
   updateServer: (server: ServerEntry) => call<ServerEntry>('update_server_cmd', { server }),
   deleteServer: (serverId: number) => call<void>('delete_server_cmd', { serverId }),
   installServerCore: (

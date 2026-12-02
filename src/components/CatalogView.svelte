@@ -8,7 +8,10 @@
     instances: Instance[];
     servers: ServerEntry[];
     activeInstance: Instance | null;
+    activeServer?: ServerEntry | null;
     initialProjectType?: string;
+    initialTargetKind?: 'instance' | 'server';
+    onCreatedInstance: (inst: Instance) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
@@ -16,9 +19,21 @@
     instances,
     servers,
     activeInstance,
+    activeServer = null,
     initialProjectType = 'mod',
+    initialTargetKind = 'instance',
+    onCreatedInstance,
     onToast,
   }: Props = $props();
+
+  const PROJECT_TABS: [string, string][] = [
+    ['mod', 'Моды'],
+    ['plugin', 'Плагины'],
+    ['modpack', 'Сборки'],
+    ['shader', 'Шейдеры'],
+    ['resourcepack', 'Ресурспаки'],
+    ['datapack', 'Датапаки'],
+  ];
 
   let query = $state('');
   let projectType = $state('mod');
@@ -40,6 +55,17 @@
 
   $effect(() => {
     if (initialProjectType) projectType = initialProjectType;
+  });
+
+  $effect(() => {
+    if (initialTargetKind === 'server' && servers.length > 0) {
+      targetKind = 'server';
+      const sid = activeServer ? String(activeServer.id) : String(servers[0].id);
+      targetId = sid;
+      untrack(() => applyTargetDefaults('server', sid));
+    } else if (initialTargetKind === 'instance') {
+      targetKind = 'instance';
+    }
   });
 
   $effect(() => {
@@ -135,14 +161,53 @@
     }
   }
 
+  function setProjectType(pt: string) {
+    if (pt === projectType) return;
+    projectType = pt;
+    if (pt === 'plugin' && !['paper', 'purpur', 'folia', 'spigot', ''].includes(loaderFilter)) {
+      loaderFilter = 'paper';
+    } else if (pt === 'mod' && !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)) {
+      loaderFilter = 'fabric';
+    }
+    search();
+  }
+
+  // A modpack is not installed into an existing profile: it is downloaded as .mrpack and becomes
+  // a new profile with its own Minecraft version, loader, mods and configs.
+  async function installModpack(hit: CatalogHit, versionId?: string) {
+    installingVer = versionId || hit.projectId;
+    try {
+      const rep = await api.installModpack({
+        projectId: hit.projectId,
+        versionId: versionId ?? null,
+        mcVersion: mcFilter.trim() || null,
+      });
+      pickedProject = null;
+      onCreatedInstance(rep.instance);
+      const warn = rep.skippedWarnings.length > 0 ? ` Предупреждений: ${rep.skippedWarnings.length}.` : '';
+      onToast(
+        `Сборка «${rep.instance.name}» скачана (${rep.downloadedFiles} файлов) и добавлена в профили.${warn}`,
+        rep.skippedWarnings.length > 0 ? 'info' : 'ok'
+      );
+    } catch (e) {
+      onToast(`Ошибка загрузки сборки: ${e}`, 'err');
+    } finally {
+      installingVer = null;
+    }
+  }
+
   async function quickInstall(hit: CatalogHit, versionId?: string) {
+    const pt = hit.projectType || projectType;
+    if (pt === 'modpack') {
+      await installModpack(hit, versionId);
+      return;
+    }
     if (!targetId) {
       onToast('Сначала выберите инстанс или сервер для установки', 'err');
       return;
     }
     installingVer = versionId || hit.projectId;
     try {
-      const pt = hit.projectType || projectType;
       const installedFiles = await api.installCatalogItem({
         targetKind,
         targetId,
@@ -173,6 +238,14 @@
 
 <div class="view-host">
   <div class="card" style="padding:12px">
+    <div class="seg" style="margin-bottom:10px">
+      {#each PROJECT_TABS as [pt, label]}
+        <button type="button" class:active={projectType === pt} onclick={() => setProjectType(pt)}>
+          {label}
+        </button>
+      {/each}
+    </div>
+
     <form
       style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
       onsubmit={(e) => {
@@ -186,27 +259,6 @@
         placeholder="Поиск в Modrinth (Sodium, Iris, Create, Fabric API...)"
         bind:value={query}
       />
-
-      <select
-        class="inp"
-        style="width:auto"
-        bind:value={projectType}
-        onchange={() => {
-          if (projectType === 'plugin' && !['paper', 'purpur', 'folia', 'spigot', ''].includes(loaderFilter)) {
-            loaderFilter = 'paper';
-          } else if (projectType === 'mod' && !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)) {
-            loaderFilter = 'fabric';
-          }
-          search();
-        }}
-      >
-        <option value="mod">Моды</option>
-        <option value="plugin">Плагины (Paper/Purpur)</option>
-        <option value="modpack">Сборки</option>
-        <option value="shader">Шейдеры</option>
-        <option value="resourcepack">Ресурспаки</option>
-        <option value="datapack">Датапаки</option>
-      </select>
 
       {#if projectType === 'mod'}
         <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={search}>
@@ -297,7 +349,13 @@
                 onclick={() => quickInstall(hit)}
               >
                 {@html ICONS.download}
-                <span>{installingVer === hit.projectId ? 'Установка...' : 'Установить'}</span>
+                <span>
+                  {installingVer === hit.projectId
+                    ? 'Загрузка...'
+                    : (hit.projectType || projectType) === 'modpack'
+                      ? 'Скачать сборку'
+                      : 'Установить'}
+                </span>
               </button>
               <button type="button" class="btn-secondary mini" onclick={() => openVersions(hit)}>
                 Версии
@@ -309,67 +367,74 @@
     </div>
 
     <aside class="card" style="display:flex;flex-direction:column;gap:10px">
-      <h3>Куда устанавливать</h3>
+      <h3>{projectType === 'modpack' ? 'Сборки (modpacks)' : 'Куда устанавливать'}</h3>
 
-      <div class="seg">
-        <button
-          type="button"
-          class:active={targetKind === 'instance'}
-          onclick={() => {
-            targetKind = 'instance';
-            targetId = activeInstance?.id ?? instances[0]?.id ?? '';
-            applyTargetDefaults('instance', targetId);
-            search();
-          }}
-        >
-          В клиент
-        </button>
-        <button
-          type="button"
-          class:active={targetKind === 'server'}
-          onclick={() => {
-            targetKind = 'server';
-            targetId = servers[0] ? String(servers[0].id) : '';
-            applyTargetDefaults('server', targetId);
-            search();
-          }}
-        >
-          На сервер
-        </button>
-      </div>
-
-      <div class="field">
-        <label for="catTarget">Выбранная цель</label>
-        {#if targetKind === 'instance'}
-          <select
-            id="catTarget"
-            class="inp"
-            bind:value={targetId}
-            onchange={() => {
+      {#if projectType === 'modpack'}
+        <p class="hint">
+          Сборка скачивается файлом <b>.mrpack</b> и создаёт новый профиль: версия Minecraft, загрузчик,
+          моды и конфиги берутся из сборки. Скачанные сборки появляются во вкладке «Инстансы».
+        </p>
+      {:else}
+        <div class="seg">
+          <button
+            type="button"
+            class:active={targetKind === 'instance'}
+            onclick={() => {
+              targetKind = 'instance';
+              targetId = activeInstance?.id ?? instances[0]?.id ?? '';
               applyTargetDefaults('instance', targetId);
               search();
             }}
           >
-            {#each instances as inst}
-              <option value={inst.id}>{inst.name} ({inst.mcVersion})</option>
-            {/each}
-          </select>
-        {:else}
-          <select
-            id="catTarget"
-            class="inp"
-            bind:value={targetId}
-            onchange={() => {
+            В клиент
+          </button>
+          <button
+            type="button"
+            class:active={targetKind === 'server'}
+            onclick={() => {
+              targetKind = 'server';
+              targetId = servers[0] ? String(servers[0].id) : '';
               applyTargetDefaults('server', targetId);
               search();
             }}
           >
-            {#each servers as s}
-              <option value={String(s.id)}>{s.name} ({s.core} {s.mcVersion})</option>
-            {/each}
-          </select>
-        {/if}
-      </div>
+            На сервер
+          </button>
+        </div>
+
+        <div class="field">
+          <label for="catTarget">Выбранная цель</label>
+          {#if targetKind === 'instance'}
+            <select
+              id="catTarget"
+              class="inp"
+              bind:value={targetId}
+              onchange={() => {
+                applyTargetDefaults('instance', targetId);
+                search();
+              }}
+            >
+              {#each instances as inst}
+                <option value={inst.id}>{inst.name} ({inst.mcVersion})</option>
+              {/each}
+            </select>
+          {:else}
+            <select
+              id="catTarget"
+              class="inp"
+              bind:value={targetId}
+              onchange={() => {
+                applyTargetDefaults('server', targetId);
+                search();
+              }}
+            >
+              {#each servers as s}
+                <option value={String(s.id)}>{s.name} ({s.core} {s.mcVersion})</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+      {/if}
 
       <div class="kv">
         <span>Найдено в Modrinth</span>

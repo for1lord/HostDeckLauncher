@@ -71,7 +71,8 @@ pub(crate) fn ensure_native_paths(jvm: &mut Vec<String>, natives_dir: &str) {
     }
     for arg in jvm.iter() {
         if let Some((_, value)) = arg.strip_prefix("-D").and_then(|a| a.split_once('=')) {
-            if value.starts_with(natives_dir) {
+            // single directory only - a `;`-separated list is not one path
+            if value.starts_with(natives_dir) && !value.contains(';') {
                 let _ = fs::create_dir_all(value);
             }
         }

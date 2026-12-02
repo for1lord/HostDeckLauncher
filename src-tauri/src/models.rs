@@ -103,6 +103,14 @@ pub struct WorldInfo {
     pub last_played: Option<i64>,
     pub size_mb: f64,
     pub icon_base64: Option<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_id: String,
+    #[serde(default)]
+    pub source_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

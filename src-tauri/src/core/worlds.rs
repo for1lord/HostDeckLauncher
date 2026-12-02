@@ -127,6 +127,9 @@ pub fn parse_level_dat(bytes: &[u8]) -> Option<HashMap<String, NbtVal>> {
     if bytes.starts_with(&[0x1F, 0x8B]) {
         let mut gz = GzDecoder::new(Cursor::new(bytes));
         gz.read_to_end(&mut raw).ok()?;
+    } else if bytes.len() >= 2 && bytes[0] == 0x78 {
+        let mut zl = flate2::read::ZlibDecoder::new(Cursor::new(bytes));
+        zl.read_to_end(&mut raw).ok()?;
     } else {
         raw.extend_from_slice(bytes);
     }
@@ -155,7 +158,119 @@ fn game_mode_name(code: i32) -> &'static str {
     }
 }
 
+fn safe_world_folder(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('\0')
+    {
+        return Err("Некорректное имя папки мира".to_owned());
+    }
+    Ok(trimmed)
+}
+
+fn inspect_world_dir(
+    wp: &Path,
+    folder: String,
+    source_kind: &str,
+    source_id: &str,
+    source_name: &str,
+) -> Option<WorldInfo> {
+    if !wp.is_dir() {
+        return None;
+    }
+    let dat_path = wp.join("level.dat");
+    let old_dat_path = wp.join("level.dat_old");
+    let has_markers = dat_path.is_file()
+        || old_dat_path.is_file()
+        || wp.join("region").is_dir()
+        || wp.join("DIM-1").is_dir()
+        || wp.join("DIM1").is_dir();
+    if !has_markers {
+        return None;
+    }
+
+    let mut name = folder.clone();
+    let mut game_mode = "Выживание".to_owned();
+    let mut hardcore = false;
+    let mut version_name = None;
+    let mut seed = None;
+    let mut last_played = None;
+
+    let nbt_bytes = fs::read(&dat_path).or_else(|_| fs::read(&old_dat_path));
+    if let Ok(bytes) = nbt_bytes {
+        if let Some(data) = parse_level_dat(&bytes) {
+            if let Some(NbtVal::String(s)) = data.get("LevelName") {
+                if !s.trim().is_empty() {
+                    name = s.clone();
+                }
+            }
+            if let Some(NbtVal::Int(gt)) = data.get("GameType") {
+                game_mode = game_mode_name(*gt).to_owned();
+            }
+            if let Some(NbtVal::Byte(hc)) = data.get("hardcore") {
+                hardcore = *hc != 0;
+            }
+            if let Some(NbtVal::Long(lp)) = data.get("LastPlayed") {
+                if *lp > 0 {
+                    last_played = Some(*lp);
+                }
+            }
+            if let Some(NbtVal::Compound(ver)) = data.get("Version") {
+                if let Some(NbtVal::String(vn)) = ver.get("Name") {
+                    version_name = Some(vn.clone());
+                }
+            }
+            if let Some(NbtVal::Compound(wgs)) = data.get("WorldGenSettings") {
+                if let Some(NbtVal::Long(sd)) = wgs.get("seed") {
+                    seed = Some(*sd);
+                }
+            } else if let Some(NbtVal::Long(sd)) = data.get("RandomSeed") {
+                seed = Some(*sd);
+            }
+        }
+    }
+
+    if last_played.is_none() {
+        last_played = fs::metadata(&dat_path)
+            .or_else(|_| fs::metadata(wp))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64);
+    }
+
+    let icon_base64 = fs::read(wp.join("icon.png"))
+        .ok()
+        .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+    let size_mb = dir_size_bytes(wp) as f64 / (1024.0 * 1024.0);
+
+    Some(WorldInfo {
+        folder,
+        name,
+        game_mode,
+        hardcore,
+        version_name,
+        seed,
+        last_played,
+        size_mb: (size_mb * 10.0).round() / 10.0,
+        icon_base64,
+        path: wp.to_string_lossy().into_owned(),
+        source_kind: source_kind.to_owned(),
+        source_id: source_id.to_owned(),
+        source_name: source_name.to_owned(),
+    })
+}
+
 pub fn list_worlds(mc_dir: &Path) -> Vec<WorldInfo> {
+    list_instance_worlds(mc_dir, "", "")
+}
+
+pub fn list_instance_worlds(mc_dir: &Path, inst_id: &str, inst_name: &str) -> Vec<WorldInfo> {
     let saves = mc_dir.join("saves");
     let Ok(rd) = fs::read_dir(&saves) else {
         return Vec::new();
@@ -163,83 +278,103 @@ pub fn list_worlds(mc_dir: &Path) -> Vec<WorldInfo> {
     let mut out = Vec::new();
     for ent in rd.flatten() {
         let wp = ent.path();
-        if !wp.is_dir() {
-            continue;
-        }
-        let dat_path = wp.join("level.dat");
-        if !dat_path.is_file() {
-            continue;
-        }
         let folder = ent.file_name().to_string_lossy().into_owned();
-        let mut name = folder.clone();
-        let mut game_mode = "Выживание".to_owned();
-        let mut hardcore = false;
-        let mut version_name = None;
-        let mut seed = None;
-        let mut last_played = None;
-
-        if let Ok(bytes) = fs::read(&dat_path) {
-            if let Some(data) = parse_level_dat(&bytes) {
-                if let Some(NbtVal::String(s)) = data.get("LevelName") {
-                    if !s.trim().is_empty() {
-                        name = s.clone();
-                    }
-                }
-                if let Some(NbtVal::Int(gt)) = data.get("GameType") {
-                    game_mode = game_mode_name(*gt).to_owned();
-                }
-                if let Some(NbtVal::Byte(hc)) = data.get("hardcore") {
-                    hardcore = *hc != 0;
-                }
-                if let Some(NbtVal::Long(lp)) = data.get("LastPlayed") {
-                    last_played = Some(*lp);
-                }
-                if let Some(NbtVal::Compound(ver)) = data.get("Version") {
-                    if let Some(NbtVal::String(vn)) = ver.get("Name") {
-                        version_name = Some(vn.clone());
-                    }
-                }
-                if let Some(NbtVal::Compound(wgs)) = data.get("WorldGenSettings") {
-                    if let Some(NbtVal::Long(sd)) = wgs.get("seed") {
-                        seed = Some(*sd);
-                    }
-                } else if let Some(NbtVal::Long(sd)) = data.get("RandomSeed") {
-                    seed = Some(*sd);
-                }
-            }
+        if let Some(info) = inspect_world_dir(&wp, folder, "instance", inst_id, inst_name) {
+            out.push(info);
         }
-
-        let icon_base64 = fs::read(wp.join("icon.png"))
-            .ok()
-            .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-        let size_mb = dir_size_bytes(&wp) as f64 / (1024.0 * 1024.0);
-
-        out.push(WorldInfo {
-            folder,
-            name,
-            game_mode,
-            hardcore,
-            version_name,
-            seed,
-            last_played,
-            size_mb: (size_mb * 10.0).round() / 10.0,
-            icon_base64,
-        });
     }
     out.sort_by(|a, b| b.last_played.cmp(&a.last_played));
     out
 }
 
+pub fn list_server_worlds(server_dir: &Path, server_id: u32, server_name: &str) -> Vec<WorldInfo> {
+    let Ok(rd) = fs::read_dir(server_dir) else {
+        return Vec::new();
+    };
+    const SKIP_DIRS: &[&str] = &[
+        "backups",
+        "logs",
+        "libraries",
+        "mods",
+        "plugins",
+        "config",
+        "versions",
+        "cache",
+        "crash-reports",
+        "bundler",
+        ".fabric",
+        "defaultconfigs",
+        "kubejs",
+    ];
+    let sid_str = server_id.to_string();
+    let mut out = Vec::new();
+    for ent in rd.flatten() {
+        let wp = ent.path();
+        if !wp.is_dir() {
+            continue;
+        }
+        let folder = ent.file_name().to_string_lossy().into_owned();
+        if SKIP_DIRS.iter().any(|s| folder.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        if let Some(info) = inspect_world_dir(&wp, folder, "server", &sid_str, server_name) {
+            out.push(info);
+        }
+    }
+    out.sort_by(|a, b| {
+        let a_main = a.folder == "world";
+        let b_main = b.folder == "world";
+        b_main
+            .cmp(&a_main)
+            .then_with(|| b.last_played.cmp(&a.last_played))
+    });
+    out
+}
+
 pub fn backup_world(mc_dir: &Path, world_folder: &str, out_dir: &Path) -> Result<String, String> {
-    let src = mc_dir.join("saves").join(world_folder);
+    let clean = safe_world_folder(world_folder)?;
+    let src = mc_dir.join("saves").join(clean);
     if !src.is_dir() {
         return Err("Мир не найден".to_owned());
     }
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let stamp = now_stamp();
-    let dst = out_dir.join(format!("world-{world_folder}-{stamp}.zip"));
+    let dst = out_dir.join(format!("world-{clean}-{stamp}.zip"));
     let _ = backup_zip(&src, None, &dst)?;
     Ok(dst.to_string_lossy().into_owned())
+}
+
+pub fn backup_server_world(
+    server_dir: &Path,
+    world_folder: &str,
+    out_dir: &Path,
+) -> Result<String, String> {
+    let clean = safe_world_folder(world_folder)?;
+    let src = server_dir.join(clean);
+    if !src.is_dir() {
+        return Err("Папка мира на сервере не найдена".to_owned());
+    }
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let stamp = now_stamp();
+    let dst = out_dir.join(format!("srv-world-{clean}-{stamp}.zip"));
+    let _ = backup_zip(&src, None, &dst)?;
+    Ok(dst.to_string_lossy().into_owned())
+}
+
+fn configured_server_level_name(server_dir: &Path) -> String {
+    let props_path = server_dir.join("server.properties");
+    if let Ok(raw) = fs::read_to_string(props_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("level-name=") {
+                let candidate = rest.trim();
+                if let Ok(ok_name) = safe_world_folder(candidate) {
+                    return ok_name.to_owned();
+                }
+            }
+        }
+    }
+    "world".to_owned()
 }
 
 pub fn transfer_world_to_server(
@@ -247,21 +382,44 @@ pub fn transfer_world_to_server(
     world_folder: &str,
     server_dir: &Path,
 ) -> Result<(), String> {
-    let src = mc_dir.join("saves").join(world_folder);
+    let clean = safe_world_folder(world_folder)?;
+    let src = mc_dir.join("saves").join(clean);
     if !src.is_dir() {
         return Err("Папка мира не найдена".to_owned());
     }
-    let dst = server_dir.join("world");
+    let target_level = configured_server_level_name(server_dir);
+    let dst = server_dir.join(&target_level);
     if dst.exists() {
-        let old = server_dir.join(format!("world-old-{}", now_stamp()));
-        fs::rename(&dst, &old).map_err(|e| format!("Не переименовать старый world/: {e}"))?;
+        let old = server_dir.join(format!("{target_level}-old-{}", now_stamp()));
+        fs::rename(&dst, &old).map_err(|e| format!("Не переименовать старый {target_level}/: {e}"))?;
     }
     copy_dir_recursive(&src, &dst)?;
     // Remove singleplayer session.lock so dedicated server can open the world cleanly
     let _ = fs::remove_file(dst.join("session.lock"));
-    // Remove playerdata from singleplayer? Keep it (or let server load level.dat cleanly).
     let _ = File::open(dst.join("level.dat"));
     Ok(())
+}
+
+pub fn transfer_server_world_to_instance(
+    server_dir: &Path,
+    world_folder: &str,
+    mc_dir: &Path,
+) -> Result<String, String> {
+    let clean = safe_world_folder(world_folder)?;
+    let src = server_dir.join(clean);
+    if !src.is_dir() {
+        return Err("Папка мира сервера не найдена".to_owned());
+    }
+    let saves = mc_dir.join("saves");
+    fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
+    let mut dest_folder = clean.to_owned();
+    if saves.join(&dest_folder).exists() {
+        dest_folder = format!("{clean}-srv-{}", now_stamp());
+    }
+    let dst = saves.join(&dest_folder);
+    copy_dir_recursive(&src, &dst)?;
+    let _ = fs::remove_file(dst.join("session.lock"));
+    Ok(dest_folder)
 }
 
 fn now_stamp() -> String {

@@ -41,7 +41,7 @@
   let exporting = $state(false);
   let confirmDelete = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
-  let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
+  let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack' | 'modpack'>('mod');
   let installed = $state<InstalledMod[]>([]);
   let loadingContent = $state(false);
 
@@ -52,7 +52,7 @@
   $effect(() => {
     const id = instance?.id;
     const pt = contentTab;
-    if (!id) {
+    if (!id || pt === 'modpack') {
       installed = [];
       return;
     }
@@ -417,9 +417,11 @@
 
       <div class="card">
         <h3>
-          <span>Установленный контент ({installed.length})</span>
+          <span>
+            {contentTab === 'modpack' ? 'Сборки (modpacks)' : `Установленный контент (${installed.length})`}
+          </span>
           <button type="button" class="btn-secondary mini" onclick={() => onOpenCatalogFor(contentTab)}>
-            Найти в Modrinth
+            {contentTab === 'modpack' ? 'Каталог сборок' : 'Найти в Modrinth'}
           </button>
         </h3>
 
@@ -436,37 +438,57 @@
           <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>
             Датапаки
           </button>
+          <button type="button" class:active={contentTab === 'modpack'} onclick={() => (contentTab = 'modpack')}>
+            Сборки
+          </button>
         </div>
 
-        <div style="max-height:310px;overflow-y:auto">
-          {#if loadingContent}
-            <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
-          {:else if installed.length === 0}
-            <div class="hint" style="padding:14px 4px">
-              В этой папке пока пусто. Нажмите «Найти в Modrinth», чтобы установить контент.
-            </div>
-          {:else}
-            {#each installed as item (item.file)}
-              <div class="inst-item" class:off={!item.enabled}>
-                <div style="min-width:0">
-                  <div class="nm">{item.title || item.file}</div>
-                  <div class="sz">
-                    {(item.sizeBytes / 1024).toFixed(0)} KB
-                    {#if item.serverSide}
-                      • server: {item.serverSide}
-                    {/if}
+        {#if contentTab === 'modpack'}
+          <div class="hint" style="padding:6px 4px 12px">
+            Сборка — это готовый набор: версия Minecraft, загрузчик, моды и конфиги. Скачанная сборка
+            появляется как отдельный профиль, а её моды — во вкладке «Моды» этого профиля.
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn-primary" onclick={() => onOpenCatalogFor('modpack')}>
+              {@html ICONS.search}
+              <span>Смотреть сборки в каталоге</span>
+            </button>
+            <button type="button" class="btn-secondary" onclick={onImportArchive}>
+              {@html ICONS.upload}
+              <span>Импорт .mrpack / .zip</span>
+            </button>
+          </div>
+        {:else}
+          <div style="max-height:310px;overflow-y:auto">
+            {#if loadingContent}
+              <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
+            {:else if installed.length === 0}
+              <div class="hint" style="padding:14px 4px">
+                В этой папке пока пусто. Нажмите «Найти в Modrinth», чтобы установить контент.
+              </div>
+            {:else}
+              {#each installed as item (item.file)}
+                <div class="inst-item" class:off={!item.enabled}>
+                  <div style="min-width:0">
+                    <div class="nm">{item.title || item.file}</div>
+                    <div class="sz">
+                      {(item.sizeBytes / 1024).toFixed(0)} KB
+                      {#if item.serverSide}
+                        • server: {item.serverSide}
+                      {/if}
+                    </div>
+                  </div>
+                  <div class="inst-actions">
+                    <button type="button" onclick={() => toggleFile(item.file)}>
+                      {item.enabled ? 'Выкл' : 'Вкл'}
+                    </button>
+                    <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
                   </div>
                 </div>
-                <div class="inst-actions">
-                  <button type="button" onclick={() => toggleFile(item.file)}>
-                    {item.enabled ? 'Выкл' : 'Вкл'}
-                  </button>
-                  <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
-                </div>
-              </div>
-            {/each}
-          {/if}
-        </div>
+              {/each}
+            {/if}
+          </div>
+        {/if}
       </div>
     </div>
   </div>

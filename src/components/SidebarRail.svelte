@@ -12,37 +12,88 @@
 
   let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.1.5' }: Props = $props();
 
-  const items: { id: NavView; label: string; icon: string }[] = [
-    { id: 'instances', label: 'Инстансы', icon: ICONS.instances },
-    { id: 'servers', label: 'Серверы', icon: ICONS.servers },
-    { id: 'catalog', label: 'Каталог', icon: ICONS.catalog },
-    { id: 'worlds', label: 'Миры', icon: ICONS.worlds },
-    { id: 'accounts', label: 'Профиль', icon: ICONS.accounts },
-    { id: 'network', label: 'Сеть', icon: ICONS.network },
-    { id: 'settings', label: 'Настройки', icon: ICONS.settings },
+  interface RailItem {
+    id: NavView;
+    label: string;
+    tip: string;
+    icon: string;
+  }
+
+  const clientItems: RailItem[] = [
+    { id: 'instances', label: 'Инстансы', tip: 'Клиентские профили и сборки Minecraft', icon: ICONS.instances },
+    { id: 'catalog', label: 'Каталог', tip: 'Каталог модов, сборок, шейдеров и плагинов', icon: ICONS.catalog },
+  ];
+
+  const serverItems: RailItem[] = [
+    { id: 'servers', label: 'Серверы', tip: 'Обзор серверов, ресурсы CPU/RAM, ядро и бэкапы', icon: ICONS.servers },
+    { id: 'server-console', label: 'Консоль', tip: 'Отдельная консоль сервера и ввод команд', icon: ICONS.terminal },
+    { id: 'server-settings', label: 'Конфиг', tip: 'Полные настройки сервера (server.properties): чанки, мир, правила, сеть', icon: ICONS.sliders },
+  ];
+
+  const systemItems: RailItem[] = [
+    { id: 'worlds', label: 'Миры', tip: 'Менеджер одиночных миров и миров серверов', icon: ICONS.worlds },
+    { id: 'accounts', label: 'Профиль', tip: 'Аккаунты игроков и загрузка скинов', icon: ICONS.accounts },
+    { id: 'network', label: 'Сеть', tip: 'LAN / WAN адреса, туннели и проверка портов', icon: ICONS.network },
+    { id: 'settings', label: 'Лаунчер', tip: 'Настройки лаунчера, Java и папка данных', icon: ICONS.settings },
   ];
 </script>
 
 <aside class="rail" aria-label="Основная навигация">
   <div class="brand-badge" title="HostDeck Launcher">HD</div>
 
-  {#each items as item}
+  {#each clientItems as item}
     <button
       type="button"
       class="rail-btn"
       class:active={activeView === item.id}
       onclick={() => onSelect(item.id)}
-      title={item.label}
+      data-tip={item.tip}
+      title={item.tip}
     >
       {@html item.icon}
       <span>
         {item.label}
         {#if item.id === 'instances' && runningInstances > 0}
           ({runningInstances})
-        {:else if item.id === 'servers' && runningServers > 0}
+        {/if}
+      </span>
+    </button>
+  {/each}
+
+  <div class="rail-sep" aria-hidden="true"></div>
+
+  {#each serverItems as item}
+    <button
+      type="button"
+      class="rail-btn"
+      class:active={activeView === item.id}
+      onclick={() => onSelect(item.id)}
+      data-tip={item.tip}
+      title={item.tip}
+    >
+      {@html item.icon}
+      <span>
+        {item.label}
+        {#if item.id === 'servers' && runningServers > 0}
           ({runningServers})
         {/if}
       </span>
+    </button>
+  {/each}
+
+  <div class="rail-sep" aria-hidden="true"></div>
+
+  {#each systemItems as item}
+    <button
+      type="button"
+      class="rail-btn"
+      class:active={activeView === item.id}
+      onclick={() => onSelect(item.id)}
+      data-tip={item.tip}
+      title={item.tip}
+    >
+      {@html item.icon}
+      <span>{item.label}</span>
     </button>
   {/each}
 

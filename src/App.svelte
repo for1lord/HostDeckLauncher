@@ -21,6 +21,7 @@
     NavView,
     ProgressEvent,
     ServerEntry,
+    ServerTab,
   } from './lib/types';
 
   interface Toast {
@@ -31,7 +32,9 @@
 
   let loaded = $state(false);
   let activeView = $state<NavView>('instances');
+  let serverSubTab = $state<ServerTab>('overview');
   let catalogProjectType = $state('mod');
+  let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state('0.1.5');
   let dataDir = $state('');
@@ -94,12 +97,37 @@
   let runningInstances = $derived(instances.filter((i) => i.status === 'running').length);
   let runningServers = $derived(servers.filter((s) => s.status === 'running').length);
 
+  let isServerSection = $derived(
+    activeView === 'servers' || activeView === 'server-console' || activeView === 'server-settings'
+  );
+  let showSidePanel = $derived(activeView === 'instances' || isServerSection);
+
   function addToast(msg: string, kind: 'ok' | 'err' | 'info' = 'info') {
     const id = nextToastId++;
     toasts = [...toasts, { id, msg, kind }];
     setTimeout(() => {
       toasts = toasts.filter((t) => t.id !== id);
     }, 4500);
+  }
+
+  function selectNavView(v: NavView) {
+    activeView = v;
+    if (v === 'servers') {
+      if (serverSubTab === 'console' || serverSubTab === 'properties') {
+        serverSubTab = 'overview';
+      }
+    } else if (v === 'server-console') {
+      serverSubTab = 'console';
+    } else if (v === 'server-settings') {
+      serverSubTab = 'properties';
+    }
+  }
+
+  function selectServerTab(tab: ServerTab) {
+    serverSubTab = tab;
+    if (tab === 'console') activeView = 'server-console';
+    else if (tab === 'properties') activeView = 'server-settings';
+    else activeView = 'servers';
   }
 
   $effect(() => {
@@ -197,9 +225,19 @@
         };
       },
       onDiagSwitchView: (v) => {
-        const valid: NavView[] = ['instances', 'servers', 'catalog', 'worlds', 'accounts', 'network', 'settings'];
+        const valid: NavView[] = [
+          'instances',
+          'servers',
+          'server-console',
+          'server-settings',
+          'catalog',
+          'worlds',
+          'accounts',
+          'network',
+          'settings',
+        ];
         if (valid.includes(v as NavView)) {
-          activeView = v as NavView;
+          selectNavView(v as NavView);
         }
       },
     });
@@ -221,7 +259,10 @@
 
   async function selectServer(id: number) {
     selectedServerId = id;
-    activeView = 'servers';
+    if (!isServerSection) {
+      activeView = 'servers';
+      serverSubTab = 'overview';
+    }
     if (!(id in serverLogs)) {
       const log = await api.getServerLogs(id);
       if (log) serverLogs = { ...serverLogs, [id]: log };
@@ -247,15 +288,19 @@
   }
 
   async function handlePrimaryAction() {
-    if (activeView === 'servers' && activeServer) {
-      try {
-        if (activeServer.status === 'running') {
-          await api.stopServer(activeServer.id);
-        } else {
-          await api.startServer(activeServer.id);
+    if (isServerSection) {
+      if (activeServer) {
+        try {
+          if (activeServer.status === 'running') {
+            await api.stopServer(activeServer.id);
+          } else {
+            await api.startServer(activeServer.id);
+          }
+        } catch (e) {
+          addToast(String(e), 'err');
         }
-      } catch (e) {
-        addToast(String(e), 'err');
+      } else {
+        createModalMode = 'server';
       }
       return;
     }
@@ -280,36 +325,38 @@
   }
 </script>
 
-<div class="app">
+<div class="app" class:no-side={!showSidePanel}>
   <SidebarRail
     {activeView}
     {runningInstances}
     {runningServers}
     {appVersion}
-    onSelect={(v) => (activeView = v)}
+    onSelect={selectNavView}
   />
 
-  <SidePanel
-    {instances}
-    {servers}
-    selectedInstanceId={activeInstance?.id ?? null}
-    selectedServerId={activeServer?.id ?? null}
-    {activeView}
-    onSelectInstance={selectInstance}
-    onSelectServer={selectServer}
-    onNewInstance={() => (createModalMode = 'instance')}
-    onImportModpack={importArchive}
-    onNewServer={() => (createModalMode = 'server')}
-  />
+  {#if showSidePanel}
+    <SidePanel
+      mode={isServerSection ? 'servers' : 'instances'}
+      {instances}
+      {servers}
+      selectedInstanceId={activeInstance?.id ?? null}
+      selectedServerId={activeServer?.id ?? null}
+      onSelectInstance={selectInstance}
+      onSelectServer={selectServer}
+      onNewInstance={() => (createModalMode = 'instance')}
+      onImportModpack={importArchive}
+      onNewServer={() => (createModalMode = 'server')}
+    />
+  {/if}
 
-  <main class="main">
+  <main class="main" class:full={!showSidePanel}>
     <TopBar
       {activeAccount}
       {activeInstance}
       {activeServer}
       {activeView}
       {progress}
-      onOpenAccounts={() => (activeView = 'accounts')}
+      onOpenAccounts={() => selectNavView('accounts')}
       onHideToTray={() => api.hideToTray()}
       onPrimaryAction={handlePrimaryAction}
     />
@@ -347,15 +394,18 @@
         onOpenCreateModal={() => (createModalMode = 'instance')}
         onImportArchive={importArchive}
         onOpenCatalogFor={(pt) => {
+          catalogTargetKind = 'instance';
           catalogProjectType = pt;
           activeView = 'catalog';
         }}
         onOpenServer={(sid) => selectServer(sid)}
         onToast={addToast}
       />
-    {:else if activeView === 'servers'}
+    {:else if isServerSection}
       <ServersView
         server={activeServer}
+        activeTab={serverSubTab}
+        onSelectTab={selectServerTab}
         {lanIp}
         logs={activeServer ? (serverLogs[activeServer.id] ?? '') : ''}
         onClearLogs={() => {
@@ -369,6 +419,11 @@
           selectedServerId = servers[0]?.id ?? null;
         }}
         onOpenCreateModal={() => (createModalMode = 'server')}
+        onOpenCatalogForServer={(pt) => {
+          catalogTargetKind = 'server';
+          catalogProjectType = pt;
+          activeView = 'catalog';
+        }}
         onToast={addToast}
       />
     {:else if activeView === 'catalog'}
@@ -376,11 +431,18 @@
         {instances}
         {servers}
         {activeInstance}
+        {activeServer}
         initialProjectType={catalogProjectType}
+        initialTargetKind={catalogTargetKind}
+        onCreatedInstance={(inst) => {
+          instances = [...instances, inst];
+          selectedInstanceId = inst.id;
+          activeView = 'instances';
+        }}
         onToast={addToast}
       />
     {:else if activeView === 'worlds'}
-      <WorldsView instance={activeInstance} {servers} onToast={addToast} />
+      <WorldsView {instances} {activeInstance} {servers} onToast={addToast} />
     {:else if activeView === 'accounts'}
       <AccountsView
         {accounts}
@@ -422,6 +484,7 @@
     servers = [...servers, srv];
     selectedServerId = srv.id;
     activeView = 'servers';
+    serverSubTab = 'overview';
   }}
   onToast={addToast}
 />

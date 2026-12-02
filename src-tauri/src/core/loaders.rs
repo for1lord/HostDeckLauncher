@@ -1,9 +1,10 @@
 use crate::core::dirs::AppDirs;
 use crate::core::java::{emit_progress, install_temurin_java, pick_best_java, required_java_for_mc};
-use crate::core::mc_meta::{download_file_verified, ensure_vanilla_json};
+use crate::core::mc_meta::{download_file_verified, ensure_vanilla_json, fetch_version_manifest};
 use crate::models::LoaderKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -134,13 +135,175 @@ pub async fn list_loader_versions(loader: &LoaderKind, mc_ver: &str) -> Result<V
 
 fn neoforge_prefix(mc_ver: &str) -> String {
     let parts: Vec<&str> = mc_ver.split('.').collect();
-    if parts.len() >= 2 && parts[0] == "1" {
-        let minor = parts[1];
+    if parts.first() == Some(&"1") {
+        // 1.<minor>.<patch> -> <minor>.<patch>.  (1.21.1 -> 21.1., 1.21 -> 21.0.)
+        let minor = parts.get(1).copied().unwrap_or("0");
         let patch = parts.get(2).copied().unwrap_or("0");
         format!("{minor}.{patch}.")
+    } else if parts.len() >= 2 && parts[0].parse::<u32>().map(|n| n >= 26).unwrap_or(false) {
+        // 26.x releases: NeoForge versions are <mc version>.0.<build> (26.3 -> 26.3.0.119) or
+        // <mc version>.<build> when the patch is part of the MC version (26.1.2 -> 26.1.2.71).
+        if parts.len() >= 3 {
+            format!("{mc_ver}.")
+        } else {
+            format!("{mc_ver}.0.")
+        }
     } else {
         String::new()
     }
+}
+
+/// Minecraft version a NeoForge version belongs to (`21.1.77` -> `1.21.1`, `26.3.0.119` -> `26.3`).
+pub(crate) fn neoforge_mc_version(v: &str) -> Option<String> {
+    if v.contains("alpha") || v.contains("beta") || v.contains('+') {
+        return None;
+    }
+    let nums: Vec<&str> = v.split('.').collect();
+    let major: u32 = nums.first()?.parse::<u32>().ok()?;
+    let minor: u32 = nums.get(1)?.parse::<u32>().ok()?;
+    if (26..40).contains(&major) {
+        let patch: u32 = nums
+            .get(2)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        Some(if patch == 0 {
+            format!("{major}.{minor}")
+        } else {
+            format!("{major}.{minor}.{patch}")
+        })
+    } else if (20..26).contains(&major) {
+        Some(if minor == 0 {
+            format!("1.{major}")
+        } else {
+            format!("1.{major}.{minor}")
+        })
+    } else {
+        None
+    }
+}
+
+fn version_sort_key(v: &str) -> Vec<u64> {
+    v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect()
+}
+
+/// Minecraft versions a server core can be installed for, newest first, releases only.
+pub async fn list_server_versions(dirs: &AppDirs, core: &str) -> Result<Vec<String>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut out: Vec<String> = Vec::new();
+    let core_low = core.to_lowercase();
+    match core_low.as_str() {
+        "paper" => {
+            let data: Value = client
+                .get("https://fill.papermc.io/v3/projects/paper")
+                .send()
+                .await
+                .map_err(|e| format!("Paper API: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Paper HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Paper JSON: {e}"))?;
+            // v3: { "versions": { "<family>": ["1.21.4", ...] } }
+            if let Some(map) = data.pointer("/versions").and_then(|v| v.as_object()) {
+                for arr in map.values() {
+                    for v in arr.as_array().into_iter().flatten() {
+                        if let Some(s) = v.as_str() {
+                            out.push(s.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        "purpur" => {
+            let data: Value = client
+                .get("https://api.purpurmc.org/v2/purpur")
+                .send()
+                .await
+                .map_err(|e| format!("Purpur API: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Purpur HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Purpur JSON: {e}"))?;
+            for v in data.pointer("/versions").and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(s) = v.as_str() {
+                    out.push(s.to_owned());
+                }
+            }
+        }
+        "vanilla" => {
+            let items = fetch_version_manifest(dirs, false).await?;
+            out.extend(
+                items
+                    .into_iter()
+                    .filter(|v| v.kind == "release")
+                    .map(|v| v.id),
+            );
+        }
+        "fabric" => {
+            let arr: Vec<Value> = client
+                .get("https://meta.fabricmc.net/v2/versions/game")
+                .send()
+                .await
+                .map_err(|e| format!("Fabric meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Fabric HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Fabric JSON: {e}"))?;
+            out.extend(
+                arr.into_iter()
+                    .filter(|x| x["stable"].as_bool() == Some(true))
+                    .filter_map(|x| x["version"].as_str().map(|s| s.to_owned())),
+            );
+        }
+        "neoforge" => {
+            let data: Value = client
+                .get("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge")
+                .send()
+                .await
+                .map_err(|e| format!("NeoForge meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("NeoForge HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("NeoForge JSON: {e}"))?;
+            for v in data["versions"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                if let Some(mc) = neoforge_mc_version(v) {
+                    out.push(mc);
+                }
+            }
+        }
+        "forge" => {
+            let data: Value = client
+                .get("https://maven.minecraftforge.net/api/maven/versions/releases/net/minecraftforge/forge")
+                .send()
+                .await
+                .map_err(|e| format!("Forge meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Forge HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Forge JSON: {e}"))?;
+            // Forge versions are `<mc version>-<forge version>`
+            for v in data["versions"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                if let Some((mc, _)) = v.split_once('-') {
+                    out.push(mc.to_owned());
+                }
+            }
+        }
+        _ => return Err(format!("Неизвестное ядро: {core}")),
+    }
+
+    // Releases only (no -rc / -pre / snapshot ids like 26w14a), without duplicates, newest first.
+    let mut seen: HashSet<String> = HashSet::new();
+    out.retain(|v| !v.contains('-') && !v.contains('w') && seen.insert(v.clone()));
+    out.sort_by(|a, b| version_sort_key(b).cmp(&version_sort_key(a)));
+    Ok(out)
 }
 
 pub async fn resolve_or_install_client_loader(
@@ -155,10 +318,12 @@ pub async fn resolve_or_install_client_loader(
         Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
         _ => {
             let list = list_loader_versions(loader, mc_ver).await?;
-            list.into_iter()
+            // Prefer a stable build; if the MC version only has beta/alpha builds (e.g. NeoForge
+            // for 26.1), take the newest one - the list is already newest first.
+            list.iter()
                 .find(|x| x.stable)
-                .or_else(|| None)
-                .map(|x| x.version)
+                .or_else(|| list.first())
+                .map(|x| x.version.clone())
                 .ok_or_else(|| format!("Нет совместимой версии {} для Minecraft {mc_ver}", loader.as_str()))?
         }
     };

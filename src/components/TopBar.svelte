@@ -24,8 +24,13 @@
     onPrimaryAction,
   }: Props = $props();
 
+  let isServerSection = $derived(
+    activeView === 'servers' || activeView === 'server-console' || activeView === 'server-settings'
+  );
+
   let primaryLabel = $derived.by(() => {
-    if (activeView === 'servers' && activeServer) {
+    if (isServerSection) {
+      if (!activeServer) return 'Создать сервер';
       return activeServer.status === 'running' ? 'Остановить сервер' : 'Запустить сервер';
     }
     if (activeInstance) {
@@ -37,10 +42,10 @@
   });
 
   let primaryDisabled = $derived.by(() => {
-    if (activeView === 'servers' && activeServer) {
+    if (isServerSection && activeServer) {
       return activeServer.status === 'starting' || activeServer.status === 'stopping';
     }
-    if (activeInstance) {
+    if (!isServerSection && activeInstance) {
       return activeInstance.status === 'running' || activeInstance.status === 'preparing';
     }
     return false;
@@ -71,16 +76,13 @@
     {/if}
   </button>
 
-  {#if activeView === 'servers' && activeServer}
-    <div class="mode-badge tnum" data-tip="Ядро, версия Minecraft и сетевой порт выбранного сервера">
-      {activeServer.core} • {activeServer.mcVersion} • :{activeServer.port}
+  {#if isServerSection && activeServer}
+    <div class="mode-badge tnum" data-tip="Выбранный встроенный сервер: ядро, версия Minecraft и сетевой порт">
+      S{activeServer.id} • {activeServer.name} • {activeServer.core} {activeServer.mcVersion} • :{activeServer.port}
     </div>
   {:else if activeInstance}
-    <div class="mode-badge tnum" data-tip="Версия Minecraft, загрузчик модов и привязанный локальный сервер">
-      {activeInstance.mcVersion} • {activeInstance.loader}
-      {#if activeInstance.companionServerId}
-        • Сервер #{activeInstance.companionServerId}
-      {/if}
+    <div class="mode-badge tnum" data-tip="Выбранный клиентский профиль: название, версия Minecraft и загрузчик модов">
+      {activeInstance.name} • {activeInstance.mcVersion} • {activeInstance.loader}
     </div>
   {/if}
 
@@ -105,11 +107,11 @@
 
   <button
     type="button"
-    class="btn-primary"
+    class={isServerSection && activeServer?.status === 'running' ? 'btn-danger' : 'btn-primary'}
     disabled={primaryDisabled}
     onclick={onPrimaryAction}
   >
-    {@html activeView === 'servers' && activeServer?.status === 'running' ? ICONS.stop : ICONS.play}
+    {@html isServerSection && activeServer?.status === 'running' ? ICONS.stop : ICONS.play}
     <span>{primaryLabel}</span>
   </button>
 </header>

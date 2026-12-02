@@ -130,6 +130,9 @@ pub fn backup_zip(src_dir: &Path, exclude_dir: Option<&Path>, dst_zip: &Path) ->
         if !entry.file_type().is_file() {
             continue;
         }
+        if entry.file_name() == "session.lock" {
+            continue;
+        }
         let Ok(r) = entry.path().strip_prefix(src_dir) else { continue; };
         let rel = path_to_zip_name(r);
         if rel.is_empty() {
@@ -205,6 +208,9 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         if entry.file_type().is_dir() {
             fs::create_dir_all(&target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
         } else if entry.file_type().is_file() {
+            if entry.file_name() == "session.lock" {
+                continue;
+            }
             if let Some(p) = target.parent() {
                 let _ = fs::create_dir_all(p);
             }

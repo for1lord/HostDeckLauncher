@@ -5,20 +5,23 @@
   import type { Instance, ServerEntry, WorldInfo } from '../lib/types';
 
   interface Props {
-    instance: Instance | null;
+    instances: Instance[];
+    activeInstance: Instance | null;
     servers: ServerEntry[];
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { instance, servers, onToast }: Props = $props();
+  let { instances, activeInstance, servers, onToast }: Props = $props();
 
-  let worlds = $state<WorldInfo[]>([]);
+  let allWorlds = $state<WorldInfo[]>([]);
   let loading = $state(false);
+  let sourceFilter = $state<'all' | 'instance' | 'server'>('all');
   let targetServerId = $state<number>(0);
+  let targetInstanceId = $state<string>('');
 
   $effect(() => {
     const srvs = servers;
-    const compId = instance?.companionServerId;
+    const compId = activeInstance?.companionServerId;
     untrack(() => {
       if (srvs.length > 0 && (!targetServerId || !srvs.some((s) => s.id === targetServerId))) {
         targetServerId = compId || srvs[0].id;
@@ -27,86 +30,181 @@
   });
 
   $effect(() => {
-    const id = instance?.id;
-    if (!id) {
-      worlds = [];
-      return;
-    }
-    reload(id);
+    const insts = instances;
+    const curId = activeInstance?.id;
+    untrack(() => {
+      if (insts.length > 0 && (!targetInstanceId || !insts.some((i) => i.id === targetInstanceId))) {
+        targetInstanceId = curId || insts[0].id;
+      }
+    });
   });
 
-  async function reload(id: string) {
+  $effect(() => {
+    void instances.length;
+    void servers.length;
+    untrack(() => reload());
+  });
+
+  async function reload() {
     loading = true;
     try {
-      worlds = await api.listWorlds(id);
+      allWorlds = await api.listAllWorlds();
     } catch {
-      worlds = [];
+      allWorlds = [];
     } finally {
       loading = false;
     }
   }
 
-  async function backup(folder: string) {
-    if (!instance) return;
+  let clientCount = $derived(allWorlds.filter((w) => w.sourceKind !== 'server').length);
+  let serverCount = $derived(allWorlds.filter((w) => w.sourceKind === 'server').length);
+
+  let visibleWorlds = $derived.by(() => {
+    if (sourceFilter === 'instance') return allWorlds.filter((w) => w.sourceKind !== 'server');
+    if (sourceFilter === 'server') return allWorlds.filter((w) => w.sourceKind === 'server');
+    return allWorlds;
+  });
+
+  async function backup(w: WorldInfo) {
     try {
-      const path = await api.backupWorld(instance.id, folder);
+      const path =
+        w.sourceKind === 'server'
+          ? await api.backupServerWorld(Number(w.sourceId), w.folder)
+          : await api.backupWorld(w.sourceId || activeInstance?.id || '', w.folder);
       onToast(`Бэкап мира сохранён: ${path}`, 'ok');
     } catch (e) {
       onToast(String(e), 'err');
     }
   }
 
-  async function transferToServer(folder: string) {
-    if (!instance || !targetServerId) {
-      onToast('Нет целевого сервера для переноса', 'err');
+  async function transferToServer(w: WorldInfo) {
+    const instId = w.sourceId || activeInstance?.id;
+    if (!instId || !targetServerId) {
+      onToast('Выберите целевой сервер для переноса', 'err');
       return;
     }
     try {
-      await api.transferWorldToServer(instance.id, folder, targetServerId);
-      onToast(`Мир "${folder}" перенесён на сервер #${targetServerId}`, 'ok');
+      await api.transferWorldToServer(instId, w.folder, targetServerId);
+      onToast(`Мир «${w.name}» перенесён на сервер #${targetServerId}`, 'ok');
+      await reload();
     } catch (e) {
       onToast(String(e), 'err');
+    }
+  }
+
+  async function transferToInstance(w: WorldInfo) {
+    const srvId = Number(w.sourceId);
+    if (!srvId || !targetInstanceId) {
+      onToast('Выберите клиентский профиль для копирования мира', 'err');
+      return;
+    }
+    try {
+      const destFolder = await api.transferServerWorldToInstance(srvId, w.folder, targetInstanceId);
+      onToast(`Мир сервера скопирован в одиночную игру (saves/${destFolder})`, 'ok');
+      await reload();
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openFolder(path?: string) {
+    if (!path) return;
+    try {
+      await api.openExternalTarget(path);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function copySeed(seed: string | number) {
+    const text = String(seed);
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast(`Сид скопирован: ${text}`, 'ok');
+    } catch {
+      onToast(text, 'info');
     }
   }
 </script>
 
 <div class="view-scroll">
-  <div class="card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+  <div class="card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
     <div>
-      <h3 style="margin-bottom:4px">Менеджер миров (NBT level.dat)</h3>
+      <h3 style="margin-bottom:4px">Менеджер миров (одиночные saves и миры серверов)</h3>
       <p class="hint">
-        {#if instance}
-          Миры профиля <b>{instance.name}</b>. Можно сделать ZIP-бэкап или в 1 клик перенести одиночный мир на выделенный сервер.
-        {:else}
-          Выберите клиентский инстанс в левой панели.
-        {/if}
+        Отображаются все сохранения клиентских профилей и миры встроенных серверов (чтение NBT level.dat).
       </p>
     </div>
 
-    {#if servers.length > 0}
-      <div style="display:flex;align-items:center;gap:8px">
-        <span class="hint">Целевой сервер:</span>
-        <select class="inp" style="width:auto" bind:value={targetServerId}>
-          {#each servers as srv}
-            <option value={srv.id}>{srv.name} (:{srv.port})</option>
-          {/each}
-        </select>
-      </div>
-    {/if}
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      {#if instances.length > 0}
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="hint">В профиль:</span>
+          <select class="inp" style="width:auto;height:32px;padding:4px 8px" bind:value={targetInstanceId}>
+            {#each instances as inst}
+              <option value={inst.id}>{inst.name} ({inst.mcVersion})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+
+      {#if servers.length > 0}
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="hint">На сервер:</span>
+          <select class="inp" style="width:auto;height:32px;padding:4px 8px" bind:value={targetServerId}>
+            {#each servers as srv}
+              <option value={srv.id}>{srv.name} (:{srv.port})</option>
+            {/each}
+          </select>
+        </div>
+      {/if}
+
+      <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
+        {@html ICONS.sync}
+        <span>{loading ? 'Поиск...' : 'Обновить'}</span>
+      </button>
+    </div>
   </div>
 
-  {#if !instance}
-    <div class="empty">Выберите инстанс слева, чтобы просмотреть сохранения.</div>
-  {:else if loading}
-    <div class="empty">Сканирование saves/...</div>
-  {:else if worlds.length === 0}
+  <div class="seg" style="flex-shrink:0">
+    <button type="button" class:active={sourceFilter === 'all'} onclick={() => (sourceFilter = 'all')}>
+      Все миры ({allWorlds.length})
+    </button>
+    <button type="button" class:active={sourceFilter === 'instance'} onclick={() => (sourceFilter = 'instance')}>
+      Одиночные • Клиенты ({clientCount})
+    </button>
+    <button type="button" class:active={sourceFilter === 'server'} onclick={() => (sourceFilter = 'server')}>
+      Миры серверов ({serverCount})
+    </button>
+  </div>
+
+  {#if loading}
+    <div class="empty">Сканирование папок миров (saves/ и миры серверов)...</div>
+  {:else if visibleWorlds.length === 0}
     <div class="empty">
-      В папке saves этого инстанса пока нет сохранённых миров. Создайте мир в Minecraft, и он появится здесь с превью, сидом и режимом игры.
+      {#if sourceFilter === 'instance'}
+        В папках saves клиентских инстансов пока нет одиночных миров. Создайте одиночный мир в игре или скопируйте мир с вашего сервера кнопкой «В одиночную».
+      {:else if sourceFilter === 'server'}
+        На встроенных серверах пока нет созданных миров. Запустите сервер хотя бы один раз, чтобы сгенерировалась папка world/.
+      {:else}
+        Пока не найдено ни одного сохранённого мира ни в клиентских профилях (saves/), ни на встроенных серверах (world/). Запустите сервер или создайте мир в Minecraft, затем нажмите «Обновить».
+      {/if}
     </div>
   {:else}
     <div class="catalog-grid">
-      {#each worlds as w (w.folder)}
+      {#each visibleWorlds as w (`${w.sourceKind}:${w.sourceId}:${w.folder}`)}
         <div class="mod-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+            <span class="badge" class:on={w.sourceKind === 'server'} class:off={w.sourceKind !== 'server'}>
+              {w.sourceKind === 'server' ? `Сервер: ${w.sourceName || '#' + w.sourceId}` : `Клиент: ${w.sourceName || w.sourceId}`}
+            </span>
+            {#if w.lastPlayed}
+              <span class="hint mono" style="font-size:10px">
+                {new Date(w.lastPlayed).toLocaleDateString()}
+              </span>
+            {/if}
+          </div>
+
           <div class="mod-top">
             {#if w.iconBase64}
               <img
@@ -120,7 +218,7 @@
             <div style="min-width:0">
               <div class="mod-title">{w.name}</div>
               <div class="mod-meta">
-                <span>{w.gameMode}{w.hardcore ? ' (Hardcore)' : ''}</span>
+                <span>{w.gameMode}{w.hardcore ? ' (Хардкор)' : ''}</span>
                 <span class="tnum">{w.sizeMb.toFixed(1)} MB</span>
               </div>
             </div>
@@ -128,37 +226,77 @@
 
           <div class="kv">
             <span>Папка</span>
-            <span>{w.folder}</span>
+            <span class="mono">{w.folder}</span>
           </div>
           {#if w.versionName}
             <div class="kv">
-              <span>Версия</span>
-              <span>{w.versionName}</span>
+              <span>Версия MC</span>
+              <span class="mono">{w.versionName}</span>
             </div>
           {/if}
-          {#if w.seed}
+          {#if w.seed !== null && w.seed !== undefined}
             <div class="kv">
               <span>Seed</span>
-              <span>{w.seed}</span>
+              <button
+                type="button"
+                class="mono"
+                style="background:none;border:none;color:var(--accent-primary);padding:0;font-size:11px"
+                data-tip="Нажмите, чтобы скопировать сид мира"
+                onclick={() => copySeed(w.seed!)}
+              >
+                {w.seed}
+              </button>
             </div>
           {/if}
 
-          <div style="display:flex;gap:7px;margin-top:8px">
-            <button type="button" class="btn-secondary" style="flex:1;height:32px;font-size:11.5px" onclick={() => backup(w.folder)}>
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+            {#if w.path}
+              <button
+                type="button"
+                class="btn-secondary"
+                style="height:32px;padding:0 10px;font-size:11.5px"
+                data-tip="Открыть папку мира в проводнике"
+                onclick={() => openFolder(w.path)}
+              >
+                {@html ICONS.folder}
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              class="btn-secondary"
+              style="flex:1;height:32px;font-size:11.5px"
+              onclick={() => backup(w)}
+            >
               {@html ICONS.download}
               <span>Бэкап ZIP</span>
             </button>
-            <button
-              type="button"
-              class="btn-primary"
-              style="flex:1;height:32px;font-size:11.5px"
-              disabled={!targetServerId}
-              data-tip="Копирует этот одиночный мир в world/ выбранного встроенного сервера"
-              onclick={() => transferToServer(w.folder)}
-            >
-              {@html ICONS.upload}
-              <span>На сервер</span>
-            </button>
+
+            {#if w.sourceKind === 'server'}
+              <button
+                type="button"
+                class="btn-primary"
+                style="flex:1;height:32px;font-size:11.5px"
+                disabled={!targetInstanceId}
+                data-tip="Копирует этот серверный мир в папку saves/ выбранного клиентского профиля"
+                onclick={() => transferToInstance(w)}
+              >
+                {@html ICONS.download}
+                <span>В одиночную</span>
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="btn-primary"
+                style="flex:1;height:32px;font-size:11.5px"
+                disabled={!targetServerId}
+                data-tip="Копирует одиночный мир на выбранный выделенный сервер (сервер должен быть остановлен)"
+                onclick={() => transferToServer(w)}
+              >
+                {@html ICONS.upload}
+                <span>На сервер</span>
+              </button>
+            {/if}
           </div>
         </div>
       {/each}

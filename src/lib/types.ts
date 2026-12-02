@@ -1,11 +1,15 @@
 export type NavView =
   | 'instances'
   | 'servers'
+  | 'server-console'
+  | 'server-settings'
   | 'catalog'
   | 'worlds'
   | 'accounts'
   | 'network'
   | 'settings';
+
+export type ServerTab = 'overview' | 'console' | 'properties' | 'mods';
 
 export type AccountKind = 'microsoft' | 'offline';
 export type LoaderKind = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge';
@@ -63,10 +67,14 @@ export interface WorldInfo {
   gameMode: string;
   hardcore: boolean;
   versionName?: string | null;
-  seed?: string | null;
+  seed?: string | number | null;
   lastPlayed?: number | null;
   sizeMb: number;
   iconBase64?: string | null;
+  path?: string;
+  sourceKind?: 'instance' | 'server' | string;
+  sourceId?: string;
+  sourceName?: string;
 }
 
 export interface BackupItem {

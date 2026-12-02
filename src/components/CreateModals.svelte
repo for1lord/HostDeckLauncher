@@ -29,6 +29,7 @@
 
   let mcVersions = $state<McVersionItem[]>([]);
   let showSnapshots = $state(false);
+  let mcQuery = $state('');
   let loadingMc = $state(false);
   let busy = $state(false);
 
@@ -46,6 +47,10 @@
   let srvMc = $state('1.21.4');
   let srvPort = $state<number>(25565);
   let srvRamGb = $state<number>(4);
+  let srvVersions = $state<string[]>([]);
+  let loadingSrvVersions = $state(false);
+  let srvVersionsFailed = $state(false);
+  let srvVerReq = 0;
 
   $effect(() => {
     instRam = defaultRamMb;
@@ -53,8 +58,21 @@
 
   $effect(() => {
     const m = mode;
-    if (m && untrack(() => mcVersions.length === 0)) {
-      loadMcVersions();
+    if (m) {
+      untrack(() => {
+        mcQuery = '';
+        if (mcVersions.length === 0) {
+          loadMcVersions();
+        }
+      });
+    }
+  });
+
+  $effect(() => {
+    const core = srvCore;
+    const m = mode;
+    if (m === 'server') {
+      untrack(() => loadSrvVersions(core));
     }
   });
 
@@ -64,18 +82,56 @@
     }
   });
 
-  let filteredMc = $derived(
-    mcVersions.filter((v) => (showSnapshots ? true : v.kind === 'release')).slice(0, 60)
+  // Every release of the manifest (newest first) - nothing is cut off.
+  let releaseList = $derived(
+    mcVersions.filter((v) => (showSnapshots ? true : v.kind === 'release'))
+  );
+
+  let filteredMc = $derived.by(() => {
+    const q = mcQuery.trim().toLowerCase();
+    const list = q ? releaseList.filter((v) => v.id.toLowerCase().includes(q)) : releaseList;
+    // keep the selected version visible even when the filter hides it
+    const cur = releaseList.find((v) => v.id === instMc);
+    return cur && !list.some((v) => v.id === cur.id) ? [cur, ...list] : list;
+  });
+
+  // Versions the chosen server core actually has builds for; plain releases as a fallback.
+  let srvVersionOptions = $derived(
+    srvVersions.length > 0 ? srvVersions : releaseList.map((v) => v.id)
   );
 
   async function loadMcVersions() {
     loadingMc = true;
     try {
       mcVersions = await api.listMcVersions(false);
+      const releases = mcVersions.filter((v) => v.kind === 'release');
+      if (releases.length > 0 && !releases.some((v) => v.id === instMc)) {
+        instMc = releases[0].id;
+      }
     } catch {
       mcVersions = [{ id: '1.21.4', kind: 'release', url: '', releaseTime: '' }];
     } finally {
       loadingMc = false;
+    }
+  }
+
+  async function loadSrvVersions(core: string) {
+    const req = ++srvVerReq;
+    loadingSrvVersions = true;
+    srvVersionsFailed = false;
+    try {
+      const list = await api.listServerVersions(core);
+      if (req !== srvVerReq) return;
+      srvVersions = list;
+      if (list.length > 0 && !list.includes(srvMc)) {
+        srvMc = list[0];
+      }
+    } catch {
+      if (req !== srvVerReq) return;
+      srvVersions = [];
+      srvVersionsFailed = true;
+    } finally {
+      if (req === srvVerReq) loadingSrvVersions = false;
     }
   }
 
@@ -177,6 +233,15 @@
               {/each}
             {/if}
           </select>
+          <input
+            class="inp mono"
+            style="margin-top:6px"
+            placeholder="Поиск версии (1.20.1, 1.16.5…)"
+            bind:value={mcQuery}
+          />
+          <div class="hint" style="margin-top:4px">
+            Показано {filteredMc.length} из {releaseList.length} {showSnapshots ? 'версий' : 'релизов'}
+          </div>
         </div>
 
         <div class="field">
@@ -187,7 +252,7 @@
             {:else if loaderVersions.length === 0}
               <option value="">Авто (последняя)</option>
             {:else}
-              {#each loaderVersions.slice(0, 30) as lv}
+              {#each loaderVersions as lv}
                 <option value={lv.version}>{lv.version}{lv.stable ? '' : ' (beta)'}</option>
               {/each}
             {/if}
@@ -236,7 +301,27 @@
       <div class="row2">
         <div class="field">
           <label for="newSrvMc">Версия MC</label>
-          <input id="newSrvMc" class="inp mono" bind:value={srvMc} />
+          <select id="newSrvMc" class="inp mono" bind:value={srvMc} disabled={loadingSrvVersions}>
+            {#if loadingSrvVersions}
+              <option value={srvMc}>{srvMc} (загрузка...)</option>
+            {:else}
+              {#if !srvVersionOptions.includes(srvMc)}
+                <option value={srvMc}>{srvMc}</option>
+              {/if}
+              {#each srvVersionOptions as v}
+                <option value={v}>{v}</option>
+              {/each}
+            {/if}
+          </select>
+          {#if srvVersionsFailed}
+            <div class="hint" style="margin-top:4px">
+              Не удалось получить список версий для {srvCore} — показан общий список релизов.
+            </div>
+          {:else if !loadingSrvVersions}
+            <div class="hint" style="margin-top:4px">
+              Версии, для которых есть сборки {srvCore}: {srvVersionOptions.length}
+            </div>
+          {/if}
         </div>
         <div class="field">
           <label for="newSrvPort">Порт</label>

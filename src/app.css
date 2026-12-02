@@ -104,6 +104,9 @@ textarea:focus-visible {
   width: 100%;
   background: var(--bg-canvas);
 }
+.app.no-side {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
 
 /* Left Navigation Rail */
 .rail {
@@ -112,14 +115,16 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 14px 8px 12px;
-  gap: 6px;
+  padding: 11px 8px 10px;
+  gap: 4px;
   user-select: none;
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .brand-badge {
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   border-radius: 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
@@ -127,15 +132,23 @@ textarea:focus-visible {
   place-items: center;
   color: var(--accent-primary);
   font-weight: 900;
-  font-size: 18px;
+  font-size: 17px;
   letter-spacing: -0.02em;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
+  flex-shrink: 0;
+}
+
+.rail-sep {
+  width: 34px;
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 3px 0;
   flex-shrink: 0;
 }
 
 .rail-btn {
   width: 60px;
-  padding: 8px 4px;
+  padding: 6px 4px;
   border-radius: 10px;
   background: transparent;
   border: 1px solid transparent;
@@ -143,7 +156,8 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .rail-btn span {
@@ -1171,9 +1185,131 @@ input[type='range']::-webkit-slider-thumb {
   }
 }
 
+.main.full {
+  padding-left: 14px;
+}
+
+.srv-tabs-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.console-full-card {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.console-toolbar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.console-quick-row {
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-card2);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.console-body-lg {
+  background: var(--bg-input);
+  font-size: 12px;
+  line-height: 1.55;
+  padding: 12px 14px;
+}
+.log-line {
+  padding: 1px 0;
+}
+.log-line.warn {
+  color: var(--accent-primary);
+}
+.log-line.err {
+  color: var(--semantic-danger);
+}
+.log-line.ok {
+  color: var(--semantic-success);
+}
+
+.props-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.props-toolbar {
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.props-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+.props-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.prop-item {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 11px 12px;
+  min-width: 0;
+}
+.prop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.prop-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+.prop-key {
+  font-size: 10.5px;
+  color: var(--accent-primary);
+  opacity: 0.85;
+  margin-top: 2px;
+}
+.prop-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  margin-top: 4px;
+}
+
 @media (max-width: 1240px) {
   .app {
     grid-template-columns: 64px 220px minmax(0, 1fr);
+  }
+  .app.no-side {
+    grid-template-columns: 64px minmax(0, 1fr);
   }
   .stage {
     grid-template-columns: 1fr;
@@ -1199,8 +1335,12 @@ input[type='range']::-webkit-slider-thumb {
   .app {
     grid-template-columns: 60px 190px minmax(0, 1fr);
   }
+  .app.no-side {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
   .grid3,
-  .grid2 {
+  .grid2,
+  .props-grid {
     grid-template-columns: 1fr;
   }
   .stats {
