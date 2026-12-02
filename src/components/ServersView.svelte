@@ -34,9 +34,15 @@
   let installingCore = $state(false);
   let saving = $state(false);
   let backingUp = $state(false);
+  let confirmDelete = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
   let serverMods = $state<InstalledMod[]>([]);
   let cpuHistory = $state<number[]>([]);
   let chartEl = $state<HTMLCanvasElement | null>(null);
+
+  let serverContentKind = $derived(
+    server && ['paper', 'purpur'].includes(server.core.toLowerCase()) ? 'plugin' : 'mod'
+  );
 
   $effect(() => {
     if (server) {
@@ -44,13 +50,14 @@
         ...server,
         sw: { ...server.sw },
       };
-      coreChoice = server.core;
+      coreChoice = (server.core || 'paper').toLowerCase();
       coreMc = server.mcVersion;
       const cpuVal = server.cpu;
       const sid = server.id;
+      const kind = ['paper', 'purpur'].includes(coreChoice) ? 'plugin' : 'mod';
       untrack(() => {
         cpuHistory = [...cpuHistory.slice(-49), cpuVal];
-        loadServerMods(sid);
+        loadServerMods(sid, kind);
       });
     } else {
       draft = null;
@@ -83,11 +90,32 @@
     ctx.stroke();
   });
 
-  async function loadServerMods(serverId: number) {
+  async function loadServerMods(serverId: number, kind = serverContentKind) {
     try {
-      serverMods = await api.listInstalledContent('server', String(serverId), 'mod');
+      serverMods = await api.listInstalledContent('server', String(serverId), kind);
     } catch {
       serverMods = [];
+    }
+  }
+
+  async function toggleServerFile(file: string) {
+    if (!server) return;
+    try {
+      await api.toggleContent('server', String(server.id), serverContentKind, file);
+      await loadServerMods(server.id, serverContentKind);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function deleteServerFile(file: string) {
+    if (!server) return;
+    try {
+      await api.deleteContent('server', String(server.id), serverContentKind, file);
+      await loadServerMods(server.id, serverContentKind);
+      onToast(`Удалён файл ${file}`, 'info');
+    } catch (e) {
+      onToast(String(e), 'err');
     }
   }
 
@@ -158,10 +186,9 @@
     if (!server) return;
     backingUp = true;
     try {
-      const item = await api.backupServer(server.id);
-      onToast(`Создан бэкап ${item.name} (${item.sizeMb.toFixed(1)} MB)`, 'ok');
-      const updated = await api.updateServer(server);
-      onRefreshServer(updated);
+      const resp = await api.backupServer(server.id);
+      onRefreshServer(resp.server);
+      onToast(`Создан бэкап ${resp.item.file} (${resp.item.sizeMb.toFixed(1)} MB)`, 'ok');
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -171,6 +198,16 @@
 
   async function removeServer() {
     if (!server) return;
+    if (!confirmDelete) {
+      confirmDelete = true;
+      if (deleteTimer) clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => {
+        confirmDelete = false;
+      }, 3000);
+      onToast('Нажмите ещё раз, чтобы подтвердить удаление сервера', 'info');
+      return;
+    }
+    confirmDelete = false;
     try {
       await api.deleteServer(server.id);
       onDeleted(server.id);
@@ -293,8 +330,17 @@
           <span>{backingUp ? 'Архивация...' : 'Бэкап ZIP'}</span>
         </button>
 
-        <button type="button" class="btn-danger" onclick={removeServer} data-tip="Удалить сервер и его файлы" aria-label="Удалить сервер">
+        <button
+          type="button"
+          class="btn-danger"
+          onclick={removeServer}
+          data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить сервер и его файлы'}
+          aria-label="Удалить сервер"
+        >
           {@html ICONS.trash}
+          {#if confirmDelete}
+            <span>Точно?</span>
+          {/if}
         </button>
       </div>
     </div>
@@ -456,22 +502,33 @@
         </div>
 
         <div style="margin-top:10px;max-height:130px;overflow-y:auto">
-          {#each server.backups.items as b}
-            <div class="kv">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.name}</span>
-              <span>{b.sizeMb.toFixed(1)} MB</span>
+          {#each server.backups.items as b (b.file)}
+            <div class="kv" title={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
+              <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
             </div>
           {/each}
         </div>
 
-        <h3 style="margin-top:14px">Серверные моды / плагины</h3>
+        <h3 style="margin-top:14px">
+          {serverContentKind === 'plugin' ? 'Плагины сервера (plugins/)' : 'Моды сервера (mods/)'}
+        </h3>
         <div style="max-height:140px;overflow-y:auto">
           {#if serverMods.length === 0}
-            <div class="hint">Пусто. Установите моды через Каталог или синхронизируйте клиент.</div>
+            <div class="hint">Пусто. Установите через Каталог или синхронизируйте сборку.</div>
           {:else}
             {#each serverMods as m (m.file)}
               <div class="inst-item" class:off={!m.enabled}>
-                <div class="nm">{m.title || m.file}</div>
+                <div style="min-width:0">
+                  <div class="nm">{m.title || m.file}</div>
+                  <div class="sz tnum">{(m.sizeBytes / 1024).toFixed(0)} KB</div>
+                </div>
+                <div class="inst-actions">
+                  <button type="button" onclick={() => toggleServerFile(m.file)}>
+                    {m.enabled ? 'Выкл' : 'Вкл'}
+                  </button>
+                  <button type="button" onclick={() => deleteServerFile(m.file)}>Удалить</button>
+                </div>
               </div>
             {/each}
           {/if}

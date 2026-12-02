@@ -37,10 +37,29 @@ mod imp {
         cpu_rate: Dword,
     }
 
+    const TH32CS_SNAPPROCESS: Dword = 0x0000_0002;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: Dword,
+        cnt_usage: Dword,
+        th32_process_id: Dword,
+        th32_default_heap_id: usize,
+        th32_module_id: Dword,
+        cnt_threads: Dword,
+        th32_parent_process_id: Dword,
+        pc_pri_class_base: i32,
+        dw_flags: Dword,
+        sz_exe_file: [u16; 260],
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn OpenProcess(desired_access: Dword, inherit_handles: Bool, process_id: Dword) -> Handle;
         fn CloseHandle(object: Handle) -> Bool;
+        fn CreateToolhelp32Snapshot(flags: Dword, pid: Dword) -> Handle;
+        fn Process32FirstW(snapshot: Handle, lppe: *mut ProcessEntry32W) -> Bool;
+        fn Process32NextW(snapshot: Handle, lppe: *mut ProcessEntry32W) -> Bool;
         fn GetModuleHandleW(module_name: *const u16) -> Handle;
         fn GetModuleFileNameW(module: Handle, filename: *mut u16, size: Dword) -> Dword;
         fn GetProcessTimes(
@@ -215,6 +234,34 @@ mod imp {
             Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
+
+    pub fn is_any_process_running(exe_names_lower: &[&str]) -> bool {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap as isize == -1 {
+                return false;
+            }
+            let mut pe: ProcessEntry32W = std::mem::zeroed();
+            pe.dw_size = size_of::<ProcessEntry32W>() as Dword;
+            let mut ok = Process32FirstW(snap, &mut pe);
+            let mut found = false;
+            while ok != 0 {
+                let end = pe
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(pe.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&pe.sz_exe_file[..end]).to_ascii_lowercase();
+                if exe_names_lower.iter().any(|&w| name == w) {
+                    found = true;
+                    break;
+                }
+                ok = Process32NextW(snap, &mut pe);
+            }
+            CloseHandle(snap);
+            found
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -225,6 +272,7 @@ mod imp {
     pub fn win_close_handle(_handle: usize) {}
     pub fn win_affinity_limit(_pid: u32, _cores_want: u32) -> bool { false }
     pub fn loaded_webview2_loader_path() -> Option<String> { None }
+    pub fn is_any_process_running(_exe_names_lower: &[&str]) -> bool { false }
 }
 
 pub use imp::*;

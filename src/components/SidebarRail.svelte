@@ -7,9 +7,10 @@
     onSelect: (view: NavView) => void;
     runningInstances: number;
     runningServers: number;
+    appVersion?: string;
   }
 
-  let { activeView, onSelect, runningInstances, runningServers }: Props = $props();
+  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.1.4' }: Props = $props();
 
   const items: { id: NavView; label: string; icon: string }[] = [
     { id: 'instances', label: 'Инстансы', icon: ICONS.instances },
@@ -46,5 +47,5 @@
   {/each}
 
   <div class="rail-spacer"></div>
-  <div class="rail-ver">v0.1</div>
+  <div class="rail-ver">v{appVersion}</div>
 </aside>

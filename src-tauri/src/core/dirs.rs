@@ -143,7 +143,20 @@ pub fn save_json_atomic<T: Serialize>(path: &Path, data: &T) -> Result<(), Strin
     }
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_string_pretty(data).map_err(|e| format!("serialize failed: {e}"))?;
-    fs::write(&tmp, body).map_err(|e| format!("write failed: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
-    Ok(())
+    fs::write(&tmp, &body).map_err(|e| format!("write failed: {e}"))?;
+    let mut last_err = None;
+    for _ in 0..3 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+    if fs::write(path, &body).is_ok() {
+        let _ = fs::remove_file(&tmp);
+        return Ok(());
+    }
+    Err(format!("rename failed: {}", last_err.map(|e| e.to_string()).unwrap_or_default()))
 }

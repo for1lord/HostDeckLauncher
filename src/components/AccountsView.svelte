@@ -21,6 +21,12 @@
 
   let activeAcc = $derived(accounts.find((a) => a.active) ?? accounts[0] ?? null);
 
+  $effect(() => {
+    if (activeAcc?.skinVariant === 'slim' || activeAcc?.skinVariant === 'classic') {
+      skinVariant = activeAcc.skinVariant;
+    }
+  });
+
   // Render crisp 2D Minecraft avatar preview on canvas
   $effect(() => {
     const canvas = skinCanvas;
@@ -58,7 +64,6 @@
       return;
     }
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     img.onload = () => {
       ctx.clearRect(0, 0, 128, 128);
       ctx.drawImage(img, 8, 8, 8, 8, 16, 16, 96, 96);

@@ -65,21 +65,23 @@ pub async fn import_archive_as_instance(
     dirs: &AppDirs,
     archive_path: &Path,
     custom_name: Option<&str>,
+    default_ram_mb: u32,
+    default_cpu_limit: u32,
 ) -> Result<ImportReport, String> {
     let f = File::open(archive_path).map_err(|e| format!("Не открыть архив: {e}"))?;
     let mut za = ZipArchive::new(f).map_err(|e| format!("Некорректный ZIP/MRPACK: {e}"))?;
 
     if za.by_name("modrinth.index.json").is_ok() {
         drop(za);
-        return import_mrpack(app, dirs, archive_path, custom_name).await;
+        return import_mrpack(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit).await;
     }
     if za.by_name("manifest.json").is_ok() {
         drop(za);
-        return import_curseforge_zip(app, dirs, archive_path, custom_name).await;
+        return import_curseforge_zip(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit).await;
     }
     if za.by_name("mmc-pack.json").is_ok() {
         drop(za);
-        return import_prism_zip(dirs, archive_path, custom_name);
+        return import_prism_zip(dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit);
     }
 
     Err("Неподдерживаемый формат сборки (ожидается .mrpack, CurseForge manifest.json или Prism mmc-pack.json)".to_owned())
@@ -90,6 +92,8 @@ async fn import_mrpack(
     dirs: &AppDirs,
     mrpack_path: &Path,
     custom_name: Option<&str>,
+    default_ram_mb: u32,
+    default_cpu_limit: u32,
 ) -> Result<ImportReport, String> {
     let f = File::open(mrpack_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -149,7 +153,7 @@ async fn import_mrpack(
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -213,11 +217,11 @@ async fn import_mrpack(
             mc_version: mc_ver,
             loader,
             loader_version: loader_ver,
-            ram_mb: 4096,
+            ram_mb: default_ram_mb.clamp(512, 32768),
             jvm_args: String::new(),
             width: 1280,
             height: 720,
-            cpu_limit: 100,
+            cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
             companion_mod_enabled: false,
@@ -306,6 +310,8 @@ async fn import_curseforge_zip(
     dirs: &AppDirs,
     zip_path: &Path,
     custom_name: Option<&str>,
+    default_ram_mb: u32,
+    default_cpu_limit: u32,
 ) -> Result<ImportReport, String> {
     let f = File::open(zip_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -384,11 +390,11 @@ async fn import_curseforge_zip(
             mc_version: mc_ver,
             loader,
             loader_version: loader_ver,
-            ram_mb: 4096,
+            ram_mb: default_ram_mb.clamp(512, 32768),
             jvm_args: String::new(),
             width: 1280,
             height: 720,
-            cpu_limit: 100,
+            cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
             companion_mod_enabled: false,
@@ -406,6 +412,8 @@ fn import_prism_zip(
     dirs: &AppDirs,
     zip_path: &Path,
     custom_name: Option<&str>,
+    default_ram_mb: u32,
+    default_cpu_limit: u32,
 ) -> Result<ImportReport, String> {
     let f = File::open(zip_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -487,11 +495,11 @@ fn import_prism_zip(
             mc_version: mc_ver,
             loader,
             loader_version: loader_ver,
-            ram_mb: 4096,
+            ram_mb: default_ram_mb.clamp(512, 32768),
             jvm_args: String::new(),
             width: 1280,
             height: 720,
-            cpu_limit: 100,
+            cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
             companion_mod_enabled: false,

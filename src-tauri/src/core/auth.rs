@@ -41,6 +41,7 @@ pub fn make_offline_account(username: &str) -> Result<Account, String> {
         expires_at: None,
         skin_url: None,
         skin_variant: "classic".to_owned(),
+        auth_client_id: None,
         active: true,
     })
 }
@@ -111,13 +112,26 @@ pub async fn poll_azure_device_code(client_id: &str, device_code: &str) -> Resul
         .map_err(|e| format!("JSON error: {e}"))?;
 
     if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
-        return Err(err.to_owned());
+        return Err(match err {
+            "authorization_pending" => "Вход ещё не подтверждён в браузере — завершите вход и нажмите снова".to_owned(),
+            "slow_down" => "Слишком частая проверка — подождите пару секунд".to_owned(),
+            "expired_token" => "Код устройства истёк — запросите новый код".to_owned(),
+            "access_denied" => "Доступ отклонён пользователем".to_owned(),
+            _ => err.to_owned(),
+        });
     }
     let ms_access = resp["access_token"]
         .as_str()
         .ok_or_else(|| "Пустой access_token".to_owned())?;
     let ms_refresh = resp["refresh_token"].as_str().map(|s| s.to_owned());
-    finish_xbox_mc_chain(&client, &format!("d={ms_access}"), ms_refresh, false).await
+    finish_xbox_mc_chain(
+        &client,
+        &format!("d={ms_access}"),
+        ms_refresh,
+        false,
+        Some(client_id.trim().to_owned()),
+    )
+    .await
 }
 
 pub async fn open_live_webview_login(dirs: &AppDirs) -> Result<Account, String> {
@@ -281,7 +295,7 @@ pub async fn exchange_live_code(code: &str) -> Result<Account, String> {
         .as_str()
         .ok_or_else(|| "Microsoft не вернул access_token".to_owned())?;
     let ms_refresh = resp["refresh_token"].as_str().map(|s| s.to_owned());
-    finish_xbox_mc_chain(&client, ms_access, ms_refresh, true).await
+    finish_xbox_mc_chain(&client, ms_access, ms_refresh, true, None).await
 }
 
 pub async fn refresh_microsoft_account(acc: &Account, custom_client_id: &str) -> Result<Account, String> {
@@ -289,12 +303,25 @@ pub async fn refresh_microsoft_account(acc: &Account, custom_client_id: &str) ->
         return Err("Нет refresh_token для обновления сессии".to_owned());
     };
     let client = reqwest::Client::new();
-    let use_custom = !custom_client_id.trim().is_empty();
-    let resp: Value = if use_custom {
+    let effective_cid = acc
+        .auth_client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = custom_client_id.trim();
+            if acc.auth_client_id.is_some() && !trimmed.is_empty() {
+                Some(trimmed)
+            } else {
+                None
+            }
+        });
+    let use_custom = effective_cid.is_some();
+    let resp: Value = if let Some(cid) = effective_cid {
         client
             .post("https://login.microsoftonline.com/consumers/oauth2/v2.0/token")
             .form(&[
-                ("client_id", custom_client_id.trim()),
+                ("client_id", cid),
                 ("refresh_token", rt.as_str()),
                 ("grant_type", "refresh_token"),
                 ("scope", "XboxLive.signin offline_access"),
@@ -332,7 +359,14 @@ pub async fn refresh_microsoft_account(acc: &Account, custom_client_id: &str) ->
     } else {
         ms_access.to_owned()
     };
-    let mut refreshed = finish_xbox_mc_chain(&client, &ticket, new_rt, !use_custom).await?;
+    let mut refreshed = finish_xbox_mc_chain(
+        &client,
+        &ticket,
+        new_rt,
+        !use_custom,
+        effective_cid.map(|s| s.to_owned()),
+    )
+    .await?;
     refreshed.id = acc.id.clone();
     refreshed.active = acc.active;
     Ok(refreshed)
@@ -343,6 +377,7 @@ async fn finish_xbox_mc_chain(
     rps_ticket: &str,
     refresh_token: Option<String>,
     is_live_raw: bool,
+    auth_client_id: Option<String>,
 ) -> Result<Account, String> {
     let ticket = if is_live_raw {
         format!("d={rps_ticket}")
@@ -464,6 +499,7 @@ async fn finish_xbox_mc_chain(
         expires_at: Some(now_unix() + expires_in - 120),
         skin_url,
         skin_variant,
+        auth_client_id,
         active: true,
     })
 }

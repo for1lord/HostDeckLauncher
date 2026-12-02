@@ -109,7 +109,11 @@
         <div class="mod-card">
           <div class="mod-top">
             {#if w.iconBase64}
-              <img class="mod-ico" src={`data:image/png;base64,${w.iconBase64}`} alt={w.name} />
+              <img
+                class="mod-ico"
+                src={w.iconBase64.startsWith('data:') ? w.iconBase64 : `data:image/png;base64,${w.iconBase64}`}
+                alt={w.name}
+              />
             {:else}
               <div class="mod-ico-letter">{w.name.slice(0, 1).toUpperCase()}</div>
             {/if}

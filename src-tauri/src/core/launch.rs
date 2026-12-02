@@ -125,7 +125,14 @@ pub async fn launch_instance(
 
     // Ensure suitable Java
     let java_bin = if let Some(ref custom_j) = inst.java_path.as_ref().filter(|s| !s.trim().is_empty()) {
-        PathBuf::from(custom_j)
+        let p = PathBuf::from(custom_j);
+        if !p.is_file() {
+            return Err(format!(
+                "Указанный путь к Java не найден: {}. Выберите «Автовыбор» в параметрах профиля.",
+                p.display()
+            ));
+        }
+        p
     } else {
         match pick_best_java(&dirs, prep.java_major) {
             Some(rt) => PathBuf::from(rt.path),
@@ -165,7 +172,7 @@ pub async fn launch_instance(
     let mut vars: HashMap<&str, String> = HashMap::new();
     vars.insert("natives_directory", prep.natives_dir.to_string_lossy().into_owned());
     vars.insert("launcher_name", "HostDeckLauncher".to_owned());
-    vars.insert("launcher_version", "0.1.0".to_owned());
+    vars.insert("launcher_version", env!("CARGO_PKG_VERSION").to_owned());
     vars.insert("classpath", classpath_str);
     vars.insert("library_directory", dirs.libraries.to_string_lossy().into_owned());
     vars.insert("classpath_separator", sep.to_owned());
@@ -333,6 +340,7 @@ pub async fn launch_instance(
                 );
                 if restore_win {
                     if let Some(w) = app_mon.get_webview_window("main") {
+                        let _ = w.unminimize();
                         let _ = w.show();
                         let _ = w.set_focus();
                     }

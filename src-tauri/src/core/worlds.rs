@@ -211,7 +211,7 @@ pub fn list_worlds(mc_dir: &Path) -> Vec<WorldInfo> {
 
         let icon_base64 = fs::read(wp.join("icon.png"))
             .ok()
-            .map(|b| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(b)));
+            .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
         let size_mb = dir_size_bytes(&wp) as f64 / (1024.0 * 1024.0);
 
         out.push(WorldInfo {

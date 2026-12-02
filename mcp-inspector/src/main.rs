@@ -11,15 +11,34 @@ const APP_URI: &str = "ui://hostdeck-launcher/app.html";
 const EMBEDDED_HTML: &str = include_str!("../app.html");
 
 struct Config {
-    install_dir: String,
-    project_dir: String,
+    install_dir: Option<String>,
+    project_dir: Option<String>,
     ipc_port: u16,
+}
+
+fn default_install_candidates() -> Vec<PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        cands.push(PathBuf::from(&local).join("HostDeck Launcher"));
+    }
+    if let Ok(pf) = env::var("ProgramFiles") {
+        cands.push(PathBuf::from(&pf).join("HostDeck Launcher"));
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        cands.push(cwd.join("src-tauri").join("target").join("release"));
+    }
+    cands
 }
 
 fn parse_args() -> Config {
     let mut cfg = Config {
-        install_dir: r"D:\HostDeck Launcher".to_owned(),
-        project_dir: r"D:\projects\HostDeckLauncher".to_owned(),
+        install_dir: env::var("HOSTDECK_LAUNCHER_DIR").ok().filter(|s| !s.trim().is_empty()),
+        project_dir: env::current_dir().ok().map(|p| p.to_string_lossy().into_owned()),
         ipc_port: 29485,
     };
     let args: Vec<String> = env::args().collect();
@@ -27,11 +46,11 @@ fn parse_args() -> Config {
     while i < args.len() {
         match args[i].as_str() {
             "--install-dir" if i + 1 < args.len() => {
-                cfg.install_dir = args[i + 1].clone();
+                cfg.install_dir = Some(args[i + 1].clone());
                 i += 2;
             }
             "--project" if i + 1 < args.len() => {
-                cfg.project_dir = args[i + 1].clone();
+                cfg.project_dir = Some(args[i + 1].clone());
                 i += 2;
             }
             "--port" if i + 1 < args.len() => {
@@ -232,18 +251,39 @@ fn resolve_install_dir(cfg: &Config, arg_install: Option<&str>) -> PathBuf {
     if let Some(p) = arg_install.filter(|s| !s.trim().is_empty()) {
         return PathBuf::from(p.trim());
     }
-    let primary = PathBuf::from(&cfg.install_dir);
-    if primary.join("hostdeck-launcher.exe").is_file() {
-        return primary;
+    if let Some(ref p) = cfg.install_dir {
+        let cand = PathBuf::from(p);
+        if cand.join("hostdeck-launcher.exe").is_file() {
+            return cand;
+        }
     }
-    let rel = PathBuf::from(&cfg.project_dir)
-        .join("src-tauri")
-        .join("target")
-        .join("release");
-    if rel.join("hostdeck-launcher.exe").is_file() {
-        return rel;
+    if let Ok(diag) = http_local(cfg.ipc_port, "GET", "/diag") {
+        if let Some(exe) = diag.get("exePath").and_then(|v| v.as_str()) {
+            if let Some(parent) = Path::new(exe).parent() {
+                if parent.join("hostdeck-launcher.exe").is_file() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
     }
-    primary
+    for cand in default_install_candidates() {
+        if cand.join("hostdeck-launcher.exe").is_file() {
+            return cand;
+        }
+    }
+    if let Some(ref proj) = cfg.project_dir {
+        let rel = PathBuf::from(proj)
+            .join("src-tauri")
+            .join("target")
+            .join("release");
+        if rel.join("hostdeck-launcher.exe").is_file() {
+            return rel;
+        }
+    }
+    default_install_candidates()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn list_crash_dumps() -> Vec<(String, u64)> {
@@ -626,7 +666,7 @@ fn tools_list_json() -> Value {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "install_dir": { "type": "string", "description": "Папка установки лаунчера (по умолчанию D:\\HostDeck Launcher)" },
+                        "install_dir": { "type": "string", "description": "Папка установки лаунчера (по умолчанию определяется автоматически)" },
                         "port": { "type": "integer", "description": "Порт локального IPC/diag (по умолчанию 29485)" }
                     }
                 },
@@ -733,7 +773,7 @@ fn main() {
                     "result": {
                         "protocolVersion": pv,
                         "capabilities": { "tools": {}, "resources": {} },
-                        "serverInfo": { "name": "hostdeck-launcher-mcp", "version": "0.1.1" }
+                        "serverInfo": { "name": "hostdeck-launcher-mcp", "version": env!("CARGO_PKG_VERSION") }
                     }
                 })
             }

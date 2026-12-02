@@ -21,7 +21,7 @@ pub struct LoaderVersionItem {
 
 pub async fn list_loader_versions(loader: &LoaderKind, mc_ver: &str) -> Result<Vec<LoaderVersionItem>, String> {
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -300,7 +300,7 @@ pub async fn install_server_core(
     };
 
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

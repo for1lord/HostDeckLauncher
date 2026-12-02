@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { JavaRuntime, LauncherSettings } from '../lib/types';
@@ -16,35 +17,49 @@
   let { dataDir, cpuCores, javas, settings, onSaveSettings, onUpdateJavas, onToast }: Props =
     $props();
 
-  let draft = $state<LauncherSettings>({
-    uiScale: 100,
-    minimizeToTray: true,
-    closeToTray: true,
-    hideOnGameLaunch: false,
-    defaultRamMb: 4096,
-    defaultCpuLimit: 100,
-    customMsClientId: '',
-    playitEnabled: false,
-    zerotierEnabled: false,
-    companionIpcPort: 29485,
-    showTooltips: true,
-  });
+  let draft = $state<LauncherSettings>(untrack(() => ({ ...settings })));
   let installingMajor = $state<number | null>(null);
   let saving = $state(false);
-
-  $effect(() => {
-    draft = { ...settings };
-  });
+  let portChanged = $derived(draft.companionIpcPort !== settings.companionIpcPort);
 
   async function save() {
     saving = true;
     try {
-      await onSaveSettings(draft);
-      onToast('Настройки лаунчера сохранены', 'ok');
+      const prevPort = settings.companionIpcPort;
+      await onSaveSettings({ ...draft });
+      if (draft.companionIpcPort !== prevPort) {
+        onToast('Настройки сохранены (новый IPC-порт применится после перезапуска)', 'info');
+      } else {
+        onToast('Настройки лаунчера сохранены', 'ok');
+      }
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
       saving = false;
+    }
+  }
+
+  async function onScaleInput() {
+    await api.previewUiScale(draft.uiScale).catch(() => {});
+  }
+
+  async function commitUiScale(nextScale?: number) {
+    if (typeof nextScale === 'number') {
+      draft.uiScale = nextScale;
+      await api.previewUiScale(nextScale).catch(() => {});
+    }
+    try {
+      await onSaveSettings({ ...settings, uiScale: draft.uiScale });
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openDataFolder() {
+    try {
+      await api.openDataDir();
+    } catch (e) {
+      onToast(String(e), 'err');
     }
   }
 
@@ -68,7 +83,7 @@
   async function toggleTooltipsImmediate() {
     draft.showTooltips = !draft.showTooltips;
     try {
-      await onSaveSettings({ ...draft });
+      await onSaveSettings({ ...settings, showTooltips: draft.showTooltips });
     } catch (e) {
       onToast(String(e), 'err');
     }
@@ -85,12 +100,19 @@
           </button>
         </h3>
 
-      <div class="field">
-        <label for="setScale">
-          <span>Масштаб интерфейса</span>
-          <span class="val tnum">{draft.uiScale}%</span>
-        </label>
-        <input id="setScale" type="range" min="80" max="150" step="5" bind:value={draft.uiScale} />
+      <div class="field" data-tip="Меняет масштаб интерфейса WebView2 (применяется и сохраняется сразу)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <label for="setScale" style="margin-bottom:0">Масштаб интерфейса</label>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            {#if draft.uiScale !== 100}
+              <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:10px" onclick={() => commitUiScale(100)}>
+                100%
+              </button>
+            {/if}
+            <span class="val tnum" style="color:var(--accent-primary);font-family:var(--mono);font-size:11px;font-weight:700">{draft.uiScale}%</span>
+          </span>
+        </div>
+        <input id="setScale" type="range" min="80" max="150" step="5" bind:value={draft.uiScale} oninput={onScaleInput} onchange={() => commitUiScale()} />
       </div>
 
       <div class="field">
@@ -101,7 +123,7 @@
         <input id="setRam" type="range" min="1024" max="16384" step="512" bind:value={draft.defaultRamMb} />
       </div>
 
-      <div class="field">
+      <div class="field" data-tip="Подставляется по умолчанию при создании новых профилей Minecraft и серверов">
         <label for="setCpu">
           <span>Лимит CPU по умолчанию</span>
           <span class="val tnum">{draft.defaultCpuLimit}%</span>
@@ -110,8 +132,8 @@
       </div>
 
       <div class="row2">
-        <div class="field" data-tip="Локальный порт (127.0.0.1) для диагностики и связи с модом мониторинга">
-          <label for="setIpc">IPC-порт мода</label>
+        <div class="field" data-tip="Локальный порт (127.0.0.1) для диагностики и связи с модом мониторинга (требуется перезапуск)">
+          <label for="setIpc">IPC-порт мода {portChanged ? '(нужен рестарт)' : ''}</label>
           <input id="setIpc" class="inp mono" type="number" min="1024" max="65535" bind:value={draft.companionIpcPort} />
         </div>
         <div class="field" data-tip="Опциональный Azure Client ID для входа по Device Code (пусто = встроенный Microsoft Live ID)">
@@ -133,7 +155,15 @@
           <div class="sw-label">Сворачивать в трей при закрытии окна</div>
           <div class="sw-hint">Встроенные серверы продолжат работать в фоне</div>
         </div>
-        <button type="button" aria-label="Сворачивать в трей" class="switch" class:on={draft.closeToTray} onclick={() => flip('closeToTray')}></button>
+        <button type="button" aria-label="Сворачивать в трей при закрытии" class="switch" class:on={draft.closeToTray} onclick={() => flip('closeToTray')}></button>
+      </div>
+
+      <div class="switch-row" data-tip="При нажатии на стандартную кнопку минимизации окно прячется в трей Windows">
+        <div>
+          <div class="sw-label">Убирать в трей при сворачивании окна</div>
+          <div class="sw-hint">Кнопка «_» свернёт лаунчер с панели задач в системный трей</div>
+        </div>
+        <button type="button" aria-label="Убирать в трей при сворачивании" class="switch" class:on={draft.minimizeToTray} onclick={() => flip('minimizeToTray')}></button>
       </div>
 
       <div class="switch-row" data-tip="Прячет окно на время игры и автоматически восстанавливает после закрытия Minecraft">
@@ -150,7 +180,10 @@
       </div>
       <div class="kv">
         <span>Директория данных</span>
-        <span style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={dataDir}>{dataDir}</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
+          <span style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={dataDir}>{dataDir}</span>
+          <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:10.5px" onclick={openDataFolder}>Открыть</button>
+        </span>
       </div>
     </div>
 

@@ -12,7 +12,7 @@
   import SidePanel from './components/SidePanel.svelte';
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
-  import { api, subscribeEvents } from './lib/api';
+  import { api, isTauriEnv, subscribeEvents } from './lib/api';
   import type {
     Account,
     Instance,
@@ -33,6 +33,7 @@
   let activeView = $state<NavView>('instances');
   let catalogProjectType = $state('mod');
 
+  let appVersion = $state('0.1.4');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let cpuCores = $state(4);
@@ -42,11 +43,11 @@
   let javas = $state<JavaRuntime[]>([]);
   let settings = $state<LauncherSettings>({
     uiScale: 100,
-    minimizeToTray: true,
+    minimizeToTray: false,
     closeToTray: true,
     hideOnGameLaunch: false,
     defaultRamMb: 4096,
-    defaultCpuLimit: 100,
+    defaultCpuLimit: 80,
     customMsClientId: '',
     playitEnabled: false,
     zerotierEnabled: false,
@@ -103,7 +104,12 @@
 
   $effect(() => {
     const zoomPct = Math.max(80, Math.min(150, settings.uiScale || 100));
-    document.documentElement.style.zoom = `${zoomPct}%`;
+    if (isTauriEnv()) {
+      document.documentElement.style.zoom = '';
+      api.previewUiScale(zoomPct).catch(() => {});
+    } else {
+      document.documentElement.style.zoom = `${zoomPct}%`;
+    }
   });
 
   $effect(() => {
@@ -132,6 +138,7 @@
 
     try {
       const boot = await api.getBootstrap();
+      appVersion = boot.appVersion || '0.1.4';
       dataDir = boot.dataDir;
       accounts = boot.accounts;
       instances = boot.instances;
@@ -278,6 +285,7 @@
     {activeView}
     {runningInstances}
     {runningServers}
+    {appVersion}
     onSelect={(v) => (activeView = v)}
   />
 
@@ -369,7 +377,6 @@
         {servers}
         {activeInstance}
         initialProjectType={catalogProjectType}
-        onInstalledInstance={() => {}}
         onToast={addToast}
       />
     {:else if activeView === 'worlds'}
@@ -386,7 +393,6 @@
         {lanIp}
         {servers}
         {settings}
-        onSaveSettings={saveSettings}
         onToast={addToast}
       />
     {:else if activeView === 'settings'}

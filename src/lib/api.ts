@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   Account,
-  BackupItem,
+  BackupResp,
   BootstrapData,
   CatalogHit,
   CatalogVersion,
@@ -29,6 +29,7 @@ export function isTauriEnv(): boolean {
 
 function previewBootstrap(): BootstrapData {
   return {
+    appVersion: '0.1.4',
     dataDir: 'C:\\Users\\player\\AppData\\Roaming\\HostDeckLauncher',
     accounts: [
       {
@@ -90,7 +91,7 @@ function previewBootstrap(): BootstrapData {
           keep: 5,
           sizeMb: 38.4,
           last: 'Сегодня 14:20',
-          items: [{ name: 'srv-1-initial.zip', created: '2026-12-02', sizeMb: 38.4 }],
+          items: [{ file: 'srv-1-initial.zip', sizeMb: 38.4, mtime: 1796180000 }],
         },
       },
     ],
@@ -129,6 +130,18 @@ export const api = {
 
   updateSettings: (settings: LauncherSettings) =>
     call<LauncherSettings>('update_settings', { settings }, () => settings),
+
+  previewUiScale: (scale: number) =>
+    call<void>('preview_ui_scale', { scale }, () => {
+      if (typeof document !== 'undefined') {
+        const clamped = Math.max(80, Math.min(150, scale || 100));
+        document.documentElement.style.zoom = `${clamped}%`;
+      }
+    }),
+
+  openDataDir: () => call<void>('open_data_dir', undefined, () => undefined),
+  openExternalTarget: (target: string) =>
+    call<void>('open_external_target', { target }, () => undefined),
 
   hideToTray: () => call<void>('hide_to_tray', undefined, () => undefined),
   quitApp: () => call<void>('quit_app', undefined, () => undefined),
@@ -286,7 +299,7 @@ export const api = {
   sendServerCommand: (serverId: number, command: string) =>
     call<void>('send_server_command_cmd', { serverId, command }),
   getServerLogs: (serverId: number) => call<string>('get_server_logs_cmd', { serverId }, () => ''),
-  backupServer: (serverId: number) => call<BackupItem>('backup_server_cmd', { serverId }),
+  backupServer: (serverId: number) => call<BackupResp>('backup_server_cmd', { serverId }),
   probeServerPort: (port: number) =>
     call<PortProbeResult>('probe_server_port_cmd', { port }, () => ({
       port,
@@ -294,7 +307,11 @@ export const api = {
       udpFree: true,
     })),
   getNetworkInfo: () =>
-    call<NetworkInfo>('get_network_info', undefined, () => ({ lanIp: '192.168.1.42', wanIp: null })),
+    call<NetworkInfo>('get_network_info', undefined, () => ({
+      lanIp: '127.0.0.1',
+      wanIp: null,
+      tunnels: [],
+    })),
 };
 
 export async function subscribeEvents(handlers: {

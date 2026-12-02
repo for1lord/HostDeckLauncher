@@ -4,8 +4,8 @@ use crate::core::fs_ops::{backup_zip, dir_size_bytes};
 use crate::core::loaders::install_server_core;
 use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
 use crate::core::sys_win::{
-    loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit, win_close_handle, win_cpu_limit,
-    win_cpu_limit_update,
+    is_any_process_running, loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit,
+    win_close_handle, win_cpu_limit, win_cpu_limit_update,
 };
 use crate::models::{
     Account, BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups,
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,6 +59,17 @@ impl ServerManager {
             s.uptime_sec = 0;
             s.cpu_limit_applied = None;
             s.cpu_limit_check = None;
+            s.core = s.core.to_lowercase();
+            if !s.sw.contains_key("onlineMode") {
+                if let Some(&v) = s.sw.get("online") {
+                    s.sw.insert("onlineMode".into(), v);
+                }
+            }
+            s.sw.entry("onlineMode".into()).or_insert(false);
+            s.sw.entry("whitelist".into()).or_insert(false);
+            s.sw.entry("pvp".into()).or_insert(true);
+            s.sw.entry("commandBlocks".into()).or_insert(false);
+            s.sw.entry("flight".into()).or_insert(false);
             refresh_backups(dirs, s);
         }
         Self {
@@ -91,28 +102,30 @@ impl ServerManager {
         mc_version: String,
         port: Option<u16>,
         ram_gb: f64,
+        cpu_limit: u32,
         linked_instance_id: Option<String>,
     ) -> ServerEntry {
         let chosen_port = port.unwrap_or_else(|| self.next_free_port(25565));
         let mut list = self.servers.lock().unwrap();
         let id = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let mut sw = HashMap::new();
-        sw.insert("online".into(), false);
+        sw.insert("onlineMode".into(), false);
         sw.insert("whitelist".into(), false);
         sw.insert("pvp".into(), true);
-        sw.insert("autostart".into(), false);
+        sw.insert("commandBlocks".into(), false);
+        sw.insert("flight".into(), false);
 
         let mut entry = ServerEntry {
             id,
             name: if name.trim().is_empty() { format!("Minecraft Server #{id}") } else { name },
-            core,
+            core: core.to_lowercase(),
             mc_version,
             loader_version: None,
             port: chosen_port,
             ram_gb: ram_gb.clamp(0.5, 32.0),
             max_players: 20,
-            seed: "hostdeck".into(),
-            cpu_limit: 80,
+            seed: String::new(),
+            cpu_limit: cpu_limit.clamp(15, 100),
             status: "stopped".into(),
             cpu: 0.0,
             ram_use_gb: 0.0,
@@ -151,13 +164,14 @@ impl ServerManager {
         app: Option<&AppHandle>,
         dirs: &AppDirs,
         inst: &Instance,
+        default_cpu_limit: u32,
     ) -> Result<(ServerEntry, usize, usize), String> {
         let existing_id = inst.companion_server_id;
         let core_name = match inst.loader {
-            crate::models::LoaderKind::Vanilla => "Paper",
-            crate::models::LoaderKind::Fabric | crate::models::LoaderKind::Quilt => "Fabric",
-            crate::models::LoaderKind::NeoForge => "NeoForge",
-            crate::models::LoaderKind::Forge => "Forge",
+            crate::models::LoaderKind::Vanilla => "paper",
+            crate::models::LoaderKind::Fabric | crate::models::LoaderKind::Quilt => "fabric",
+            crate::models::LoaderKind::NeoForge => "neoforge",
+            crate::models::LoaderKind::Forge => "forge",
         };
 
         let mut entry = {
@@ -172,6 +186,7 @@ impl ServerManager {
                 inst.mc_version.clone(),
                 None,
                 (inst.ram_mb as f64 / 1024.0).max(2.0),
+                default_cpu_limit,
                 Some(inst.id.clone()),
             )
         });
@@ -447,7 +462,7 @@ impl ServerManager {
         Ok(())
     }
 
-    pub fn backup_server(&self, dirs: &AppDirs, sid: u32) -> Result<BackupItem, String> {
+    pub fn backup_server(&self, dirs: &AppDirs, sid: u32) -> Result<(BackupItem, ServerEntry), String> {
         let srv_dir = dirs.server_dir(sid);
         let bkp_dir = dirs.server_backup_dir(sid);
         fs::create_dir_all(&bkp_dir).map_err(|e| e.to_string())?;
@@ -460,14 +475,18 @@ impl ServerManager {
             size_mb: (stats.zip_bytes as f64 / 1048576.0 * 100.0).round() / 100.0,
             mtime: now as i64,
         };
-        {
+        let updated = {
             let mut list = self.servers.lock().unwrap();
-            if let Some(s) = list.iter_mut().find(|x| x.id == sid) {
-                refresh_backups(dirs, s);
-            }
+            let slot = list
+                .iter_mut()
+                .find(|x| x.id == sid)
+                .ok_or_else(|| "Сервер не найден".to_owned())?;
+            refresh_backups(dirs, slot);
+            let snap = slot.clone();
             let _ = save_json_atomic(&dirs.servers_file, &*list);
-        }
-        Ok(item)
+            snap
+        };
+        Ok((item, updated))
     }
 
     pub fn tick_metrics(&self, app: &AppHandle, dirs: &AppDirs, tick_num: u64) {
@@ -703,7 +722,7 @@ fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
         ("level-seed", java_prop_escape(&s.seed)),
         ("motd", java_prop_escape(&s.name)),
     ];
-    if let Some(&v) = s.sw.get("online") {
+    if let Some(&v) = s.sw.get("onlineMode").or_else(|| s.sw.get("online")) {
         pairs.push(("online-mode", if v { "true" } else { "false" }.into()));
     }
     if let Some(&v) = s.sw.get("whitelist") {
@@ -711,6 +730,12 @@ fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
     }
     if let Some(&v) = s.sw.get("pvp") {
         pairs.push(("pvp", if v { "true" } else { "false" }.into()));
+    }
+    if let Some(&v) = s.sw.get("commandBlocks") {
+        pairs.push(("enable-command-block", if v { "true" } else { "false" }.into()));
+    }
+    if let Some(&v) = s.sw.get("flight") {
+        pairs.push(("allow-flight", if v { "true" } else { "false" }.into()));
     }
 
     for (k, v) in pairs {
@@ -826,6 +851,152 @@ pub async fn wan_ip() -> Result<String, String> {
     Err("Не удалось определить внешний IP".to_owned())
 }
 
+fn find_in_path_or(candidates: &[PathBuf], bin_name: &str) -> Option<PathBuf> {
+    for p in candidates {
+        if p.is_file() {
+            return Some(p.clone());
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join(bin_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_tunnels() -> Vec<Value> {
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let pf86 = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+
+    // 1. Playit.gg
+    let mut playit_cands = Vec::new();
+    if let Some(ref p) = pf {
+        playit_cands.push(p.join("playit_gg").join("bin").join("playit.exe"));
+        playit_cands.push(p.join("Playit").join("playit.exe"));
+    }
+    if let Some(ref l) = local {
+        playit_cands.push(l.join("Programs").join("playit").join("playit.exe"));
+    }
+    let playit_exe = find_in_path_or(&playit_cands, if cfg!(windows) { "playit.exe" } else { "playit" });
+    let playit_running = is_any_process_running(&["playit.exe", "playit-windows-x86_64.exe"]);
+
+    // 2. ZeroTier One
+    let mut zt_cands = Vec::new();
+    if let Some(ref p) = pf86 {
+        zt_cands.push(p.join("ZeroTier").join("One").join("zerotier-cli.bat"));
+    }
+    if let Some(ref p) = pf {
+        zt_cands.push(p.join("ZeroTier").join("One").join("zerotier-cli.bat"));
+    }
+    let zt_cli = find_in_path_or(&zt_cands, if cfg!(windows) { "zerotier-cli.bat" } else { "zerotier-cli" });
+    let zt_running = is_any_process_running(&["zerotier-one_x64.exe", "zerotier-one_x86.exe", "zerotier desktop ui.exe"]);
+    let mut zt_ip: Option<String> = None;
+    if zt_running {
+        if let Some(ref cli) = zt_cli {
+            let mut cmd = Command::new(cli);
+            cmd.args(["-j", "listnetworks"]);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Ok(out) = cmd.output() {
+                if out.status.success() {
+                    if let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out.stdout) {
+                        for net in arr {
+                            if let Some(addrs) = net.get("assignedAddresses").and_then(|v| v.as_array()) {
+                                for a in addrs {
+                                    if let Some(s) = a.as_str() {
+                                        let ip_only = s.split('/').next().unwrap_or(s);
+                                        if ip_only.contains('.') {
+                                            zt_ip = Some(ip_only.to_owned());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if zt_ip.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Radmin VPN
+    let radmin_running = is_any_process_running(&["rvpnservice.exe", "radminvpn.exe", "radmin vpn.exe"]);
+    let mut radmin_cands = Vec::new();
+    if let Some(ref p) = pf86 {
+        radmin_cands.push(p.join("Radmin VPN").join("RvControl.exe"));
+        radmin_cands.push(p.join("Radmin VPN").join("RadminVPN.exe"));
+    }
+    let radmin_installed = radmin_running || radmin_cands.iter().any(|p| p.is_file());
+
+    vec![
+        json!({
+            "id": "playit",
+            "name": "Playit.gg",
+            "hint": "Туннель без белого IP и проброса портов",
+            "installed": playit_running || playit_exe.is_some(),
+            "running": playit_running,
+            "address": Value::Null,
+            "execPath": playit_exe.map(|p| p.to_string_lossy().into_owned()),
+            "downloadUrl": "https://playit.gg/download"
+        }),
+        json!({
+            "id": "zerotier",
+            "name": "ZeroTier One",
+            "hint": "Виртуальная LAN-сеть между друзьями",
+            "installed": zt_running || zt_cli.is_some(),
+            "running": zt_running,
+            "address": zt_ip,
+            "execPath": zt_cli.map(|p| p.to_string_lossy().into_owned()),
+            "downloadUrl": "https://www.zerotier.com/download/"
+        }),
+        json!({
+            "id": "radmin",
+            "name": "Radmin VPN",
+            "hint": "Игровая VPN-сеть для прямого LAN-входа",
+            "installed": radmin_installed,
+            "running": radmin_running,
+            "address": Value::Null,
+            "execPath": radmin_cands.into_iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()),
+            "downloadUrl": "https://www.radmin-vpn.com/"
+        }),
+    ]
+}
+
+pub fn open_external_path_or_url(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть {target}: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть {target}: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("Не удалось открыть {target}: {e}"))?;
+        return Ok(());
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiHealthReport {
@@ -882,6 +1053,7 @@ pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
                 let mut reloaded = false;
                 if let Some(app) = ctx.app_handle.lock().unwrap().clone() {
                     if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
                         let _ = w.show();
                         let _ = w.set_focus();
                         reloaded = w.eval("window.location.reload()").is_ok();
@@ -896,6 +1068,7 @@ pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
                 let mut emitted = false;
                 if let Some(app) = ctx.app_handle.lock().unwrap().clone() {
                     if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
                         let _ = w.show();
                         emitted = app.emit("diag-switch-view", view.to_owned()).is_ok();
                     }

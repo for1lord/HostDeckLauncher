@@ -1,6 +1,6 @@
 [package]
 name = "hostdeck-launcher-mcp"
-version = "0.1.1"
+version = "0.1.4"
 description = "HostDeck Launcher Local Inspector MCP Server & MCP App"
 license = "MIT"
 edition = "2021"

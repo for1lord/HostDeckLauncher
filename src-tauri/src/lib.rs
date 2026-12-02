@@ -17,8 +17,8 @@ use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
 use crate::core::loaders::{install_server_core, list_loader_versions, LoaderVersionItem};
 use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
-    lan_ip, probe_port, read_server_log, spawn_companion_ipc_server, wan_ip, DiagContext,
-    ServerManager, UiHealthReport,
+    detect_tunnels, lan_ip, open_external_path_or_url, probe_port, read_server_log,
+    spawn_companion_ipc_server, wan_ip, DiagContext, ServerManager, UiHealthReport,
 };
 use crate::core::worlds::{backup_world, list_worlds, transfer_world_to_server};
 use crate::models::{
@@ -49,6 +49,7 @@ pub struct AppState {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapData {
+    pub app_version: String,
     pub data_dir: String,
     pub accounts: Vec<Account>,
     pub instances: Vec<Instance>,
@@ -57,6 +58,13 @@ pub struct BootstrapData {
     pub javas: Vec<JavaRuntime>,
     pub lan_ip: String,
     pub cpu_cores: usize,
+}
+
+fn apply_ui_scale(app: &AppHandle, scale: u32) {
+    let factor = (scale.clamp(80, 150) as f64) / 100.0;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_zoom(factor);
+    }
 }
 
 #[tauri::command]
@@ -68,6 +76,7 @@ fn get_bootstrap(st: State<AppState>) -> BootstrapData {
     let javas = discover_javas(&st.dirs);
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     BootstrapData {
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
         data_dir: st.dirs.root.to_string_lossy().into_owned(),
         accounts,
         instances,
@@ -80,12 +89,39 @@ fn get_bootstrap(st: State<AppState>) -> BootstrapData {
 }
 
 #[tauri::command]
-fn update_settings(st: State<AppState>, settings: LauncherSettings) -> Result<LauncherSettings, String> {
+fn preview_ui_scale(app: AppHandle, scale: u32) {
+    apply_ui_scale(&app, scale);
+}
+
+#[tauri::command]
+fn open_data_dir(st: State<AppState>) -> Result<(), String> {
+    let path = st.dirs.root.to_string_lossy().into_owned();
+    open_external_path_or_url(&path)
+}
+
+#[tauri::command]
+fn open_external_target(target: String) -> Result<(), String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("Пустой адрес или путь".to_owned());
+    }
+    open_external_path_or_url(trimmed)
+}
+
+#[tauri::command]
+fn update_settings(
+    app: AppHandle,
+    st: State<AppState>,
+    mut settings: LauncherSettings,
+) -> Result<LauncherSettings, String> {
+    settings.ui_scale = settings.ui_scale.clamp(80, 150);
+    settings.default_cpu_limit = settings.default_cpu_limit.clamp(15, 100);
     {
         let mut cur = st.settings.lock().unwrap();
         *cur = settings.clone();
         save_json_atomic(&st.dirs.settings_file, &*cur)?;
     }
+    apply_ui_scale(&app, settings.ui_scale);
     Ok(settings)
 }
 
@@ -318,7 +354,10 @@ fn create_instance(st: State<AppState>, req: CreateInstanceReq) -> Result<Instan
         req.name.trim().to_owned()
     };
     let id = format!("{}-{}", sanitize_id(&clean_name), &Uuid::new_v4().simple().to_string()[..6]);
-    let def_ram = st.settings.lock().unwrap().default_ram_mb;
+    let (def_ram, def_cpu) = {
+        let s = st.settings.lock().unwrap();
+        (s.default_ram_mb, s.default_cpu_limit.clamp(15, 100))
+    };
     let inst = Instance {
         id: id.clone(),
         name: clean_name,
@@ -329,7 +368,7 @@ fn create_instance(st: State<AppState>, req: CreateInstanceReq) -> Result<Instan
         jvm_args: String::new(),
         width: 1280,
         height: 720,
-        cpu_limit: 100,
+        cpu_limit: def_cpu,
         java_path: None,
         companion_server_id: None,
         companion_mod_enabled: false,
@@ -448,11 +487,17 @@ async fn import_modpack_cmd(
     archive_path: String,
     custom_name: Option<String>,
 ) -> Result<ImportReport, String> {
+    let (def_ram, def_cpu) = {
+        let s = st.settings.lock().unwrap();
+        (s.default_ram_mb, s.default_cpu_limit)
+    };
     let report = import_archive_as_instance(
         Some(&app),
         &st.dirs,
         PathBuf::from(&archive_path).as_path(),
         custom_name.as_deref(),
+        def_ram,
+        def_cpu,
     )
     .await?;
     let mut list = st.instances.lock().unwrap();
@@ -640,8 +685,9 @@ fn create_server_cmd(
     port: Option<u16>,
     ram_gb: f64,
 ) -> ServerEntry {
+    let def_cpu = st.settings.lock().unwrap().default_cpu_limit;
     st.server_mgr
-        .create_server(&st.dirs, name, core, mc_version, port, ram_gb, None)
+        .create_server(&st.dirs, name, core, mc_version, port, ram_gb, def_cpu, None)
 }
 
 #[tauri::command]
@@ -755,9 +801,10 @@ async fn sync_companion_server_cmd(
             .cloned()
             .ok_or("Инстанс не найден")?
     };
+    let def_cpu = st.settings.lock().unwrap().default_cpu_limit;
     let (srv, synced_mods, skipped_client_mods) = st
         .server_mgr
-        .sync_companion_server(Some(&app), &st.dirs, &inst)
+        .sync_companion_server(Some(&app), &st.dirs, &inst, def_cpu)
         .await?;
     {
         let mut list = st.instances.lock().unwrap();
@@ -793,9 +840,17 @@ fn get_server_logs_cmd(st: State<AppState>, server_id: u32) -> String {
     read_server_log(&st.dirs, server_id, 24_000)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupResp {
+    pub item: BackupItem,
+    pub server: ServerEntry,
+}
+
 #[tauri::command]
-fn backup_server_cmd(st: State<AppState>, server_id: u32) -> Result<BackupItem, String> {
-    st.server_mgr.backup_server(&st.dirs, server_id)
+fn backup_server_cmd(st: State<AppState>, server_id: u32) -> Result<BackupResp, String> {
+    let (item, server) = st.server_mgr.backup_server(&st.dirs, server_id)?;
+    Ok(BackupResp { item, server })
 }
 
 #[tauri::command]
@@ -807,7 +862,8 @@ fn probe_server_port_cmd(port: u16) -> Value {
 async fn get_network_info() -> Value {
     let lan = lan_ip();
     let wan = wan_ip().await.ok();
-    json!({ "lanIp": lan, "wanIp": wan })
+    let tunnels = detect_tunnels();
+    json!({ "lanIp": lan, "wanIp": wan, "tunnels": tunnels })
 }
 
 pub fn run() {
@@ -834,6 +890,7 @@ pub fn run() {
     let settings: LauncherSettings = load_json_or(&dirs.settings_file, LauncherSettings::default());
     let ipc_port = settings.companion_ipc_port;
 
+    let initial_scale = settings.ui_scale;
     let mgr = Arc::new(ServerManager::load(&dirs));
     let accounts_arc = Arc::new(Mutex::new(accounts));
     let instances_arc = Arc::new(Mutex::new(instances));
@@ -869,6 +926,7 @@ pub fn run() {
         .manage(app_state)
         .setup(move |app| {
             *app_handle_for_setup.lock().unwrap() = Some(app.handle().clone());
+            apply_ui_scale(app.handle(), initial_scale);
 
             // System Tray setup
             let show_i = MenuItem::with_id(app, "show", "Открыть HostDeck Launcher", true, None::<&str>)?;
@@ -886,12 +944,14 @@ pub fn run() {
                     match ev.id.as_ref() {
                         "show" => {
                             if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
                         }
                         "reload_ui" => {
                             if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.unminimize();
                                 let _ = w.show();
                                 let _ = w.set_focus();
                                 let _ = w.eval("window.location.reload()");
@@ -916,6 +976,7 @@ pub fn run() {
                     {
                         let app_h = tray.app_handle();
                         if let Some(w) = app_h.get_webview_window("main") {
+                            let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -943,8 +1004,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|win, ev| {
-            if let WindowEvent::CloseRequested { api, .. } = ev {
-                if win.label() == "main" {
+            match ev {
+                WindowEvent::CloseRequested { api, .. } if win.label() == "main" => {
                     let app_h = win.app_handle();
                     let st = app_h.state::<AppState>();
                     let close_to_tray = st.settings.lock().unwrap().close_to_tray;
@@ -956,10 +1017,26 @@ pub fn run() {
                         st.server_mgr.stop_all(&st.dirs);
                     }
                 }
+                WindowEvent::Resized(_) if win.label() == "main" => {
+                    let app_h = win.app_handle();
+                    let st = app_h.state::<AppState>();
+                    let minimize_to_tray = st.settings.lock().unwrap().minimize_to_tray;
+                    if minimize_to_tray {
+                        if let Some(wv) = app_h.get_webview_window("main") {
+                            if wv.is_visible().unwrap_or(false) && wv.is_minimized().unwrap_or(false) {
+                                let _ = wv.hide();
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            preview_ui_scale,
+            open_data_dir,
+            open_external_target,
             update_settings,
             report_ui_health,
             hide_to_tray,
@@ -1101,5 +1178,30 @@ mod tests {
         let legacy = r#"{"uiScale":100,"minimizeToTray":true,"closeToTray":true,"hideOnGameLaunch":false,"defaultRamMb":4096,"defaultCpuLimit":80,"customMsClientId":"","playitEnabled":false,"zerotierEnabled":false,"companionIpcPort":29485}"#;
         let parsed: crate::models::LauncherSettings = serde_json::from_str(legacy).unwrap();
         assert!(parsed.show_tooltips);
+    }
+
+    #[test]
+    fn java_17_is_selected_for_mc_117_plus() {
+        use crate::core::java::required_java_for_mc;
+        assert_eq!(required_java_for_mc("1.16.5"), 8);
+        assert_eq!(required_java_for_mc("1.17.1"), 17);
+        assert_eq!(required_java_for_mc("1.20.4"), 17);
+        assert_eq!(required_java_for_mc("1.20.5"), 21);
+        assert_eq!(required_java_for_mc("1.21.4"), 21);
+    }
+
+    #[test]
+    fn new_server_uses_random_seed_and_normalized_switches() {
+        let tmp = std::env::temp_dir().join(format!("hd-test-srv-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = crate::core::dirs::AppDirs::resolve(Some(&tmp));
+        let mgr = crate::core::server_mgr::ServerManager::default();
+        let entry = mgr.create_server(&dirs, "Test".into(), "Paper".into(), "1.21.4".into(), Some(25599), 2.0, 65, None);
+        assert_eq!(entry.seed, "");
+        assert_eq!(entry.core, "paper");
+        assert_eq!(entry.cpu_limit, 65);
+        assert_eq!(entry.sw.get("onlineMode"), Some(&false));
+        assert_eq!(entry.sw.get("commandBlocks"), Some(&false));
+        assert_eq!(entry.sw.get("flight"), Some(&false));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

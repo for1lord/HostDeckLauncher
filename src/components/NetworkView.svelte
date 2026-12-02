@@ -8,13 +8,12 @@
     lanIp: string;
     servers: ServerEntry[];
     settings: LauncherSettings;
-    onSaveSettings: (s: LauncherSettings) => Promise<void>;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { lanIp, servers, settings, onSaveSettings, onToast }: Props = $props();
+  let { lanIp, servers, settings, onToast }: Props = $props();
 
-  let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null });
+  let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let probePort = $state(25565);
   let probeRes = $state<PortProbeResult | null>(null);
   let probing = $state(false);
@@ -36,6 +35,14 @@
         probePort = srvs[0].port;
       }
     });
+  });
+
+  let loadedOnce = false;
+  $effect(() => {
+    if (!loadedOnce) {
+      loadedOnce = true;
+      refreshNet();
+    }
   });
 
   async function refreshNet() {
@@ -69,8 +76,12 @@
     }
   }
 
-  async function toggleFlag(key: 'playitEnabled' | 'zerotierEnabled') {
-    await onSaveSettings({ ...settings, [key]: !settings[key] });
+  async function openTunnelTarget(target: string) {
+    try {
+      await api.openExternalTarget(target);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
   }
 </script>
 
@@ -155,33 +166,41 @@
         </div>
       {/if}
 
-      <div class="switch-row" data-tip="Туннель для игры с друзьями без белого IP и проброса портов на роутере">
-        <div>
-          <div class="sw-label">Интеграция Playit.gg</div>
-          <div class="sw-hint">Игра с друзьями без белого IP и проброса портов на роутере</div>
-        </div>
-        <button
-          type="button"
-          aria-label="Playit.gg"
-          class="switch"
-          class:on={settings.playitEnabled}
-          onclick={() => toggleFlag('playitEnabled')}
-        ></button>
-      </div>
-
-      <div class="switch-row" data-tip="Виртуальная локальная сеть (VPN LAN) для прямого подключения друзей">
-        <div>
-          <div class="sw-label">Интеграция ZeroTier</div>
-          <div class="sw-hint">Виртуальная локальная сеть (VPN LAN) с минимальной задержкой</div>
-        </div>
-        <button
-          type="button"
-          aria-label="ZeroTier"
-          class="switch"
-          class:on={settings.zerotierEnabled}
-          onclick={() => toggleFlag('zerotierEnabled')}
-        ></button>
-      </div>
+      {#if (net.tunnels ?? []).length === 0}
+        <div class="hint">Нажмите «Определить WAN IP», чтобы просканировать локальные туннели.</div>
+      {:else}
+        {#each net.tunnels ?? [] as t (t.id)}
+          <div class="inst-item">
+            <div style="min-width:0">
+              <div class="nm" style="display:flex;align-items:center;gap:6px">
+                <span>{t.name}</span>
+                <span class="badge" class:on={t.running} class:warn={t.installed && !t.running} class:off={!t.installed}>
+                  {t.running ? 'Запущен' : t.installed ? 'Установлен' : 'Не найден'}
+                </span>
+              </div>
+              <div class="sz">
+                {t.address ? `VPN IP: ${t.address}` : t.hint}
+              </div>
+            </div>
+            <div class="inst-actions">
+              {#if t.address}
+                <button type="button" onclick={() => copyInvite(`${t.address}:${probePort}`)}>
+                  {@html ICONS.copy} IP
+                </button>
+              {/if}
+              {#if t.execPath}
+                <button type="button" onclick={() => t.execPath && openTunnelTarget(t.execPath)}>
+                  Открыть
+                </button>
+              {:else}
+                <button type="button" onclick={() => openTunnelTarget(t.downloadUrl)}>
+                  Скачать
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      {/if}
     </div>
   </div>
 </div>

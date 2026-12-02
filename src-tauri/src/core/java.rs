@@ -171,10 +171,8 @@ pub fn required_java_for_mc(mc_ver: &str) -> u32 {
     }
     if minor >= 21 || (minor == 20 && patch >= 5) {
         21
-    } else if minor >= 18 {
+    } else if minor >= 17 {
         17
-    } else if minor == 17 {
-        16
     } else {
         8
     }
@@ -248,7 +246,7 @@ pub async fn install_temurin_java(
     emit_progress(app, "java", &format!("Поиск Java {major} (Adoptium)..."), 0, 100, false, None);
 
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

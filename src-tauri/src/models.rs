@@ -20,6 +20,8 @@ pub struct Account {
     pub expires_at: Option<i64>,
     pub skin_url: Option<String>,
     pub skin_variant: String, // "classic" | "slim"
+    #[serde(default)]
+    pub auth_client_id: Option<String>,
     pub active: bool,
 }
 
@@ -201,9 +203,9 @@ impl Default for LauncherSettings {
     fn default() -> Self {
         Self {
             ui_scale: 100,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             close_to_tray: true,
-            hide_on_game_launch: true,
+            hide_on_game_launch: false,
             default_ram_mb: 4096,
             default_cpu_limit: 80,
             custom_ms_client_id: String::new(),

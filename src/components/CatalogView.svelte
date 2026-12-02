@@ -9,7 +9,6 @@
     servers: ServerEntry[];
     activeInstance: Instance | null;
     initialProjectType?: string;
-    onInstalledInstance: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
@@ -19,7 +18,6 @@
     activeInstance,
     initialProjectType = 'mod',
     onToast,
-    onInstalledInstance,
   }: Props = $props();
 
   let query = $state('');
@@ -66,13 +64,37 @@
     });
   });
 
+  function applyTargetDefaults(kind: 'instance' | 'server', id: string) {
+    if (kind === 'instance') {
+      const inst = instances.find((i) => i.id === id);
+      if (inst) {
+        mcFilter = inst.mcVersion;
+        if (projectType === 'plugin') projectType = 'mod';
+        if (inst.loader !== 'vanilla') loaderFilter = inst.loader;
+      }
+    } else {
+      const srv = servers.find((s) => String(s.id) === id);
+      if (srv) {
+        mcFilter = srv.mcVersion;
+        const c = srv.core.toLowerCase();
+        if (c === 'paper' || c === 'purpur') {
+          projectType = 'plugin';
+          loaderFilter = c;
+        } else {
+          projectType = 'mod';
+          if (c !== 'vanilla') loaderFilter = c;
+        }
+      }
+    }
+  }
+
   async function search() {
     searching = true;
     try {
       const resp = await api.searchCatalog({
         query,
         projectType,
-        loader: projectType === 'mod' ? loaderFilter : null,
+        loader: projectType === 'mod' || projectType === 'plugin' ? loaderFilter : null,
         mcVersion: mcFilter.trim() || null,
         sort,
         serverOnly: projectType === 'mod' ? serverOnly : false,
@@ -103,7 +125,7 @@
     try {
       versions = await api.getCatalogVersions(
         hit.projectId,
-        projectType === 'mod' ? loaderFilter : null,
+        projectType === 'mod' || projectType === 'plugin' ? loaderFilter : null,
         mcFilter.trim() || null
       );
     } catch (e) {
@@ -120,13 +142,14 @@
     }
     installingVer = versionId || hit.projectId;
     try {
+      const pt = hit.projectType || projectType;
       const installedFiles = await api.installCatalogItem({
         targetKind,
         targetId,
         projectId: hit.projectId,
-        projectType: hit.projectType || projectType,
+        projectType: pt,
         versionId: versionId ?? null,
-        loader: projectType === 'mod' ? loaderFilter : null,
+        loader: pt === 'mod' || pt === 'plugin' ? loaderFilter : null,
         mcVersion: mcFilter.trim() || null,
       });
       onToast(
@@ -134,7 +157,6 @@
         'ok'
       );
       pickedProject = null;
-      onInstalledInstance();
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -165,8 +187,21 @@
         bind:value={query}
       />
 
-      <select class="inp" style="width:auto" bind:value={projectType} onchange={search}>
+      <select
+        class="inp"
+        style="width:auto"
+        bind:value={projectType}
+        onchange={() => {
+          if (projectType === 'plugin' && !['paper', 'purpur', 'folia', 'spigot', ''].includes(loaderFilter)) {
+            loaderFilter = 'paper';
+          } else if (projectType === 'mod' && !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)) {
+            loaderFilter = 'fabric';
+          }
+          search();
+        }}
+      >
         <option value="mod">Моды</option>
+        <option value="plugin">Плагины (Paper/Purpur)</option>
         <option value="modpack">Сборки</option>
         <option value="shader">Шейдеры</option>
         <option value="resourcepack">Ресурспаки</option>
@@ -179,6 +214,14 @@
           <option value="neoforge">NeoForge</option>
           <option value="forge">Forge</option>
           <option value="quilt">Quilt</option>
+          <option value="">Любой</option>
+        </select>
+      {:else if projectType === 'plugin'}
+        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={search}>
+          <option value="paper">Paper</option>
+          <option value="purpur">Purpur</option>
+          <option value="folia">Folia</option>
+          <option value="spigot">Spigot</option>
           <option value="">Любой</option>
         </select>
       {/if}
@@ -274,7 +317,9 @@
           class:active={targetKind === 'instance'}
           onclick={() => {
             targetKind = 'instance';
-            targetId = instances[0]?.id ?? '';
+            targetId = activeInstance?.id ?? instances[0]?.id ?? '';
+            applyTargetDefaults('instance', targetId);
+            search();
           }}
         >
           В клиент
@@ -285,6 +330,8 @@
           onclick={() => {
             targetKind = 'server';
             targetId = servers[0] ? String(servers[0].id) : '';
+            applyTargetDefaults('server', targetId);
+            search();
           }}
         >
           На сервер
@@ -294,13 +341,29 @@
       <div class="field">
         <label for="catTarget">Выбранная цель</label>
         {#if targetKind === 'instance'}
-          <select id="catTarget" class="inp" bind:value={targetId}>
+          <select
+            id="catTarget"
+            class="inp"
+            bind:value={targetId}
+            onchange={() => {
+              applyTargetDefaults('instance', targetId);
+              search();
+            }}
+          >
             {#each instances as inst}
               <option value={inst.id}>{inst.name} ({inst.mcVersion})</option>
             {/each}
           </select>
         {:else}
-          <select id="catTarget" class="inp" bind:value={targetId}>
+          <select
+            id="catTarget"
+            class="inp"
+            bind:value={targetId}
+            onchange={() => {
+              applyTargetDefaults('server', targetId);
+              search();
+            }}
+          >
             {#each servers as s}
               <option value={String(s.id)}>{s.name} ({s.core} {s.mcVersion})</option>
             {/each}

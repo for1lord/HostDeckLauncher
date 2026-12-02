@@ -48,6 +48,7 @@ pub struct ModDependency {
 
 pub fn content_subdir(project_type: &str) -> &'static str {
     match project_type {
+        "plugin" => "plugins",
         "shader" => "shaderpacks",
         "resourcepack" => "resourcepacks",
         "datapack" => "datapacks",
@@ -68,11 +69,11 @@ pub async fn search_modrinth(
     let mut facets: Vec<Vec<String>> = Vec::new();
     facets.push(vec![format!("project_type:{project_type}")]);
 
-    if project_type == "mod" {
+    if project_type == "mod" || project_type == "plugin" {
         if let Some(l) = loader.filter(|s| !s.trim().is_empty() && *s != "vanilla") {
             facets.push(vec![format!("categories:{}", l.to_lowercase())]);
         }
-        if server_only {
+        if project_type == "mod" && server_only {
             facets.push(vec!["server_side:required".into(), "server_side:optional".into()]);
         }
     }
@@ -90,7 +91,7 @@ pub async fn search_modrinth(
     };
 
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -145,7 +146,7 @@ pub async fn get_modrinth_versions(
     mc_ver: Option<&str>,
 ) -> Result<Vec<CatalogVersion>, String> {
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -233,7 +234,7 @@ pub async fn install_modrinth_item(
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
 
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 

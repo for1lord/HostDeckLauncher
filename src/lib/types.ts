@@ -70,9 +70,14 @@ export interface WorldInfo {
 }
 
 export interface BackupItem {
-  name: string;
-  created: string;
+  file: string;
   sizeMb: number;
+  mtime: number;
+}
+
+export interface BackupResp {
+  item: BackupItem;
+  server: ServerEntry;
 }
 
 export interface ServerCpuReport {
@@ -211,6 +216,7 @@ export interface CompanionSyncResp {
 }
 
 export interface BootstrapData {
+  appVersion: string;
   dataDir: string;
   accounts: Account[];
   instances: Instance[];
@@ -221,9 +227,21 @@ export interface BootstrapData {
   cpuCores: number;
 }
 
+export interface TunnelInfo {
+  id: string;
+  name: string;
+  hint: string;
+  installed: boolean;
+  running: boolean;
+  address?: string | null;
+  execPath?: string | null;
+  downloadUrl: string;
+}
+
 export interface NetworkInfo {
   lanIp: string;
   wanIp?: string | null;
+  tunnels?: TunnelInfo[];
 }
 
 export interface PortProbeResult {

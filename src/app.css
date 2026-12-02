@@ -815,17 +815,22 @@ input[type='range'] {
   display: block;
   width: 100%;
   flex: 1;
-  height: 6px;
-  background: var(--bg-elevated);
-  border-radius: 99px;
+  height: 18px;
+  background: transparent;
   outline: none;
   cursor: pointer;
   min-width: 0;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+  background: var(--bg-elevated);
+  border-radius: 99px;
 }
 input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 17px;
   height: 17px;
+  margin-top: -5.5px;
   border-radius: 50%;
   background: var(--bg-surface);
   border: 2.5px solid var(--accent-primary);
@@ -881,6 +886,10 @@ input[type='range']::-webkit-slider-thumb {
 .switch.on::after {
   left: 21px;
   background: var(--accent-ink);
+}
+.switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .kv {

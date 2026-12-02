@@ -39,6 +39,8 @@
   let saving = $state(false);
   let syncing = $state(false);
   let exporting = $state(false);
+  let confirmDelete = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
   let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
   let installed = $state<InstalledMod[]>([]);
   let loadingContent = $state(false);
@@ -133,6 +135,16 @@
 
   async function removeInstance() {
     if (!instance) return;
+    if (!confirmDelete) {
+      confirmDelete = true;
+      if (deleteTimer) clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => {
+        confirmDelete = false;
+      }, 3000);
+      onToast('Нажмите ещё раз, чтобы подтвердить удаление профиля', 'info');
+      return;
+    }
+    confirmDelete = false;
     try {
       await api.deleteInstance(instance.id);
       onDeleted(instance.id);
@@ -296,9 +308,13 @@
           class="btn-danger"
           disabled={instance.status !== 'stopped'}
           onclick={removeInstance}
-          title="Удалить инстанс"
+          data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить профиль и все его файлы'}
+          aria-label="Удалить инстанс"
         >
           {@html ICONS.trash}
+          {#if confirmDelete}
+            <span>Точно?</span>
+          {/if}
         </button>
       </div>
     </div>
@@ -375,18 +391,25 @@
           <input id="instJvm" class="inp mono" placeholder="-XX:+UseG1GC" bind:value={draft.jvmArgs} />
         </div>
 
-        <div class="switch-row" data-tip="Подключает лёгкий клиентский Fabric-мод, читающий статус вашего локального сервера по 127.0.0.1">
+        <div class="switch-row" data-tip={draft.loader === 'fabric' ? 'Подключает лёгкий клиентский Fabric-мод, читающий статус вашего локального сервера по 127.0.0.1' : 'Мод мониторинга поддерживает только загрузчик Fabric'}>
           <div>
             <div class="sw-label">Встроенный мод мониторинга (Fabric HUD)</div>
-            <div class="sw-hint">Показывает статус локального сервера и LAN IP прямо в игре</div>
+            <div class="sw-hint">
+              {draft.loader === 'fabric'
+                ? 'Показывает статус локального сервера и LAN IP прямо в игре'
+                : `Недоступно для ${draft.loader} (работает только на Fabric)`}
+            </div>
           </div>
           <button
             type="button"
+            disabled={draft.loader !== 'fabric'}
             aria-label="Включить мод мониторинга сервера"
             class="switch"
-            class:on={draft.companionModEnabled}
+            class:on={draft.loader === 'fabric' && draft.companionModEnabled}
             onclick={() => {
-              if (draft) draft.companionModEnabled = !draft.companionModEnabled;
+              if (draft && draft.loader === 'fabric') {
+                draft.companionModEnabled = !draft.companionModEnabled;
+              }
             }}
           ></button>
         </div>

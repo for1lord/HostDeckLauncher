@@ -277,7 +277,7 @@ pub async fn prepare_client_files(
 ) -> Result<PreparedClientFiles, String> {
     let vanilla = ensure_vanilla_json(dirs, mc_ver).await?;
     let client = reqwest::Client::builder()
-        .user_agent("HostDeckLauncher/0.1.0")
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
 
