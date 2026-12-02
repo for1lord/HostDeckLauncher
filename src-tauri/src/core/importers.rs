@@ -1,4 +1,7 @@
-use crate::core::catalog::{load_content_meta, save_content_meta, InstalledModMeta};
+use crate::core::catalog::{
+    fetch_curseforge_files_batch, load_content_meta, parse_cf_file, sanitize_filename,
+    save_content_meta, InstalledModMeta,
+};
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
 use crate::core::java::emit_progress;
@@ -67,6 +70,7 @@ pub async fn import_archive_as_instance(
     custom_name: Option<&str>,
     default_ram_mb: u32,
     default_cpu_limit: u32,
+    curseforge_api_key: Option<&str>,
 ) -> Result<ImportReport, String> {
     let f = File::open(archive_path).map_err(|e| format!("Не открыть архив: {e}"))?;
     let mut za = ZipArchive::new(f).map_err(|e| format!("Некорректный ZIP/MRPACK: {e}"))?;
@@ -77,7 +81,16 @@ pub async fn import_archive_as_instance(
     }
     if za.by_name("manifest.json").is_ok() {
         drop(za);
-        return import_curseforge_zip(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit).await;
+        return import_curseforge_zip(
+            app,
+            dirs,
+            archive_path,
+            custom_name,
+            default_ram_mb,
+            default_cpu_limit,
+            curseforge_api_key,
+        )
+        .await;
     }
     if za.by_name("mmc-pack.json").is_ok() {
         drop(za);
@@ -306,12 +319,13 @@ pub fn export_instance_mrpack(dirs: &AppDirs, inst: &Instance, dst_path: &Path) 
 }
 
 async fn import_curseforge_zip(
-    _app: Option<&AppHandle>,
+    app: Option<&AppHandle>,
     dirs: &AppDirs,
     zip_path: &Path,
     custom_name: Option<&str>,
     default_ram_mb: u32,
     default_cpu_limit: u32,
+    curseforge_api_key: Option<&str>,
 ) -> Result<ImportReport, String> {
     let f = File::open(zip_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -334,6 +348,10 @@ async fn import_curseforge_zip(
             if let Some(id) = ml.get("id").and_then(|v| v.as_str()) {
                 if let Some(v) = id.strip_prefix("fabric-") {
                     loader = LoaderKind::Fabric;
+                    loader_ver = Some(v.to_owned());
+                    break;
+                } else if let Some(v) = id.strip_prefix("quilt-") {
+                    loader = LoaderKind::Quilt;
                     loader_ver = Some(v.to_owned());
                     break;
                 } else if let Some(v) = id.strip_prefix("neoforge-") {
@@ -374,13 +392,127 @@ async fn import_curseforge_zip(
             std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
         }
     }
+    drop(za);
 
-    let cf_files = man.get("files").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    let file_entries: Vec<(u64, u64)> = man
+        .get("files")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("required").and_then(|b| b.as_bool()).unwrap_or(true))
+        .filter_map(|entry| {
+            let pid = entry.get("projectID").and_then(|v| v.as_u64())?;
+            let fid = entry.get("fileID").and_then(|v| v.as_u64())?;
+            Some((pid, fid))
+        })
+        .collect();
+
+    let mut downloaded_files = 0usize;
     let mut warnings = Vec::new();
-    if cf_files > 0 {
-        warnings.push(format!(
-            "CurseForge manifest ссылается на {cf_files} модов по projectID/fileID (без API-ключа CurseForge overrides распакованы; недостающие моды можно доустановить из каталога Modrinth)."
-        ));
+    let cf_key = curseforge_api_key.map(str::trim).filter(|k| !k.is_empty());
+
+    if !file_entries.is_empty() {
+        if let Some(key) = cf_key {
+            emit_progress(
+                app,
+                "cfpack",
+                &format!("Запрос списка файлов CurseForge ({})...", file_entries.len()),
+                0,
+                file_entries.len() as u64,
+                false,
+                None,
+            );
+            let fids: Vec<u64> = file_entries.iter().map(|&(_, fid)| fid).collect();
+            match fetch_curseforge_files_batch(key, &fids).await {
+                Ok(resolved) => {
+                    let client = reqwest::Client::builder()
+                        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    let mut meta = load_content_meta(&mc_dir);
+                    let mut dl_items = Vec::new();
+
+                    for (pid, fid) in &file_entries {
+                        let Some(fval) = resolved.get(fid) else {
+                            warnings.push(format!("Файл CurseForge #{fid} (project #{pid}) не найден"));
+                            continue;
+                        };
+                        let Some(cv) = parse_cf_file(fval) else {
+                            continue;
+                        };
+                        if cv.url.is_empty() {
+                            warnings.push(format!(
+                                "{}: автор отключил скачивание через сторонние лаунчеры на CurseForge",
+                                cv.file_name
+                            ));
+                            continue;
+                        }
+                        let safe_fname = sanitize_filename(&cv.file_name);
+                        let sub = classify_cf_pack_file(fval, &safe_fname);
+                        let dst_dir = mc_dir.join(sub);
+                        let _ = fs::create_dir_all(&dst_dir);
+                        let dst = dst_dir.join(&safe_fname);
+                        meta.insert(
+                            safe_fname,
+                            InstalledModMeta {
+                                project_id: Some(pid.to_string()),
+                                version_id: Some(fid.to_string()),
+                                version_number: Some(cv.version_number.clone()),
+                                title: Some(cv.name.clone()),
+                                ..Default::default()
+                            },
+                        );
+                        dl_items.push((cv.url, dst, cv.sha1, cv.file_name));
+                    }
+
+                    let total = dl_items.len() as u64;
+                    let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let results: Vec<Result<(), String>> = stream::iter(dl_items)
+                        .map(|(url, dst, sha1, label)| {
+                            let c = &client;
+                            let d = std::sync::Arc::clone(&done);
+                            async move {
+                                let r = download_file_verified(c, &url, &dst, sha1.as_deref())
+                                    .await
+                                    .map_err(|e| format!("{label}: {e}"));
+                                let cur = d.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                if cur % 5 == 0 || cur == total {
+                                    emit_progress(
+                                        app,
+                                        "cfpack",
+                                        &format!("Сборка CurseForge: {cur}/{total}"),
+                                        cur,
+                                        total,
+                                        false,
+                                        None,
+                                    );
+                                }
+                                r
+                            }
+                        })
+                        .buffer_unordered(8)
+                        .collect()
+                        .await;
+
+                    for r in results {
+                        match r {
+                            Ok(_) => downloaded_files += 1,
+                            Err(e) => warnings.push(e),
+                        }
+                    }
+                    save_content_meta(&mc_dir, &meta);
+                    emit_progress(app, "cfpack", "Сборка CurseForge установлена", total, total, true, None);
+                }
+                Err(e) => {
+                    warnings.push(format!("Не удалось получить файлы CurseForge: {e}"));
+                }
+            }
+        } else {
+            warnings.push(format!(
+                "В manifest.json указано {} модов CurseForge. Укажите API-ключ CurseForge в разделе «Лаунчер» и повторите импорт, чтобы скачать все моды автоматически.",
+                file_entries.len()
+            ));
+        }
     }
 
     Ok(ImportReport {
@@ -403,9 +535,34 @@ async fn import_curseforge_zip(
             play_time_sec: 0,
             icon: None,
         },
-        downloaded_files: 0,
+        downloaded_files,
         skipped_warnings: warnings,
     })
+}
+
+fn classify_cf_pack_file(fval: &Value, file_name: &str) -> &'static str {
+    let low = file_name.to_ascii_lowercase();
+    if low.ends_with(".jar") {
+        return "mods";
+    }
+    if low.ends_with(".zip") {
+        let modules: Vec<String> = fval["modules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["name"].as_str().map(|s| s.to_ascii_lowercase()))
+            .collect();
+        if modules.iter().any(|m| m == "shaders" || m == "shader.properties") {
+            return "shaderpacks";
+        }
+        if modules.iter().any(|m| m == "pack.mcmeta")
+            && !modules.iter().any(|m| m == "meta-inf" || m == "fabric.mod.json")
+        {
+            return "resourcepacks";
+        }
+        return "resourcepacks";
+    }
+    "mods"
 }
 
 fn import_prism_zip(

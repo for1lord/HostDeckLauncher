@@ -421,7 +421,7 @@
             {contentTab === 'modpack' ? 'Сборки (modpacks)' : `Установленный контент (${installed.length})`}
           </span>
           <button type="button" class="btn-secondary mini" onclick={() => onOpenCatalogFor(contentTab)}>
-            {contentTab === 'modpack' ? 'Каталог сборок' : 'Найти в Modrinth'}
+            {contentTab === 'modpack' ? 'Каталог сборок' : 'Открыть каталог'}
           </button>
         </h3>
 
@@ -464,7 +464,7 @@
               <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
             {:else if installed.length === 0}
               <div class="hint" style="padding:14px 4px">
-                В этой папке пока пусто. Нажмите «Найти в Modrinth», чтобы установить контент.
+                В этой папке пока пусто. Нажмите «Открыть каталог», чтобы установить контент из Modrinth или CurseForge.
               </div>
             {:else}
               {#each installed as item (item.file)}

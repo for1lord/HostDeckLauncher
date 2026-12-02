@@ -10,6 +10,7 @@ export type NavView =
   | 'settings';
 
 export type ServerTab = 'overview' | 'console' | 'properties' | 'mods';
+export type CatalogSource = 'modrinth' | 'curseforge';
 
 export type AccountKind = 'microsoft' | 'offline';
 export type LoaderKind = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge';
@@ -147,6 +148,7 @@ export interface LauncherSettings {
   zerotierEnabled: boolean;
   companionIpcPort: number;
   showTooltips: boolean;
+  curseforgeApiKey: string;
 }
 
 export interface ProgressEvent {
@@ -233,6 +235,7 @@ export interface BootstrapData {
   javas: JavaRuntime[];
   lanIp: string;
   cpuCores: number;
+  hasEmbeddedCfKey?: boolean;
 }
 
 export interface TunnelInfo {

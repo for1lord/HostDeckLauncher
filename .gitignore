@@ -4,3 +4,6 @@ src-tauri/target/
 companion-mod/build/
 .DS_Store
 Thumbs.db
+.env
+.env.local
+src-tauri/.env

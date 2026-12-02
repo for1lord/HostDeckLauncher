@@ -7,8 +7,9 @@ use crate::core::auth::{
     DeviceCodePrompt,
 };
 use crate::core::catalog::{
-    delete_installed_file, get_modrinth_version, get_modrinth_versions, install_modrinth_item,
-    list_installed_content, sanitize_filename, search_modrinth, toggle_installed_file, CatalogHit,
+    delete_installed_file, get_curseforge_file, get_curseforge_versions, get_modrinth_version,
+    get_modrinth_versions, install_curseforge_item, install_modrinth_item, list_installed_content,
+    sanitize_filename, search_curseforge, search_modrinth, toggle_installed_file, CatalogHit,
     CatalogVersion,
 };
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
@@ -65,6 +66,23 @@ pub struct BootstrapData {
     pub javas: Vec<JavaRuntime>,
     pub lan_ip: String,
     pub cpu_cores: usize,
+    pub has_embedded_cf_key: bool,
+}
+
+fn embedded_cf_key() -> Option<String> {
+    if let Ok(rt) = std::env::var("CURSEFORGE_API_KEY") {
+        let t = rt.trim();
+        if !t.is_empty() {
+            return Some(t.to_owned());
+        }
+    }
+    if let Some(ct) = option_env!("CURSEFORGE_API_KEY") {
+        let t = ct.trim();
+        if !t.is_empty() {
+            return Some(t.to_owned());
+        }
+    }
+    None
 }
 
 fn apply_ui_scale(app: &AppHandle, scale: u32) {
@@ -92,6 +110,7 @@ fn get_bootstrap(st: State<AppState>) -> BootstrapData {
         javas,
         lan_ip: lan_ip(),
         cpu_cores: cores,
+        has_embedded_cf_key: embedded_cf_key().is_some(),
     }
 }
 
@@ -487,6 +506,14 @@ fn get_instance_logs(st: State<AppState>, instance_id: String) -> String {
     read_instance_log(&st.dirs, &instance_id, 24_000)
 }
 
+fn resolve_cf_key(st: &AppState) -> String {
+    let from_settings = st.settings.lock().unwrap().curseforge_api_key.trim().to_owned();
+    if !from_settings.is_empty() {
+        return from_settings;
+    }
+    embedded_cf_key().unwrap_or_default()
+}
+
 #[tauri::command]
 async fn import_modpack_cmd(
     app: AppHandle,
@@ -498,6 +525,7 @@ async fn import_modpack_cmd(
         let s = st.settings.lock().unwrap();
         (s.default_ram_mb, s.default_cpu_limit)
     };
+    let cf_key = resolve_cf_key(&st);
     let report = import_archive_as_instance(
         Some(&app),
         &st.dirs,
@@ -505,6 +533,7 @@ async fn import_modpack_cmd(
         custom_name.as_deref(),
         def_ram,
         def_cpu,
+        Some(cf_key.as_str()),
     )
     .await?;
     let mut list = st.instances.lock().unwrap();
@@ -513,29 +542,59 @@ async fn import_modpack_cmd(
     Ok(report)
 }
 
-/// Downloads a Modrinth modpack (`.mrpack`) and turns it into a new profile.
+/// Downloads a Modrinth (`.mrpack`) or CurseForge (`.zip`) modpack and turns it into a new profile.
 #[tauri::command]
 async fn install_modpack_from_catalog(
     app: AppHandle,
     st: State<'_, AppState>,
+    source: Option<String>,
     project_id: String,
     version_id: Option<String>,
+    loader: Option<String>,
     mc_version: Option<String>,
 ) -> Result<ImportReport, String> {
     let (def_ram, def_cpu) = {
         let s = st.settings.lock().unwrap();
         (s.default_ram_mb, s.default_cpu_limit)
     };
+    let cf_key = resolve_cf_key(&st);
+    let is_cf = source.as_deref() == Some("curseforge");
 
-    let chosen = match version_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        Some(vid) => get_modrinth_version(vid).await?,
-        None => {
-            let vers = get_modrinth_versions(&project_id, None, mc_version.as_deref()).await?;
-            vers.into_iter()
-                .next()
-                .ok_or_else(|| format!("У сборки {project_id} нет версий для выбранных фильтров"))?
+    let chosen = if is_cf {
+        match version_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(vid) => get_curseforge_file(&cf_key, &project_id, vid).await?,
+            None => {
+                let vers = get_curseforge_versions(
+                    &cf_key,
+                    &project_id,
+                    Some("modpack"),
+                    loader.as_deref(),
+                    mc_version.as_deref(),
+                )
+                .await?;
+                vers.into_iter().next().ok_or_else(|| {
+                    format!("У сборки CurseForge #{project_id} нет версий для выбранных фильтров")
+                })?
+            }
+        }
+    } else {
+        match version_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(vid) => get_modrinth_version(vid).await?,
+            None => {
+                let vers = get_modrinth_versions(&project_id, loader.as_deref(), mc_version.as_deref()).await?;
+                vers.into_iter()
+                    .next()
+                    .ok_or_else(|| format!("У сборки {project_id} нет версий для выбранных фильтров"))?
+            }
         }
     };
+
+    if chosen.url.is_empty() {
+        return Err(
+            "Автор сборки отключил скачивание через сторонние лаунчеры на CurseForge — скачайте .zip вручную с curseforge.com и используйте «Импорт .mrpack / .zip»"
+                .to_owned(),
+        );
+    }
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
@@ -554,6 +613,7 @@ async fn install_modpack_from_catalog(
         None,
         def_ram,
         def_cpu,
+        Some(cf_key.as_str()),
     )
     .await?;
 
@@ -585,6 +645,8 @@ pub struct CatalogSearchResp {
 
 #[tauri::command]
 async fn search_catalog(
+    st: State<'_, AppState>,
+    source: Option<String>,
     query: String,
     project_type: String,
     loader: Option<String>,
@@ -594,32 +656,62 @@ async fn search_catalog(
     server_only: bool,
     limit: Option<usize>,
 ) -> Result<CatalogSearchResp, String> {
-    let (hits, total_hits) = search_modrinth(
-        &query,
-        &project_type,
-        loader.as_deref(),
-        mc_version.as_deref(),
-        category.as_deref(),
-        &sort,
-        server_only,
-        limit.unwrap_or(24),
-    )
-    .await?;
+    let (hits, total_hits) = if source.as_deref() == Some("curseforge") {
+        let cf_key = resolve_cf_key(&st);
+        search_curseforge(
+            &cf_key,
+            &query,
+            &project_type,
+            loader.as_deref(),
+            mc_version.as_deref(),
+            &sort,
+            limit.unwrap_or(24),
+        )
+        .await?
+    } else {
+        search_modrinth(
+            &query,
+            &project_type,
+            loader.as_deref(),
+            mc_version.as_deref(),
+            category.as_deref(),
+            &sort,
+            server_only,
+            limit.unwrap_or(24),
+        )
+        .await?
+    };
     Ok(CatalogSearchResp { hits, total_hits })
 }
 
 #[tauri::command]
 async fn get_catalog_versions(
+    st: State<'_, AppState>,
+    source: Option<String>,
     project_id: String,
+    project_type: Option<String>,
     loader: Option<String>,
     mc_version: Option<String>,
 ) -> Result<Vec<CatalogVersion>, String> {
-    get_modrinth_versions(&project_id, loader.as_deref(), mc_version.as_deref()).await
+    if source.as_deref() == Some("curseforge") {
+        let cf_key = resolve_cf_key(&st);
+        get_curseforge_versions(
+            &cf_key,
+            &project_id,
+            project_type.as_deref(),
+            loader.as_deref(),
+            mc_version.as_deref(),
+        )
+        .await
+    } else {
+        get_modrinth_versions(&project_id, loader.as_deref(), mc_version.as_deref()).await
+    }
 }
 
 #[tauri::command]
 async fn install_catalog_item(
     st: State<'_, AppState>,
+    source: Option<String>,
     target_kind: String, // "instance" | "server"
     target_id: String,
     project_id: String,
@@ -634,17 +726,32 @@ async fn install_catalog_item(
     } else {
         st.dirs.instance_mc_dir(&target_id)
     };
-    install_modrinth_item(
-        &st.dirs,
-        &root,
-        &project_id,
-        &project_type,
-        version_id.as_deref(),
-        loader.as_deref(),
-        mc_version.as_deref(),
-        true,
-    )
-    .await
+    if source.as_deref() == Some("curseforge") {
+        let cf_key = resolve_cf_key(&st);
+        install_curseforge_item(
+            &cf_key,
+            &root,
+            &project_id,
+            &project_type,
+            version_id.as_deref(),
+            loader.as_deref(),
+            mc_version.as_deref(),
+            true,
+        )
+        .await
+    } else {
+        install_modrinth_item(
+            &st.dirs,
+            &root,
+            &project_id,
+            &project_type,
+            version_id.as_deref(),
+            loader.as_deref(),
+            mc_version.as_deref(),
+            true,
+        )
+        .await
+    }
 }
 
 #[tauri::command]

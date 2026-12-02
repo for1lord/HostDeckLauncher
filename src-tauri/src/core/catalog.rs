@@ -504,3 +504,494 @@ pub fn sanitize_filename(raw: &str) -> String {
         trimmed.to_owned()
     }
 }
+
+// ---------------------------------------------------------------- CurseForge Core API v1
+
+const CURSEFORGE_API_BASE: &str = "https://api.curseforge.com/v1";
+const MINECRAFT_GAME_ID: &str = "432";
+
+fn require_cf_key(api_key: &str) -> Result<&str, String> {
+    let k = api_key.trim();
+    if k.is_empty() {
+        Err("Не указан API-ключ CurseForge. Откройте «Лаунчер» или вкладку CurseForge в «Каталоге» и вставьте ваш ключ из console.curseforge.com.".to_owned())
+    } else {
+        Ok(k)
+    }
+}
+
+fn cf_class_id(project_type: &str) -> u32 {
+    match project_type {
+        "plugin" => 5,
+        "mod" => 6,
+        "resourcepack" => 12,
+        "modpack" => 4471,
+        "shader" => 6552,
+        "datapack" => 6945,
+        _ => 6,
+    }
+}
+
+fn cf_loader_type(loader: Option<&str>) -> Option<u32> {
+    match loader.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("forge") => Some(1),
+        Some("fabric") => Some(4),
+        Some("quilt") => Some(5),
+        Some("neoforge") => Some(6),
+        _ => None,
+    }
+}
+
+fn cf_sort_field(sort: &str) -> &'static str {
+    match sort {
+        "downloads" => "6",
+        "updated" | "newest" => "3",
+        _ => "2",
+    }
+}
+
+fn check_cf_status(resp: reqwest::Response, context: &str) -> Result<reqwest::Response, String> {
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!(
+            "CurseForge API отклонил ключ ({status}). Проверьте правильность ключа API в настройках."
+        ));
+    }
+    resp.error_for_status()
+        .map_err(|e| format!("CurseForge {context} HTTP: {e}"))
+}
+
+pub async fn search_curseforge(
+    api_key: &str,
+    query: &str,
+    project_type: &str,
+    loader: Option<&str>,
+    mc_ver: Option<&str>,
+    sort: &str,
+    limit: usize,
+) -> Result<(Vec<CatalogHit>, u64), String> {
+    let key = require_cf_key(api_key)?;
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut qp: Vec<(&str, String)> = vec![
+        ("gameId", MINECRAFT_GAME_ID.to_owned()),
+        ("classId", cf_class_id(project_type).to_string()),
+        ("sortField", cf_sort_field(sort).to_owned()),
+        ("sortOrder", "desc".to_owned()),
+        ("pageSize", limit.clamp(1, 50).to_string()),
+    ];
+    if !query.trim().is_empty() {
+        qp.push(("searchFilter", query.trim().to_owned()));
+    }
+    if let Some(v) = mc_ver.map(str::trim).filter(|s| !s.is_empty()) {
+        qp.push(("gameVersion", v.to_owned()));
+    }
+    if project_type == "mod" || project_type == "modpack" {
+        if let Some(lt) = cf_loader_type(loader) {
+            qp.push(("modLoaderType", lt.to_string()));
+        }
+    }
+
+    let raw_resp = client
+        .get(format!("{CURSEFORGE_API_BASE}/mods/search"))
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .query(&qp)
+        .send()
+        .await
+        .map_err(|e| format!("CurseForge API error: {e}"))?;
+    let resp: Value = check_cf_status(raw_resp, "search")?
+        .json()
+        .await
+        .map_err(|e| format!("CurseForge JSON error: {e}"))?;
+
+    let total_hits = resp
+        .pointer("/pagination/totalCount")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+
+    let hits = resp["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            let id = h["id"].as_u64()?.to_string();
+            let author = h["authors"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|x| x["name"].as_str())
+                .unwrap_or("CurseForge")
+                .to_owned();
+            let icon_url = h
+                .pointer("/logo/thumbnailUrl")
+                .or_else(|| h.pointer("/logo/url"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let categories = h["categories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["name"].as_str().map(str::to_owned))
+                .collect();
+
+            Some(CatalogHit {
+                project_id: id,
+                slug: h["slug"].as_str().unwrap_or("").to_owned(),
+                title: h["name"].as_str().unwrap_or("").to_owned(),
+                description: h["summary"].as_str().unwrap_or("").to_owned(),
+                author,
+                icon_url,
+                downloads: h["downloadCount"].as_u64().unwrap_or(0),
+                categories,
+                project_type: project_type.to_owned(),
+                server_side: "unknown".to_owned(),
+                client_side: "unknown".to_owned(),
+            })
+        })
+        .collect();
+
+    Ok((hits, total_hits))
+}
+
+pub fn parse_cf_file(f: &Value) -> Option<CatalogVersion> {
+    let file_id = f["id"].as_u64()?;
+    let file_name = f["fileName"].as_str()?.to_owned();
+    let display_name = f["displayName"].as_str().unwrap_or(&file_name).to_owned();
+
+    let mut loaders = Vec::new();
+    let mut game_versions = Vec::new();
+    for gv in f["gameVersions"].as_array().into_iter().flatten() {
+        let Some(s) = gv.as_str() else { continue };
+        match s.to_ascii_lowercase().as_str() {
+            "forge" | "fabric" | "quilt" | "neoforge" | "liteloader" | "cauldron" => {
+                loaders.push(s.to_ascii_lowercase());
+            }
+            "client" | "server" => {}
+            _ => game_versions.push(s.to_owned()),
+        }
+    }
+
+    let sha1 = f["hashes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|h| h["algo"].as_u64() == Some(1))
+        .and_then(|h| h["value"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    // Per CurseForge Core API Terms of Service, downloadUrl is null when a creator disables
+    // 3rd-party launcher distribution; keep it empty rather than guessing a CDN URL so the
+    // launcher's Organization API key stays compliant.
+    let url = f["downloadUrl"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.replace(' ', "%20"))
+        .unwrap_or_default();
+
+    let dependencies = f["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| {
+            let dep_mod = d["modId"].as_u64()?.to_string();
+            let rel = match d["relationType"].as_u64().unwrap_or(0) {
+                3 => "required",
+                5 => "incompatible",
+                _ => "optional",
+            };
+            Some(ModDependency {
+                project_id: Some(dep_mod),
+                version_id: None,
+                dependency_type: rel.to_owned(),
+            })
+        })
+        .collect();
+
+    Some(CatalogVersion {
+        id: file_id.to_string(),
+        name: display_name.clone(),
+        version_number: display_name,
+        loaders,
+        game_versions,
+        file_name,
+        url,
+        sha1,
+        dependencies,
+    })
+}
+
+pub async fn get_curseforge_versions(
+    api_key: &str,
+    mod_id: &str,
+    project_type: Option<&str>,
+    loader: Option<&str>,
+    mc_ver: Option<&str>,
+) -> Result<Vec<CatalogVersion>, String> {
+    let key = require_cf_key(api_key)?;
+    let mid: u64 = mod_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("Некорректный ID проекта CurseForge: {mod_id}"))?;
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut qp: Vec<(&str, String)> = vec![("pageSize", "50".to_owned())];
+    if let Some(v) = mc_ver.map(str::trim).filter(|s| !s.is_empty()) {
+        qp.push(("gameVersion", v.to_owned()));
+    }
+    let pt = project_type.unwrap_or("mod");
+    if pt == "mod" || pt == "modpack" {
+        if let Some(lt) = cf_loader_type(loader) {
+            qp.push(("modLoaderType", lt.to_string()));
+        }
+    }
+
+    let raw_resp = client
+        .get(format!("{CURSEFORGE_API_BASE}/mods/{mid}/files"))
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .query(&qp)
+        .send()
+        .await
+        .map_err(|e| format!("CurseForge files error: {e}"))?;
+    let resp: Value = check_cf_status(raw_resp, "files")?
+        .json()
+        .await
+        .map_err(|e| format!("CurseForge files JSON: {e}"))?;
+
+    let raw_items: Vec<&Value> = resp["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let filtered: Vec<CatalogVersion> = raw_items
+        .iter()
+        .copied()
+        .filter(|f| pt != "modpack" || f["isServerPack"].as_bool() != Some(true))
+        .filter_map(parse_cf_file)
+        .collect();
+    if !filtered.is_empty() || pt != "modpack" {
+        Ok(filtered)
+    } else {
+        Ok(raw_items.into_iter().filter_map(parse_cf_file).collect())
+    }
+}
+
+pub async fn get_curseforge_file(
+    api_key: &str,
+    mod_id: &str,
+    file_id: &str,
+) -> Result<CatalogVersion, String> {
+    let key = require_cf_key(api_key)?;
+    let mid: u64 = mod_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("Некорректный ID проекта CurseForge: {mod_id}"))?;
+    let fid: u64 = file_id
+        .trim()
+        .parse()
+        .map_err(|_| format!("Некорректный ID файла CurseForge: {file_id}"))?;
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let raw_resp = client
+        .get(format!("{CURSEFORGE_API_BASE}/mods/{mid}/files/{fid}"))
+        .header("x-api-key", key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("CurseForge file error: {e}"))?;
+    let resp: Value = check_cf_status(raw_resp, "file")?
+        .json()
+        .await
+        .map_err(|e| format!("CurseForge file JSON: {e}"))?;
+
+    parse_cf_file(&resp["data"]).ok_or_else(|| "Файл CurseForge не найден".to_owned())
+}
+
+pub async fn install_curseforge_item(
+    api_key: &str,
+    target_root: &Path,
+    mod_id: &str,
+    project_type: &str,
+    version_id: Option<&str>,
+    loader: Option<&str>,
+    mc_ver: Option<&str>,
+    install_deps: bool,
+) -> Result<Vec<String>, String> {
+    let key = require_cf_key(api_key)?;
+    if project_type == "modpack" {
+        return Err("Сборка скачивается как отдельный профиль — используйте «Скачать сборку» в каталоге".to_owned());
+    }
+    let sub = content_subdir(project_type);
+    let dest_dir = target_root.join(sub);
+    fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut installed_files = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut meta = load_content_meta(target_root);
+
+    install_cf_recursive(
+        &client,
+        key,
+        &dest_dir,
+        mod_id,
+        project_type,
+        version_id,
+        loader,
+        mc_ver,
+        install_deps,
+        &mut visited,
+        &mut installed_files,
+        &mut meta,
+    )
+    .await?;
+
+    save_content_meta(target_root, &meta);
+    Ok(installed_files)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn install_cf_recursive(
+    client: &reqwest::Client,
+    api_key: &str,
+    dest_dir: &Path,
+    mod_id: &str,
+    project_type: &str,
+    ver_id: Option<&str>,
+    loader: Option<&str>,
+    mc_ver: Option<&str>,
+    install_deps: bool,
+    visited: &mut HashSet<String>,
+    installed_files: &mut Vec<String>,
+    meta: &mut HashMap<String, InstalledModMeta>,
+) -> Result<(), String> {
+    if !visited.insert(mod_id.to_owned()) {
+        return Ok(());
+    }
+
+    let proj_raw = client
+        .get(format!("{CURSEFORGE_API_BASE}/mods/{mod_id}"))
+        .header("x-api-key", api_key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("CurseForge mod {mod_id}: {e}"))?;
+    let proj_resp: Value = check_cf_status(proj_raw, "mod")?
+        .json()
+        .await
+        .map_err(|e| format!("CurseForge mod JSON: {e}"))?;
+    let proj_info = &proj_resp["data"];
+
+    let chosen_ver = if let Some(fid) = ver_id.map(str::trim).filter(|s| !s.is_empty()) {
+        get_curseforge_file(api_key, mod_id, fid).await?
+    } else {
+        let vers = get_curseforge_versions(api_key, mod_id, Some(project_type), loader, mc_ver).await?;
+        vers.into_iter()
+            .next()
+            .ok_or_else(|| format!("Нет совместимой версии CurseForge для проекта {mod_id}"))?
+    };
+
+    let safe_fname = sanitize_filename(&chosen_ver.file_name);
+    let mod_title = proj_info["name"].as_str().unwrap_or(&safe_fname);
+    if chosen_ver.url.is_empty() {
+        return Err(format!(
+            "Автор «{mod_title}» отключил скачивание через сторонние лаунчеры на CurseForge — скачайте файл вручную с curseforge.com или установите аналог из Modrinth"
+        ));
+    }
+    let dest_path = dest_dir.join(&safe_fname);
+    download_file_verified(client, &chosen_ver.url, &dest_path, chosen_ver.sha1.as_deref())
+        .await
+        .map_err(|e| format!("Не удалось скачать {mod_title}: {e}"))?;
+    installed_files.push(safe_fname.clone());
+
+    meta.insert(
+        safe_fname,
+        InstalledModMeta {
+            project_id: Some(mod_id.to_owned()),
+            slug: proj_info["slug"].as_str().map(str::to_owned),
+            title: proj_info["name"].as_str().map(str::to_owned),
+            version_id: Some(chosen_ver.id.clone()),
+            version_number: Some(chosen_ver.version_number.clone()),
+            server_side: None,
+            client_side: None,
+        },
+    );
+
+    if install_deps && project_type == "mod" {
+        for dep in &chosen_ver.dependencies {
+            if dep.dependency_type != "required" {
+                continue;
+            }
+            if let Some(ref dproj) = dep.project_id {
+                let _ = Box::pin(install_cf_recursive(
+                    client,
+                    api_key,
+                    dest_dir,
+                    dproj,
+                    "mod",
+                    None,
+                    loader,
+                    mc_ver,
+                    false,
+                    visited,
+                    installed_files,
+                    meta,
+                ))
+                .await;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn fetch_curseforge_files_batch(
+    api_key: &str,
+    file_ids: &[u64],
+) -> Result<HashMap<u64, Value>, String> {
+    let key = require_cf_key(api_key)?;
+    if file_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut out = HashMap::new();
+    for chunk in file_ids.chunks(200) {
+        let raw_resp = client
+            .post(format!("{CURSEFORGE_API_BASE}/mods/files"))
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({ "fileIds": chunk }))
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge batch files: {e}"))?;
+        let resp: Value = check_cf_status(raw_resp, "mods/files")?
+            .json()
+            .await
+            .map_err(|e| format!("CurseForge batch JSON: {e}"))?;
+        for item in resp["data"].as_array().into_iter().flatten() {
+            if let Some(fid) = item["id"].as_u64() {
+                out.insert(fid, item.clone());
+            }
+        }
+    }
+    Ok(out)
+}

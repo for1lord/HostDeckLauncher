@@ -40,6 +40,7 @@
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let cpuCores = $state(4);
+  let hasEmbeddedCfKey = $state(false);
   let accounts = $state<Account[]>([]);
   let instances = $state<Instance[]>([]);
   let servers = $state<ServerEntry[]>([]);
@@ -56,6 +57,7 @@
     zerotierEnabled: false,
     companionIpcPort: 29485,
     showTooltips: true,
+    curseforgeApiKey: '',
   });
 
   let selectedInstanceId = $state<string | null>(null);
@@ -175,6 +177,7 @@
       javas = boot.javas;
       lanIp = boot.lanIp;
       cpuCores = boot.cpuCores;
+      hasEmbeddedCfKey = Boolean(boot.hasEmbeddedCfKey);
       selectedInstanceId = instances[0]?.id ?? null;
       selectedServerId = servers[0]?.id ?? null;
 
@@ -432,6 +435,9 @@
         {servers}
         {activeInstance}
         {activeServer}
+        {settings}
+        {hasEmbeddedCfKey}
+        onSaveSettings={saveSettings}
         initialProjectType={catalogProjectType}
         initialTargetKind={catalogTargetKind}
         onCreatedInstance={(inst) => {
@@ -463,6 +469,7 @@
         {cpuCores}
         {javas}
         {settings}
+        {hasEmbeddedCfKey}
         onSaveSettings={saveSettings}
         onUpdateJavas={(list) => (javas = list)}
         onToast={addToast}

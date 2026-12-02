@@ -9,18 +9,35 @@
     cpuCores: number;
     javas: JavaRuntime[];
     settings: LauncherSettings;
+    hasEmbeddedCfKey?: boolean;
     onSaveSettings: (s: LauncherSettings) => Promise<void>;
     onUpdateJavas: (list: JavaRuntime[]) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { dataDir, cpuCores, javas, settings, onSaveSettings, onUpdateJavas, onToast }: Props =
-    $props();
+  let {
+    dataDir,
+    cpuCores,
+    javas,
+    settings,
+    hasEmbeddedCfKey = false,
+    onSaveSettings,
+    onUpdateJavas,
+    onToast,
+  }: Props = $props();
 
   let draft = $state<LauncherSettings>(untrack(() => ({ ...settings })));
   let installingMajor = $state<number | null>(null);
   let saving = $state(false);
+  let showCfKey = $state(false);
   let portChanged = $derived(draft.companionIpcPort !== settings.companionIpcPort);
+
+  $effect(() => {
+    const extKey = settings.curseforgeApiKey ?? '';
+    if (extKey !== draft.curseforgeApiKey && !saving) {
+      draft.curseforgeApiKey = extKey;
+    }
+  });
 
   async function save() {
     saving = true;
@@ -139,6 +156,51 @@
         <div class="field" data-tip="Опциональный Azure Client ID для входа по Device Code (пусто = встроенный Microsoft Live ID)">
           <label for="setCid">Custom Azure Client ID (опц.)</label>
           <input id="setCid" class="inp mono" placeholder="Пусто = встроенный Live ID" bind:value={draft.customMsClientId} />
+        </div>
+      </div>
+
+      <div class="field" data-tip="Ключ Organization API Key с console.curseforge.com. Если ключ встроен при сборке лаунчера (CURSEFORGE_API_KEY), все пользователи качают моды сразу без заполнения этого поля.">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <label for="setCfKey" style="margin-bottom:0">
+            API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
+          </label>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            {#if hasEmbeddedCfKey && !(draft.curseforgeApiKey || '').trim()}
+              <span style="font-size:10.5px;color:var(--semantic-success);font-weight:600">
+                Встроен в сборку
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="btn-secondary mini"
+              style="height:20px;padding:0 7px;font-size:10px"
+              onclick={() => (showCfKey = !showCfKey)}
+            >
+              {showCfKey ? 'Скрыть' : 'Показать'}
+            </button>
+          </span>
+        </div>
+        <div style="display:flex;gap:6px">
+          <input
+            id="setCfKey"
+            class="inp mono"
+            type={showCfKey ? 'text' : 'password'}
+            placeholder={hasEmbeddedCfKey ? 'Пусто = встроенный ключ лаунчера' : '$2a$10$...'}
+            autocomplete="off"
+            spellcheck="false"
+            bind:value={draft.curseforgeApiKey}
+          />
+          {#if (draft.curseforgeApiKey || '').trim() !== (settings.curseforgeApiKey || '').trim()}
+            <button
+              type="button"
+              class="btn-primary mini"
+              style="height:32px;padding:0 10px;white-space:nowrap"
+              disabled={saving}
+              onclick={save}
+            >
+              Применить
+            </button>
+          {/if}
         </div>
       </div>
 

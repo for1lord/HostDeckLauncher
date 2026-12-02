@@ -5,6 +5,7 @@ import type {
   BackupResp,
   BootstrapData,
   CatalogHit,
+  CatalogSource,
   CatalogVersion,
   CompanionSyncResp,
   DeviceCodePrompt,
@@ -107,6 +108,7 @@ function previewBootstrap(): BootstrapData {
       zerotierEnabled: false,
       companionIpcPort: 29485,
       showTooltips: true,
+      curseforgeApiKey: '',
     },
     javas: [
       { major: 17, path: 'C:\\Program Files\\Eclipse Adoptium\\jdk-17\\bin\\java.exe', label: 'Temurin JDK 17', managed: false },
@@ -114,6 +116,7 @@ function previewBootstrap(): BootstrapData {
     ],
     lanIp: '192.168.1.42',
     cpuCores: 12,
+    hasEmbeddedCfKey: false,
   };
 }
 
@@ -208,20 +211,25 @@ export const api = {
       customName: customName ?? null,
     }),
   installModpack: (params: {
+    source?: CatalogSource;
     projectId: string;
     versionId?: string | null;
+    loader?: string | null;
     mcVersion?: string | null;
   }) =>
     call<ImportReport>('install_modpack_from_catalog', {
+      source: params.source || 'modrinth',
       projectId: params.projectId,
       versionId: params.versionId || null,
+      loader: params.loader || null,
       mcVersion: params.mcVersion || null,
     }),
   exportModpack: (instanceId: string, destPath: string) =>
     call<string>('export_modpack_cmd', { instanceId, destPath }),
 
-  // Modrinth Catalog & Content
+  // Modrinth & CurseForge Catalog & Content
   searchCatalog: (params: {
+    source?: CatalogSource;
     query: string;
     projectType: string;
     loader?: string | null;
@@ -231,23 +239,37 @@ export const api = {
     serverOnly: boolean;
     limit?: number;
   }) =>
-    call<{ hits: CatalogHit[]; totalHits: number }>('search_catalog', {
-      query: params.query,
-      projectType: params.projectType,
-      loader: params.loader || null,
-      mcVersion: params.mcVersion || null,
-      category: params.category || null,
-      sort: params.sort,
-      serverOnly: params.serverOnly,
-      limit: params.limit ?? 24,
-    }, () => ({ hits: [], totalHits: 0 })),
-  getCatalogVersions: (projectId: string, loader?: string | null, mcVersion?: string | null) =>
+    call<{ hits: CatalogHit[]; totalHits: number }>(
+      'search_catalog',
+      {
+        source: params.source || 'modrinth',
+        query: params.query,
+        projectType: params.projectType,
+        loader: params.loader || null,
+        mcVersion: params.mcVersion || null,
+        category: params.category || null,
+        sort: params.sort,
+        serverOnly: params.serverOnly,
+        limit: params.limit ?? 24,
+      },
+      () => ({ hits: [], totalHits: 0 })
+    ),
+  getCatalogVersions: (
+    projectId: string,
+    loader?: string | null,
+    mcVersion?: string | null,
+    source: CatalogSource = 'modrinth',
+    projectType?: string | null
+  ) =>
     call<CatalogVersion[]>('get_catalog_versions', {
+      source,
       projectId,
+      projectType: projectType || null,
       loader: loader || null,
       mcVersion: mcVersion || null,
     }),
   installCatalogItem: (params: {
+    source?: CatalogSource;
     targetKind: 'instance' | 'server';
     targetId: string;
     projectId: string;
@@ -257,6 +279,7 @@ export const api = {
     mcVersion?: string | null;
   }) =>
     call<string[]>('install_catalog_item', {
+      source: params.source || 'modrinth',
       targetKind: params.targetKind,
       targetId: params.targetId,
       projectId: params.projectId,

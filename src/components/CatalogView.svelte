@@ -2,13 +2,23 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
-  import type { CatalogHit, CatalogVersion, Instance, ServerEntry } from '../lib/types';
+  import type {
+    CatalogHit,
+    CatalogSource,
+    CatalogVersion,
+    Instance,
+    LauncherSettings,
+    ServerEntry,
+  } from '../lib/types';
 
   interface Props {
     instances: Instance[];
     servers: ServerEntry[];
     activeInstance: Instance | null;
     activeServer?: ServerEntry | null;
+    settings: LauncherSettings;
+    hasEmbeddedCfKey?: boolean;
+    onSaveSettings: (s: LauncherSettings) => Promise<void>;
     initialProjectType?: string;
     initialTargetKind?: 'instance' | 'server';
     onCreatedInstance: (inst: Instance) => void;
@@ -20,6 +30,9 @@
     servers,
     activeInstance,
     activeServer = null,
+    settings,
+    hasEmbeddedCfKey = false,
+    onSaveSettings,
     initialProjectType = 'mod',
     initialTargetKind = 'instance',
     onCreatedInstance,
@@ -35,6 +48,7 @@
     ['datapack', 'Датапаки'],
   ];
 
+  let source = $state<CatalogSource>('modrinth');
   let query = $state('');
   let projectType = $state('mod');
   let loaderFilter = $state('fabric');
@@ -46,6 +60,12 @@
   let hits = $state<CatalogHit[]>([]);
   let totalHits = $state(0);
   let searching = $state(false);
+
+  // Inline CurseForge API key prompt when switching to CurseForge without a saved key
+  let cfKeyDraft = $state('');
+  let showInlineCfKey = $state(false);
+  let savingCfKey = $state(false);
+  let hasCfKey = $derived(hasEmbeddedCfKey || Boolean((settings.curseforgeApiKey || '').trim()));
 
   // Version modal
   let pickedProject = $state<CatalogHit | null>(null);
@@ -115,15 +135,24 @@
   }
 
   async function search() {
+    if (source === 'curseforge' && !hasCfKey) {
+      hits = [];
+      totalHits = 0;
+      return;
+    }
     searching = true;
     try {
       const resp = await api.searchCatalog({
+        source,
         query,
         projectType,
-        loader: projectType === 'mod' || projectType === 'plugin' ? loaderFilter : null,
+        loader:
+          projectType === 'mod' || projectType === 'plugin' || projectType === 'modpack'
+            ? loaderFilter || null
+            : null,
         mcVersion: mcFilter.trim() || null,
         sort,
-        serverOnly: projectType === 'mod' ? serverOnly : false,
+        serverOnly: source === 'modrinth' && projectType === 'mod' ? serverOnly : false,
         limit: 24,
       });
       hits = resp.hits;
@@ -132,6 +161,35 @@
       onToast(`Ошибка каталога: ${e}`, 'err');
     } finally {
       searching = false;
+    }
+  }
+
+  function setSource(next: CatalogSource) {
+    if (next === source) return;
+    source = next;
+    hits = [];
+    totalHits = 0;
+    if (next === 'modrinth' || hasCfKey) {
+      search();
+    }
+  }
+
+  async function saveInlineCfKey() {
+    const trimmed = cfKeyDraft.trim();
+    if (!trimmed) {
+      onToast('Вставьте API-ключ CurseForge ($2a$10$...)', 'err');
+      return;
+    }
+    savingCfKey = true;
+    try {
+      await onSaveSettings({ ...settings, curseforgeApiKey: trimmed });
+      cfKeyDraft = '';
+      onToast('API-ключ CurseForge сохранён', 'ok');
+      await search();
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      savingCfKey = false;
     }
   }
 
@@ -149,10 +207,13 @@
     loadingVersions = true;
     versions = [];
     try {
+      const pt = hit.projectType || projectType;
       versions = await api.getCatalogVersions(
         hit.projectId,
-        projectType === 'mod' || projectType === 'plugin' ? loaderFilter : null,
-        mcFilter.trim() || null
+        pt === 'mod' || pt === 'plugin' || pt === 'modpack' ? loaderFilter || null : null,
+        mcFilter.trim() || null,
+        source,
+        pt
       );
     } catch (e) {
       onToast(String(e), 'err');
@@ -166,25 +227,31 @@
     projectType = pt;
     if (pt === 'plugin' && !['paper', 'purpur', 'folia', 'spigot', ''].includes(loaderFilter)) {
       loaderFilter = 'paper';
-    } else if (pt === 'mod' && !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)) {
+    } else if (
+      (pt === 'mod' || pt === 'modpack') &&
+      !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)
+    ) {
       loaderFilter = 'fabric';
     }
     search();
   }
 
-  // A modpack is not installed into an existing profile: it is downloaded as .mrpack and becomes
-  // a new profile with its own Minecraft version, loader, mods and configs.
+  // A modpack is not installed into an existing profile: it is downloaded (.mrpack / CurseForge .zip)
+  // and becomes a new profile with its own Minecraft version, loader, mods and configs.
   async function installModpack(hit: CatalogHit, versionId?: string) {
     installingVer = versionId || hit.projectId;
     try {
       const rep = await api.installModpack({
+        source,
         projectId: hit.projectId,
         versionId: versionId ?? null,
+        loader: loaderFilter || null,
         mcVersion: mcFilter.trim() || null,
       });
       pickedProject = null;
       onCreatedInstance(rep.instance);
-      const warn = rep.skippedWarnings.length > 0 ? ` Предупреждений: ${rep.skippedWarnings.length}.` : '';
+      const warn =
+        rep.skippedWarnings.length > 0 ? ` Предупреждений: ${rep.skippedWarnings.length}.` : '';
       onToast(
         `Сборка «${rep.instance.name}» скачана (${rep.downloadedFiles} файлов) и добавлена в профили.${warn}`,
         rep.skippedWarnings.length > 0 ? 'info' : 'ok'
@@ -209,6 +276,7 @@
     installingVer = versionId || hit.projectId;
     try {
       const installedFiles = await api.installCatalogItem({
+        source,
         targetKind,
         targetId,
         projectId: hit.projectId,
@@ -238,12 +306,31 @@
 
 <div class="view-host">
   <div class="card" style="padding:12px">
-    <div class="seg" style="margin-bottom:10px">
-      {#each PROJECT_TABS as [pt, label]}
-        <button type="button" class:active={projectType === pt} onclick={() => setProjectType(pt)}>
-          {label}
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
+      <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
+        <button
+          type="button"
+          class:active={source === 'modrinth'}
+          onclick={() => setSource('modrinth')}
+        >
+          Modrinth
         </button>
-      {/each}
+        <button
+          type="button"
+          class:active={source === 'curseforge'}
+          onclick={() => setSource('curseforge')}
+        >
+          CurseForge
+        </button>
+      </div>
+
+      <div class="seg" style="flex:1;min-width:320px">
+        {#each PROJECT_TABS as [pt, label]}
+          <button type="button" class:active={projectType === pt} onclick={() => setProjectType(pt)}>
+            {label}
+          </button>
+        {/each}
+      </div>
     </div>
 
     <form
@@ -256,11 +343,13 @@
       <input
         class="inp"
         style="flex:1;min-width:200px"
-        placeholder="Поиск в Modrinth (Sodium, Iris, Create, Fabric API...)"
+        placeholder={source === 'curseforge'
+          ? 'Поиск в CurseForge (JEI, Create, Biomes O Plenty, All the Mods...)'
+          : 'Поиск в Modrinth (Sodium, Iris, Create, Fabric API...)'}
         bind:value={query}
       />
 
-      {#if projectType === 'mod'}
+      {#if projectType === 'mod' || projectType === 'modpack'}
         <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={search}>
           <option value="fabric">Fabric</option>
           <option value="neoforge">NeoForge</option>
@@ -287,7 +376,7 @@
         <option value="newest">Новые</option>
       </select>
 
-      {#if projectType === 'mod'}
+      {#if source === 'modrinth' && projectType === 'mod'}
         <button
           type="button"
           class="btn-secondary"
@@ -302,7 +391,7 @@
         </button>
       {/if}
 
-      <button type="submit" class="btn-primary" disabled={searching}>
+      <button type="submit" class="btn-primary" disabled={searching || (source === 'curseforge' && !hasCfKey)}>
         {@html ICONS.search}
         <span>{searching ? 'Поиск...' : 'Найти'}</span>
       </button>
@@ -311,9 +400,45 @@
 
   <div class="catalog-layout">
     <div class="catalog-grid">
-      {#if hits.length === 0 && !searching}
+      {#if source === 'curseforge' && !hasCfKey}
+        <div class="card" style="grid-column:1/-1;max-width:620px;margin:12px auto;width:100%">
+          <h3>Подключение API-ключа CurseForge</h3>
+          <p class="hint" style="margin-bottom:12px">
+            Для поиска и скачивания модов, шейдеров, ресурспаков и сборок из CurseForge вставьте ваш
+            <b>Organization API Key</b> с портала <b>console.curseforge.com</b> (начинается с <code>$2a$10$...</code>).
+            Ключ сохраняется только локально на вашем ПК (можно изменить в разделе «Лаунчер»).
+          </p>
+          <form
+            style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
+            onsubmit={(e) => {
+              e.preventDefault();
+              saveInlineCfKey();
+            }}
+          >
+            <input
+              class="inp mono"
+              style="flex:1;min-width:240px"
+              type={showInlineCfKey ? 'text' : 'password'}
+              placeholder="$2a$10$..."
+              autocomplete="off"
+              spellcheck="false"
+              bind:value={cfKeyDraft}
+            />
+            <button
+              type="button"
+              class="btn-secondary"
+              onclick={() => (showInlineCfKey = !showInlineCfKey)}
+            >
+              {showInlineCfKey ? 'Скрыть' : 'Показать'}
+            </button>
+            <button type="submit" class="btn-primary" disabled={savingCfKey}>
+              {savingCfKey ? 'Сохранение...' : 'Сохранить ключ и загрузить'}
+            </button>
+          </form>
+        </div>
+      {:else if hits.length === 0 && !searching}
         <div class="empty" style="grid-column:1/-1">
-          Ничего не найдено по заданным фильтрам ({projectType} • {mcFilter || 'все версии'}). Нажмите «Найти» или ослабьте фильтр версии.
+          Ничего не найдено по заданным фильтрам ({source === 'curseforge' ? 'CurseForge' : 'Modrinth'} • {projectType} • {mcFilter || 'все версии'}). Нажмите «Найти» или ослабьте фильтр версии.
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
@@ -336,8 +461,13 @@
             <div class="mod-desc">{hit.description}</div>
 
             <div class="mod-meta">
-              <span>server: {hit.serverSide}</span>
-              <span>client: {hit.clientSide}</span>
+              {#if source === 'curseforge'}
+                <span>CurseForge #{hit.projectId}</span>
+                <span>{hit.categories.slice(0, 2).join(' • ') || hit.projectType}</span>
+              {:else}
+                <span>server: {hit.serverSide}</span>
+                <span>client: {hit.clientSide}</span>
+              {/if}
             </div>
 
             <div style="display:flex;gap:7px;margin-top:auto">
@@ -371,8 +501,13 @@
 
       {#if projectType === 'modpack'}
         <p class="hint">
-          Сборка скачивается файлом <b>.mrpack</b> и создаёт новый профиль: версия Minecraft, загрузчик,
-          моды и конфиги берутся из сборки. Скачанные сборки появляются во вкладке «Инстансы».
+          {#if source === 'curseforge'}
+            Сборка скачивается архивом CurseForge (<b>manifest.json</b>), создаёт новый профиль, распаковывает
+            <b>overrides</b> и автоматически докачивает все моды из манифеста по API-ключу.
+          {:else}
+            Сборка скачивается файлом <b>.mrpack</b> и создаёт новый профиль: версия Minecraft, загрузчик,
+            моды и конфиги берутся из сборки. Скачанные сборки появляются во вкладке «Инстансы».
+          {/if}
         </p>
       {:else}
         <div class="seg">
@@ -437,10 +572,10 @@
       {/if}
 
       <div class="kv">
-        <span>Найдено в Modrinth</span>
+        <span>Найдено в {source === 'curseforge' ? 'CurseForge' : 'Modrinth'}</span>
         <span class="tnum">{totalHits}</span>
       </div>
-      <div class="kv" data-tip="Библиотечные моды (например Fabric API) скачиваются и проверяются по SHA-1 автоматически">
+      <div class="kv" data-tip="Обязательные зависимости скачиваются и проверяются по SHA-1 автоматически">
         <span>Зависимости</span>
         <span>Автоустановка</span>
       </div>
