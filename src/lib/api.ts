@@ -242,6 +242,7 @@ export const api = {
     sort: string;
     serverOnly: boolean;
     limit?: number;
+    offset?: number;
   }) =>
     call<{ hits: CatalogHit[]; totalHits: number }>(
       'search_catalog',
@@ -255,6 +256,7 @@ export const api = {
         sort: params.sort,
         serverOnly: params.serverOnly,
         limit: params.limit ?? 24,
+        offset: params.offset ?? 0,
       },
       () => ({ hits: [], totalHits: 0 })
     ),

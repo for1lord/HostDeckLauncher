@@ -59,8 +59,14 @@
   let serverOnly = $state(false);
   let targetKind = $state<'instance' | 'server'>('instance');
   let targetId = $state('');
+  const PAGE_SIZE = 24;
   let hits = $state<CatalogHit[]>([]);
   let totalHits = $state(0);
+  let page = $state(1);
+  let totalPages = $derived(
+    Math.max(1, Math.ceil((source === 'curseforge' ? Math.min(totalHits, 10000) : totalHits) / PAGE_SIZE))
+  );
+  let gridEl = $state<HTMLDivElement | null>(null);
   let searching = $state(false);
   let mcVersions = $state<McVersionItem[]>([]);
   let installedItems = $state<InstalledMod[]>([]);
@@ -186,7 +192,8 @@
     }
   }
 
-  async function search() {
+  async function search(resetPage = true) {
+    if (resetPage) page = 1;
     if (source === 'curseforge' && !hasCfKey) {
       hits = [];
       totalHits = 0;
@@ -205,7 +212,8 @@
         mcVersion: mcFilter.trim() || null,
         sort,
         serverOnly: source === 'modrinth' && projectType === 'mod' ? serverOnly : false,
-        limit: 24,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
       });
       hits = resp.hits;
       totalHits = resp.totalHits;
@@ -214,6 +222,14 @@
     } finally {
       searching = false;
     }
+  }
+
+  function goToPage(nextPage: number) {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    if (clamped === page) return;
+    page = clamped;
+    gridEl?.scrollTo({ top: 0 });
+    void search(false);
   }
 
   function setSource(next: CatalogSource) {
@@ -403,7 +419,7 @@
       />
 
       {#if projectType === 'mod' || projectType === 'modpack'}
-        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={search}>
+        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={() => search()}>
           <option value="fabric">Fabric</option>
           <option value="neoforge">NeoForge</option>
           <option value="forge">Forge</option>
@@ -411,7 +427,7 @@
           <option value="">Любой</option>
         </select>
       {:else if projectType === 'plugin'}
-        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={search}>
+        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={() => search()}>
           <option value="paper">Paper</option>
           <option value="purpur">Purpur</option>
           <option value="folia">Folia</option>
@@ -420,14 +436,14 @@
         </select>
       {/if}
 
-      <select class="inp mono" style="width:auto" bind:value={mcFilter} onchange={search}>
+      <select class="inp mono" style="width:auto" bind:value={mcFilter} onchange={() => search()}>
         <option value="">Любая</option>
         {#each mcVersionOptions as ver (ver)}
           <option value={ver}>{ver}</option>
         {/each}
       </select>
 
-      <select class="inp" style="width:auto" bind:value={sort} onchange={search}>
+      <select class="inp" style="width:auto" bind:value={sort} onchange={() => search()}>
         <option value="downloads">Популярные</option>
         <option value="relevance">По релевантности</option>
         <option value="updated">Недавно обновлены</option>
@@ -457,7 +473,7 @@
   </div>
 
   <div class="catalog-layout">
-    <div class="catalog-grid">
+    <div class="catalog-grid" bind:this={gridEl}>
       {#if source === 'curseforge' && !hasCfKey}
         <div class="card" style="grid-column:1/-1;max-width:620px;margin:12px auto;width:100%">
           <h3>Подключение API-ключа CurseForge</h3>
@@ -565,6 +581,30 @@
             </div>
           </div>
         {/each}
+
+        {#if totalPages > 1}
+          <div style="grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:10px;padding:8px 0">
+            <button
+              type="button"
+              class="btn-secondary mini"
+              disabled={searching || page <= 1}
+              onclick={() => goToPage(page - 1)}
+            >
+              ← Назад
+            </button>
+            <span class="tnum" style="font-size:12px;color:var(--text-secondary)">
+              Страница {page} из {totalPages}
+            </span>
+            <button
+              type="button"
+              class="btn-secondary mini"
+              disabled={searching || page >= totalPages}
+              onclick={() => goToPage(page + 1)}
+            >
+              Вперёд →
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
 

@@ -658,6 +658,7 @@ async fn search_catalog(
     sort: String,
     server_only: bool,
     limit: Option<usize>,
+    offset: Option<usize>,
 ) -> Result<CatalogSearchResp, String> {
     let (hits, total_hits) = if source.as_deref() == Some("curseforge") {
         let cf_key = resolve_cf_key(&st);
@@ -669,6 +670,7 @@ async fn search_catalog(
             mc_version.as_deref(),
             &sort,
             limit.unwrap_or(24),
+            offset.unwrap_or(0),
         )
         .await?
     } else {
@@ -681,6 +683,7 @@ async fn search_catalog(
             &sort,
             server_only,
             limit.unwrap_or(24),
+            offset.unwrap_or(0),
         )
         .await?
     };

@@ -65,6 +65,7 @@ pub async fn search_modrinth(
     sort: &str,
     server_only: bool,
     limit: usize,
+    offset: usize,
 ) -> Result<(Vec<CatalogHit>, u64), String> {
     let mut facets: Vec<Vec<String>> = Vec::new();
     facets.push(vec![format!("project_type:{project_type}")]);
@@ -102,6 +103,7 @@ pub async fn search_modrinth(
             ("facets", &facets_json),
             ("index", index),
             ("limit", &limit.clamp(1, 60).to_string()),
+            ("offset", &offset.to_string()),
         ])
         .send()
         .await
@@ -635,6 +637,7 @@ pub async fn search_curseforge(
     mc_ver: Option<&str>,
     sort: &str,
     limit: usize,
+    offset: usize,
 ) -> Result<(Vec<CatalogHit>, u64), String> {
     let key = require_cf_key(api_key)?;
     let client = reqwest::Client::builder()
@@ -642,12 +645,15 @@ pub async fn search_curseforge(
         .build()
         .map_err(|e| e.to_string())?;
 
+    let page_size = limit.clamp(1, 50);
+    let safe_index = offset.min(10_000usize.saturating_sub(page_size));
     let mut qp: Vec<(&str, String)> = vec![
         ("gameId", MINECRAFT_GAME_ID.to_owned()),
         ("classId", cf_class_id(project_type).to_string()),
         ("sortField", cf_sort_field(sort).to_owned()),
         ("sortOrder", "desc".to_owned()),
-        ("pageSize", limit.clamp(1, 50).to_string()),
+        ("pageSize", page_size.to_string()),
+        ("index", safe_index.to_string()),
     ];
     if !query.trim().is_empty() {
         qp.push(("searchFilter", query.trim().to_owned()));
