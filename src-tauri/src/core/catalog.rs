@@ -472,12 +472,61 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
     let path = root.join("mods").join(file);
     if let Ok(f) = fs::File::open(&path) {
         if let Ok(mut za) = zip::ZipArchive::new(f) {
+            use std::io::Read;
             if let Ok(mut ent) = za.by_name("fabric.mod.json") {
-                use std::io::Read;
                 let mut s = String::new();
                 if ent.read_to_string(&mut s).is_ok() {
                     if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                        if v.get("environment").and_then(|e| e.as_str()) == Some("client") {
+                        if v.get("environment")
+                            .and_then(|e| e.as_str())
+                            .map(|e| e.eq_ignore_ascii_case("client"))
+                            .unwrap_or(false)
+                        {
+                            return true;
+                        }
+                        if let Some(ep) = v.get("entrypoints").and_then(|e| e.as_object()) {
+                            let has_client = ep
+                                .get("client")
+                                .and_then(|a| a.as_array())
+                                .map(|a| !a.is_empty())
+                                .unwrap_or(false);
+                            let has_main = ep
+                                .get("main")
+                                .and_then(|a| a.as_array())
+                                .map(|a| !a.is_empty())
+                                .unwrap_or(false);
+                            let has_server = ep
+                                .get("server")
+                                .and_then(|a| a.as_array())
+                                .map(|a| !a.is_empty())
+                                .unwrap_or(false);
+                            if has_client && !has_main && !has_server {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut ent) = za.by_name("quilt.mod.json") {
+                let mut s = String::new();
+                if ent.read_to_string(&mut s).is_ok() {
+                    if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                        if v.pointer("/minecraft/environment")
+                            .and_then(|e| e.as_str())
+                            .map(|e| e.eq_ignore_ascii_case("client"))
+                            .unwrap_or(false)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            for toml_name in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+                if let Ok(mut ent) = za.by_name(toml_name) {
+                    let mut s = String::new();
+                    if ent.read_to_string(&mut s).is_ok() {
+                        let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+                        if compact.contains("clientSideOnly=true") {
                             return true;
                         }
                     }
