@@ -4,7 +4,15 @@
   import { ICONS } from '../lib/icons';
   import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
-  import type { InstalledMod, LauncherSettings, NetworkInfo, ServerEntry, ServerTab } from '../lib/types';
+  import type {
+    InstalledMod,
+    LauncherSettings,
+    NetworkInfo,
+    PortProbeResult,
+    ServerEntry,
+    ServerTab,
+    TunnelInfo,
+  } from '../lib/types';
   import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
@@ -18,7 +26,10 @@
     onSelectTab: (tab: ServerTab) => void;
     lanIp: string;
     wanIp?: string | null;
+    activeTunnel?: TunnelInfo | null;
+    wanOpen?: boolean | null;
     onNetworkUpdated?: (info: NetworkInfo) => void;
+    onProbeUpdated?: (res: PortProbeResult) => void;
     logs: string;
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
@@ -37,7 +48,10 @@
     onSelectTab,
     lanIp,
     wanIp = null,
+    activeTunnel = null,
+    wanOpen = null,
     onNetworkUpdated,
+    onProbeUpdated,
     logs,
     onClearLogs,
     onRefreshServer,
@@ -47,7 +61,46 @@
     onToast,
   }: Props = $props();
 
-  let primaryHost = $derived(wanIp || lanIp);
+  let addrInfo = $derived.by(() => {
+    if (wanOpen === true && wanIp) {
+      return {
+        tag: 'WAN',
+        host: wanIp,
+        tone: 'var(--semantic-success)',
+        tip: `Внешний WAN-порт открыт для друзей из интернета. Локальный: ${lanIp}`,
+      };
+    }
+    if (wanOpen === false && activeTunnel?.address) {
+      return {
+        tag: activeTunnel.id === 'radmin' ? 'RADMIN' : 'VPN',
+        host: activeTunnel.address,
+        tone: 'var(--semantic-success)',
+        tip: `WAN-порт недоступен снаружи (NAT / нет проброса). Скопируется адрес ${activeTunnel.name}`,
+      };
+    }
+    if (wanOpen === false) {
+      return {
+        tag: 'WAN ЗАКРЫТ',
+        host: lanIp,
+        tone: 'var(--accent-primary)',
+        tip: `WAN (${wanIp || 'не определён'}) закрыт снаружи: нужен проброс порта на роутере (либо серый IP у провайдера). Используйте Radmin VPN / ZeroTier / Playit`,
+      };
+    }
+    if (wanIp) {
+      return {
+        tag: 'WAN',
+        host: wanIp,
+        tone: 'var(--text-muted)',
+        tip: `Внешний WAN-адрес (при запуске сервера проверяется доступность порта). Локальный: ${lanIp}`,
+      };
+    }
+    return {
+      tag: 'LAN',
+      host: lanIp,
+      tone: 'var(--text-muted)',
+      tip: `Локальный адрес в вашей сети (${lanIp})`,
+    };
+  });
 
   let draft = $state<ServerEntry | null>(null);
   let draftDirty = $state(false);
@@ -364,12 +417,14 @@
 
   async function copyAddress() {
     if (!server) return;
-    const addr = `${primaryHost}:${server.port}`;
+    const addr = `${addrInfo.host}:${server.port}`;
     try {
       await navigator.clipboard.writeText(addr);
       onToast(
-        wanIp ? `Внешний WAN-адрес скопирован: ${addr}` : `WAN IP не определён — скопирован LAN: ${addr}`,
-        'ok'
+        wanOpen === false && !activeTunnel?.address
+          ? `WAN-порт закрыт снаружи — скопирован локальный адрес: ${addr}`
+          : `${addrInfo.tag}-адрес скопирован: ${addr}`,
+        wanOpen === false && !activeTunnel?.address ? 'info' : 'ok'
       );
     } catch {
       onToast(addr, 'info');
@@ -410,7 +465,7 @@
   </div>
 
   {#if activeTab === 'network'}
-    <NetworkView {lanIp} {wanIp} {onNetworkUpdated} servers={allServers} {settings} {onToast} />
+    <NetworkView {lanIp} {wanIp} {onNetworkUpdated} {onProbeUpdated} servers={allServers} {settings} {onToast} />
   {:else if activeTab === 'console'}
     <ServerConsolePanel
       {server}
@@ -536,19 +591,11 @@
           </div>
 
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <div
-              class="ip-chip"
-              data-tip={wanIp
-                ? `Внешний адрес (WAN) для друзей из интернета. Локальный: ${lanIp}:${server.port}`
-                : `WAN IP не определён — показан локальный LAN (${lanIp}:${server.port})`}
-            >
-              <span
-                class="sz mono"
-                style="font-weight:700;color:{wanIp ? 'var(--semantic-success)' : 'var(--text-muted)'}"
-              >
-                {wanIp ? 'WAN' : 'LAN'}
+            <div class="ip-chip" data-tip={addrInfo.tip}>
+              <span class="sz mono" style="font-weight:700;color:{addrInfo.tone}">
+                {addrInfo.tag}
               </span>
-              <span class="tnum">{primaryHost}:{server.port}</span>
+              <span class="tnum">{addrInfo.host}:{server.port}</span>
               <button type="button" onclick={copyAddress}>Копировать</button>
             </div>
             {#if server.cpuLimitCheck}

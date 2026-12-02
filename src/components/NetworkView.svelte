@@ -2,18 +2,19 @@
   import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
-  import type { LauncherSettings, NetworkInfo, PortProbeResult, ServerEntry } from '../lib/types';
+  import type { LauncherSettings, NetworkInfo, PortProbeResult, ServerEntry, TunnelInfo } from '../lib/types';
 
   interface Props {
     lanIp: string;
     wanIp?: string | null;
     onNetworkUpdated?: (info: NetworkInfo) => void;
+    onProbeUpdated?: (res: PortProbeResult) => void;
     servers: ServerEntry[];
     settings: LauncherSettings;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { lanIp, wanIp = null, onNetworkUpdated, servers, settings, onToast }: Props = $props();
+  let { lanIp, wanIp = null, onNetworkUpdated, onProbeUpdated, servers, settings, onToast }: Props = $props();
 
   let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let probePort = $state(25565);
@@ -56,8 +57,9 @@
   async function refreshTunnelsOnly() {
     refreshingTunnels = true;
     try {
-      const tunnels = await api.detectTunnels();
+      const tunnels: TunnelInfo[] = await api.detectTunnels();
       net = { ...net, tunnels };
+      onNetworkUpdated?.(net);
     } catch {
       /* ignore */
     } finally {
@@ -80,7 +82,12 @@
   async function runProbe() {
     probing = true;
     try {
-      probeRes = await api.probeServerPort(probePort);
+      probeRes = await api.probeServerPort(probePort, true);
+      if (probeRes.wanIp) {
+        net = { ...net, wanIp: probeRes.wanIp };
+        onNetworkUpdated?.(net);
+      }
+      onProbeUpdated?.(probeRes);
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -180,7 +187,7 @@
       {#if probeRes}
         <div class="card" style="background:var(--bg-input);margin-bottom:14px">
           <div class="kv">
-            <span>Порт {probeRes.port}</span>
+            <span>Локальный порт {probeRes.port}</span>
             <span style="color:{probeRes.tcpListening ? 'var(--semantic-success)' : 'var(--accent-primary)'}">
               {probeRes.tcpListening ? 'TCP слушает (сервер активен)' : 'TCP не занят'}
             </span>
@@ -189,6 +196,26 @@
             <span>UDP 0.0.0.0:{probeRes.port}</span>
             <span>{probeRes.udpFree ? 'Свободен для Voice/Query' : 'Используется'}</span>
           </div>
+          {#if probeRes.tcpListening}
+            <div class="kv">
+              <span>UPnP (роутер)</span>
+              <span style="color:{probeRes.upnpOk ? 'var(--semantic-success)' : 'var(--text-muted)'}">
+                {probeRes.upnpOk ? 'Проброшен автоматически' : 'Не отвечает (нужен ручной проброс или VPN)'}
+              </span>
+            </div>
+            <div class="kv">
+              <span>Доступ снаружи (WAN)</span>
+              <span
+                style="color:{probeRes.wanOpen === true ? 'var(--semantic-success)' : probeRes.wanOpen === false ? 'var(--accent-primary)' : 'var(--text-muted)'}"
+              >
+                {probeRes.wanOpen === true
+                  ? 'Открыт из интернета'
+                  : probeRes.wanOpen === false
+                    ? 'Закрыт снаружи (NAT / нужен Radmin VPN или Playit)'
+                    : 'Не удалось проверить'}
+              </span>
+            </div>
+          {/if}
         </div>
       {/if}
 

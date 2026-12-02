@@ -408,6 +408,38 @@ impl ServerManager {
                 });
             }
         }
+
+        let app_net = app.clone();
+        let port = s.port;
+        std::thread::spawn(move || {
+            let lan = lan_ip();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let (upnp_ok, wan, wan_open) = if let Ok(rt) = rt {
+                rt.block_on(async {
+                    let upnp = try_upnp_forward(&lan, port).await;
+                    let wip = wan_ip().await.ok();
+                    let open = match wip.as_deref() {
+                        Some(ip) => check_wan_port_open(ip, port).await,
+                        None => None,
+                    };
+                    (upnp, wip, open)
+                })
+            } else {
+                (false, None, None)
+            };
+            let _ = app_net.emit(
+                "server-net-probe",
+                json!({
+                    "serverId": sid,
+                    "port": port,
+                    "upnpOk": upnp_ok,
+                    "wanIp": wan,
+                    "wanOpen": wan_open,
+                }),
+            );
+        });
         Ok(())
     }
 
@@ -1069,6 +1101,168 @@ pub fn probe_port(port: u16) -> Value {
         "tcpListening": tcp_ok,
         "udpFree": udp_bind_free
     })
+}
+
+pub fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    Some(xml[start..end].trim())
+}
+
+pub fn extract_upnp_control_url(base_url: &str, xml: &str) -> Option<(String, String)> {
+    for svc_type in [
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        "urn:schemas-upnp-org:service:WANIPConnection:2",
+        "urn:schemas-upnp-org:service:WANPPPConnection:1",
+    ] {
+        if let Some(pos) = xml.find(svc_type) {
+            let chunk = &xml[pos..];
+            let end = chunk.find("</service>").unwrap_or(chunk.len());
+            if let Some(ctrl) = extract_xml_tag(&chunk[..end], "controlURL") {
+                let full = if ctrl.starts_with("http://") || ctrl.starts_with("https://") {
+                    ctrl.to_owned()
+                } else {
+                    let origin = reqwest::Url::parse(base_url)
+                        .ok()
+                        .map(|u| format!("{}://{}", u.scheme(), u.authority()))?;
+                    if ctrl.starts_with('/') {
+                        format!("{origin}{ctrl}")
+                    } else {
+                        format!("{origin}/{ctrl}")
+                    }
+                };
+                return Some((full, svc_type.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+pub async fn try_upnp_forward(lan: &str, port: u16) -> bool {
+    let Ok(bind_ip) = lan.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    if bind_ip.is_loopback() {
+        return false;
+    }
+    let Ok(udp) = UdpSocket::bind((bind_ip, 0)) else {
+        return false;
+    };
+    let _ = udp.set_read_timeout(Some(Duration::from_millis(1200)));
+    let req = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+    if udp.send_to(req.as_bytes(), "239.255.255.250:1900").is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 2048];
+    let Ok((n, _)) = udp.recv_from(&mut buf) else {
+        return false;
+    };
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    let Some(loc) = resp.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        if k.trim().eq_ignore_ascii_case("location") {
+            Some(v.trim().to_owned())
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1800))
+        .build()
+    else {
+        return false;
+    };
+    let Ok(xml_resp) = client.get(&loc).send().await else {
+        return false;
+    };
+    let Ok(xml) = xml_resp.text().await else {
+        return false;
+    };
+    let Some((control_url, service_type)) = extract_upnp_control_url(&loc, &xml) else {
+        return false;
+    };
+
+    let mut any_ok = false;
+    for proto in ["TCP", "UDP"] {
+        let soap = format!(
+            "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:AddPortMapping xmlns:u=\"{service_type}\"><NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>{proto}</NewProtocol><NewInternalPort>{port}</NewInternalPort><NewInternalClient>{lan}</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>HostDeck</NewPortMappingDescription><NewLeaseDuration>0</NewLeaseDuration></u:AddPortMapping></s:Body></s:Envelope>"
+        );
+        let action = format!("\"{service_type}#AddPortMapping\"");
+        if let Ok(r) = client
+            .post(&control_url)
+            .header("Content-Type", "text/xml; charset=\"utf-8\"")
+            .header("SOAPAction", action)
+            .body(soap)
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                any_ok = true;
+            }
+        }
+    }
+    any_ok
+}
+
+pub fn parse_portchecker_open(body: &str, port: u16) -> Option<bool> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let arr = v.get("check")?.as_array()?;
+    for item in arr {
+        if item.get("port").and_then(|p| p.as_u64()) == Some(port as u64) {
+            return item.get("status").and_then(|s| s.as_bool());
+        }
+    }
+    None
+}
+
+pub async fn check_wan_port_open(wan: &str, port: u16) -> Option<bool> {
+    let clean_ip = parse_public_ipv4(wan)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(3500))
+        .build()
+        .ok()?;
+    let resp = client
+        .post("https://portchecker.io/api/v1/query")
+        .json(&json!({ "host": clean_ip, "ports": [port] }))
+        .send()
+        .await
+        .ok()?;
+    let txt = resp.text().await.ok()?;
+    parse_portchecker_open(&txt, port)
+}
+
+pub async fn probe_port_with_wan(port: u16, check_wan: bool) -> Value {
+    let mut base = probe_port(port);
+    let tcp_listening = base
+        .get("tcpListening")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut upnp_ok: Option<bool> = None;
+    let mut wan_ip_val: Option<String> = None;
+    let mut wan_open: Option<bool> = None;
+
+    if check_wan {
+        let lan = lan_ip();
+        if tcp_listening {
+            upnp_ok = Some(try_upnp_forward(&lan, port).await);
+        }
+        wan_ip_val = wan_ip().await.ok();
+        if let (true, Some(ref wip)) = (tcp_listening, wan_ip_val.as_ref()) {
+            wan_open = check_wan_port_open(wip, port).await;
+        }
+    }
+
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("upnpOk".into(), json!(upnp_ok));
+        obj.insert("wanIp".into(), json!(wan_ip_val));
+        obj.insert("wanOpen".into(), json!(wan_open));
+    }
+    base
 }
 
 pub fn lan_ip() -> String {

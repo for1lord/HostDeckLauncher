@@ -29,7 +29,7 @@ use crate::core::loaders::{
 };
 use crate::core::mc_meta::{download_file_verified, fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
-    detect_tunnels, lan_ip, open_external_path_or_url, probe_port, read_server_log,
+    detect_tunnels, lan_ip, open_external_path_or_url, probe_port_with_wan, read_server_log,
     read_server_properties_map, save_server_properties_map, spawn_companion_ipc_server, wan_ip,
     write_server_properties, DiagContext, ServerManager, UiHealthReport,
 };
@@ -1735,8 +1735,8 @@ fn backup_server_cmd(st: State<AppState>, server_id: u32) -> Result<BackupResp, 
 }
 
 #[tauri::command]
-fn probe_server_port_cmd(port: u16) -> Value {
-    probe_port(port)
+async fn probe_server_port_cmd(port: u16, check_wan: Option<bool>) -> Value {
+    probe_port_with_wan(port, check_wan.unwrap_or(true)).await
 }
 
 #[tauri::command]
@@ -2641,7 +2641,9 @@ mod tests {
 
     #[test]
     fn public_ipv4_validation_filters_private_and_ipv6() {
-        use crate::core::server_mgr::parse_public_ipv4;
+        use crate::core::server_mgr::{
+            extract_upnp_control_url, parse_portchecker_open, parse_public_ipv4,
+        };
 
         assert_eq!(parse_public_ipv4("203.0.113.5\n"), Some("203.0.113.5".into()));
         assert_eq!(parse_public_ipv4("\"85.117.44.10\""), Some("85.117.44.10".into()));
@@ -2649,5 +2651,17 @@ mod tests {
         assert_eq!(parse_public_ipv4("127.0.0.1"), None);
         assert_eq!(parse_public_ipv4("10.0.0.1"), None);
         assert_eq!(parse_public_ipv4("2001:db8::1"), None);
+
+        let xml = r#"<root><device><serviceList><service>
+            <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+            <controlURL>/ctl/IPConn</controlURL>
+        </service></serviceList></device></root>"#;
+        let (ctrl, svc) = extract_upnp_control_url("http://192.168.3.1:5000/rootDesc.xml", xml).unwrap();
+        assert_eq!(ctrl, "http://192.168.3.1:5000/ctl/IPConn");
+        assert_eq!(svc, "urn:schemas-upnp-org:service:WANIPConnection:1");
+
+        let ok_json = r#"{"error":false,"check":[{"port":25568,"status":false}]}"#;
+        assert_eq!(parse_portchecker_open(ok_json, 25568), Some(false));
+        assert_eq!(parse_portchecker_open(r#"{"check":[{"port":25565,"status":true}]}"#, 25565), Some(true));
     }
 }

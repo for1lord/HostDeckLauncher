@@ -25,6 +25,8 @@
     companionServer: ServerEntry | null;
     lanIp: string;
     wanIp?: string | null;
+    activeTunnel?: TunnelInfo | null;
+    companionWanOpen?: boolean | null;
     javas: JavaRuntime[];
     logs: string;
     onClearLogs: () => void;
@@ -48,6 +50,8 @@
     companionServer,
     lanIp,
     wanIp = null,
+    activeTunnel = null,
+    companionWanOpen = null,
     javas,
     logs,
     onClearLogs,
@@ -174,13 +178,19 @@
   let friendAddrOptions = $derived.by(() => {
     if (!companionServer) return [];
     const opts: { label: string; addr: string }[] = [];
-    if (wanIp) {
+    if (companionWanOpen === true && wanIp) {
       opts.push({ label: `WAN (${wanIp}:${companionServer.port})`, addr: `${wanIp}:${companionServer.port}` });
     }
     for (const t of tunnels) {
       if (t.address) {
         opts.push({ label: `${t.name} (${t.address}:${companionServer.port})`, addr: `${t.address}:${companionServer.port}` });
       }
+    }
+    if (companionWanOpen !== true && wanIp) {
+      opts.push({
+        label: `WAN (${wanIp}:${companionServer.port}${companionWanOpen === false ? ' — порт закрыт' : ''})`,
+        addr: `${wanIp}:${companionServer.port}`,
+      });
     }
     opts.push({ label: `LAN (${lanIp}:${companionServer.port})`, addr: `${lanIp}:${companionServer.port}` });
     return opts;
@@ -740,7 +750,16 @@
             <div style="min-width:0">
               <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{companionServer.name}</div>
               <div class="sz mono" style="color:var(--text-muted);margin-top:2px">
-                {companionServer.core} {companionServer.mcVersion} • {wanIp ? `WAN ${wanIp}` : `LAN ${lanIp}`}:{companionServer.port}
+                {companionServer.core} {companionServer.mcVersion} •
+                {#if companionWanOpen === true && wanIp}
+                  WAN {wanIp}:{companionServer.port}
+                {:else if companionWanOpen === false && activeTunnel?.address}
+                  {activeTunnel.name} {activeTunnel.address}:{companionServer.port}
+                {:else if companionWanOpen === false}
+                  LAN {lanIp}:{companionServer.port} (WAN закрыт)
+                {:else}
+                  {wanIp ? `WAN ${wanIp}` : `LAN ${lanIp}`}:{companionServer.port}
+                {/if}
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">

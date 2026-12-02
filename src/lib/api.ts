@@ -27,6 +27,7 @@ import type {
   PortProbeResult,
   ProgressEvent,
   ServerEntry,
+  ServerNetProbeEvent,
   TunnelInfo,
   WorldInfo,
 } from './types';
@@ -489,11 +490,14 @@ export const api = {
     call<void>('send_server_command_cmd', { serverId, command }),
   getServerLogs: (serverId: number) => call<string>('get_server_logs_cmd', { serverId }, () => ''),
   backupServer: (serverId: number) => call<BackupResp>('backup_server_cmd', { serverId }),
-  probeServerPort: (port: number) =>
-    call<PortProbeResult>('probe_server_port_cmd', { port }, () => ({
+  probeServerPort: (port: number, checkWan = true) =>
+    call<PortProbeResult>('probe_server_port_cmd', { port, checkWan }, () => ({
       port,
       tcpListening: false,
       udpFree: true,
+      upnpOk: null,
+      wanIp: null,
+      wanOpen: null,
     })),
   detectTunnels: () => call<TunnelInfo[]>('detect_tunnels_cmd', undefined, () => []),
   getNetworkInfo: () =>
@@ -520,6 +524,7 @@ export async function subscribeEvents(handlers: {
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
+  onServerNetProbe?: (ev: ServerNetProbeEvent) => void;
   onDiagSwitchView?: (view: string) => void;
   onCfPendingUpdated?: (ev: { instanceId: string; collected: number; remaining: PendingCfFile[] }) => void;
 }): Promise<UnlistenFn[]> {
@@ -559,6 +564,13 @@ export async function subscribeEvents(handlers: {
   if (handlers.onServerLog) {
     unsubs.push(
       await listen<{ id: number; line: string }>('server-log', (e) => handlers.onServerLog?.(e.payload))
+    );
+  }
+  if (handlers.onServerNetProbe) {
+    unsubs.push(
+      await listen<ServerNetProbeEvent>('server-net-probe', (e) =>
+        handlers.onServerNetProbe?.(e.payload)
+      )
     );
   }
   if (handlers.onDiagSwitchView) {

@@ -21,7 +21,9 @@
     NavView,
     ProgressEvent,
     ServerEntry,
+    ServerNetProbeEvent,
     ServerTab,
+    TunnelInfo,
   } from './lib/types';
 
   interface Toast {
@@ -36,10 +38,12 @@
   let catalogProjectType = $state('mod');
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
-  let appVersion = $state('0.3.3');
+  let appVersion = $state('0.3.4');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let wanIp = $state<string | null>(null);
+  let tunnels = $state<TunnelInfo[]>([]);
+  let serverNetProbes = $state<Record<number, ServerNetProbeEvent>>({});
   let cpuCores = $state(4);
   let hasEmbeddedCfKey = $state(false);
   let accounts = $state<Account[]>([]);
@@ -229,6 +233,10 @@
           [id]: merged.length > 26000 ? merged.slice(-26000) : merged,
         };
       },
+      onServerNetProbe: (ev) => {
+        serverNetProbes = { ...serverNetProbes, [ev.serverId]: ev };
+        if (ev.wanIp) wanIp = ev.wanIp;
+      },
       onDiagSwitchView: (v) => {
         const valid: NavView[] = [
           'instances',
@@ -318,6 +326,7 @@
       .then((info) => {
         if (info.lanIp) lanIp = info.lanIp;
         wanIp = info.wanIp ?? null;
+        tunnels = info.tunnels ?? [];
       })
       .catch(() => {});
 
@@ -483,6 +492,14 @@
         {companionServer}
         {lanIp}
         {wanIp}
+        activeTunnel={tunnels.find((t) => t.running && t.address) ?? null}
+        companionWanOpen={
+          companionServer &&
+          companionServer.status === 'running' &&
+          serverNetProbes[companionServer.id]?.port === companionServer.port
+            ? (serverNetProbes[companionServer.id]?.wanOpen ?? null)
+            : null
+        }
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
         onClearLogs={() => {
@@ -531,9 +548,33 @@
         onSelectTab={selectServerTab}
         {lanIp}
         {wanIp}
+        activeTunnel={tunnels.find((t) => t.running && t.address) ?? null}
+        wanOpen={
+          activeServer &&
+          activeServer.status === 'running' &&
+          serverNetProbes[activeServer.id]?.port === activeServer.port
+            ? (serverNetProbes[activeServer.id]?.wanOpen ?? null)
+            : null
+        }
         onNetworkUpdated={(info) => {
           if (info.lanIp) lanIp = info.lanIp;
-          wanIp = info.wanIp ?? null;
+          if (info.wanIp !== undefined) wanIp = info.wanIp ?? null;
+          if (info.tunnels) tunnels = info.tunnels;
+        }}
+        onProbeUpdated={(res) => {
+          if (activeServer && res.port === activeServer.port) {
+            serverNetProbes = {
+              ...serverNetProbes,
+              [activeServer.id]: {
+                serverId: activeServer.id,
+                port: res.port,
+                upnpOk: Boolean(res.upnpOk),
+                wanIp: res.wanIp ?? wanIp,
+                wanOpen: res.wanOpen ?? null,
+              },
+            };
+          }
+          if (res.wanIp) wanIp = res.wanIp;
         }}
         logs={activeServer ? (serverLogs[activeServer.id] ?? '') : ''}
         onClearLogs={() => {

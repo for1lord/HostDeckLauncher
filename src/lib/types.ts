@@ -278,6 +278,17 @@ export interface PortProbeResult {
   port: number;
   tcpListening: boolean;
   udpFree: boolean;
+  upnpOk?: boolean | null;
+  wanIp?: string | null;
+  wanOpen?: boolean | null;
+}
+
+export interface ServerNetProbeEvent {
+  serverId: number;
+  port: number;
+  upnpOk: boolean;
+  wanIp?: string | null;
+  wanOpen?: boolean | null;
 }
 
 export interface PendingCfFile {
