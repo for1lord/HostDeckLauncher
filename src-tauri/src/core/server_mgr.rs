@@ -4,11 +4,14 @@ use crate::core::fs_ops::{backup_zip, dir_size_bytes};
 use crate::core::loaders::install_server_core;
 use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
 use crate::core::sys_win::{
-    proc_usage_raw, win_affinity_limit, win_close_handle, win_cpu_limit, win_cpu_limit_update,
+    loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit, win_close_handle, win_cpu_limit,
+    win_cpu_limit_update,
 };
 use crate::models::{
-    BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups, ServerEntry,
+    Account, BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups,
+    ServerEntry,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -823,20 +826,161 @@ pub async fn wan_ip() -> Result<String, String> {
     Err("Не удалось определить внешний IP".to_owned())
 }
 
-/// Starts a tiny localhost HTTP JSON endpoint (`127.0.0.1:<port>`) so the optional Java Companion Mod
-/// inside Minecraft can query the built-in server status & invite address in real time.
-pub fn spawn_companion_ipc_server(port: u16, mgr: Arc<ServerManager>, settings: Arc<Mutex<LauncherSettings>>) {
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiHealthReport {
+    pub mounted: bool,
+    pub active_view: String,
+    pub root_html_len: usize,
+    pub client_width: u32,
+    pub client_height: u32,
+    pub last_error: Option<String>,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Clone)]
+pub struct DiagContext {
+    pub dirs: AppDirs,
+    pub accounts: Arc<Mutex<Vec<Account>>>,
+    pub instances: Arc<Mutex<Vec<Instance>>>,
+    pub mgr: Arc<ServerManager>,
+    pub settings: Arc<Mutex<LauncherSettings>>,
+    pub ui_health: Arc<Mutex<UiHealthReport>>,
+    pub app_handle: Arc<Mutex<Option<AppHandle>>>,
+}
+
+fn write_http_json(stream: &mut TcpStream, status: &str, body: String) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+}
+
+/// Starts a localhost HTTP JSON endpoint (`127.0.0.1:<port>`) serving:
+/// - `GET /` for the optional Fabric Companion Mod inside Minecraft
+/// - `GET /diag` & `POST /diag/reload|view/...` for HostDeck Launcher Inspector MCP checks.
+pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
+    use tauri::Manager;
+
     std::thread::spawn(move || {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else {
             return;
         };
         for stream in listener.incoming().flatten() {
             let mut st = stream;
-            let mut buf = [0u8; 1024];
-            let _ = st.read(&mut buf);
-            let _ = &settings;
+            let _ = st.set_read_timeout(Some(Duration::from_millis(250)));
+            let mut buf = [0u8; 2048];
+            let n = st.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("GET / HTTP/1.1");
+            let mut parts = first_line.split_whitespace();
+            let method = parts.next().unwrap_or("GET");
+            let path = parts.next().unwrap_or("/");
+
+            if method == "POST" && path == "/diag/reload" {
+                let mut reloaded = false;
+                if let Some(app) = ctx.app_handle.lock().unwrap().clone() {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                        reloaded = w.eval("window.location.reload()").is_ok();
+                    }
+                }
+                write_http_json(&mut st, "200 OK", json!({ "reloaded": reloaded }).to_string());
+                continue;
+            }
+
+            if method == "POST" && path.starts_with("/diag/view/") {
+                let view = path.trim_start_matches("/diag/view/").trim();
+                let mut emitted = false;
+                if let Some(app) = ctx.app_handle.lock().unwrap().clone() {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.show();
+                        emitted = app.emit("diag-switch-view", view.to_owned()).is_ok();
+                    }
+                }
+                write_http_json(&mut st, "200 OK", json!({ "view": view, "emitted": emitted }).to_string());
+                continue;
+            }
+
+            if path == "/diag" {
+                let exe_path = std::env::current_exe()
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let wv_loader = loaded_webview2_loader_path();
+                let ui_health = ctx.ui_health.lock().unwrap().clone();
+                let accs: Vec<Value> = ctx
+                    .accounts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|a| {
+                        json!({
+                            "id": a.id,
+                            "kind": a.kind,
+                            "username": a.username,
+                            "active": a.active,
+                            "skinVariant": a.skin_variant,
+                            "hasSkin": a.skin_url.is_some(),
+                            "hasToken": a.access_token.is_some(),
+                        })
+                    })
+                    .collect();
+                let insts: Vec<Value> = ctx
+                    .instances
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|i| {
+                        json!({
+                            "id": i.id,
+                            "name": i.name,
+                            "mcVersion": i.mc_version,
+                            "loader": i.loader,
+                            "status": i.status,
+                            "companionServerId": i.companion_server_id,
+                        })
+                    })
+                    .collect();
+                let srvs = ctx.mgr.servers.lock().unwrap().clone();
+                let win_info = ctx
+                    .app_handle
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|app| app.get_webview_window("main"))
+                    .map(|w| {
+                        json!({
+                            "visible": w.is_visible().unwrap_or(false),
+                            "focused": w.is_focused().unwrap_or(false),
+                            "title": w.title().unwrap_or_default(),
+                            "url": w.url().map(|u| u.to_string()).unwrap_or_default(),
+                        })
+                    });
+
+                let body = json!({
+                    "app": "HostDeckLauncher",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "pid": std::process::id(),
+                    "exePath": exe_path,
+                    "dataDir": ctx.dirs.root.to_string_lossy(),
+                    "ipcPort": port,
+                    "webView2LoaderPath": wv_loader,
+                    "uiHealth": ui_health,
+                    "window": win_info,
+                    "accounts": accs,
+                    "instances": insts,
+                    "servers": srvs,
+                })
+                .to_string();
+                write_http_json(&mut st, "200 OK", body);
+                continue;
+            }
+
             let servers_json: Vec<Value> = {
-                let list = mgr.servers.lock().unwrap();
+                let list = ctx.mgr.servers.lock().unwrap();
                 list.iter()
                     .map(|s| {
                         json!({
@@ -854,13 +998,9 @@ pub fn spawn_companion_ipc_server(port: u16, mgr: Arc<ServerManager>, settings: 
                     })
                     .collect()
             };
+            let _ = &ctx.settings;
             let body = json!({ "app": "HostDeckLauncher", "servers": servers_json }).to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = st.write_all(resp.as_bytes());
+            write_http_json(&mut st, "200 OK", body);
         }
     });
 }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
   import CreateModals from './components/CreateModals.svelte';
@@ -60,8 +60,25 @@
   let instanceLogs = $state<Record<string, string>>({});
   let serverLogs = $state<Record<number, string>>({});
   let toasts = $state<Toast[]>([]);
+  let lastUiError = $state<string | null>(null);
   let nextToastId = 1;
   let unsubs: (() => void)[] = [];
+
+  function pushUiHealth(errOverride?: string | null) {
+    const htmlLen = document.getElementById('app')?.innerHTML.length ?? 0;
+    const viewSnapshot = untrack(() => activeView);
+    const errSnapshot = errOverride !== undefined ? errOverride : untrack(() => lastUiError);
+    api
+      .reportUiHealth({
+        mounted: untrack(() => loaded),
+        activeView: viewSnapshot,
+        rootHtmlLen: htmlLen,
+        clientWidth: document.documentElement.clientWidth,
+        clientHeight: document.documentElement.clientHeight,
+        lastError: errSnapshot,
+      })
+      .catch(() => {});
+  }
 
   let activeAccount = $derived(accounts.find((a) => a.active) ?? accounts[0] ?? null);
   let activeInstance = $derived(instances.find((i) => i.id === selectedInstanceId) ?? instances[0] ?? null);
@@ -87,7 +104,30 @@
     document.documentElement.style.zoom = `${zoomPct}%`;
   });
 
+  $effect(() => {
+    if (loaded) {
+      void activeView;
+      void accounts.length;
+      setTimeout(() => pushUiHealth(), 40);
+    }
+  });
+
   onMount(async () => {
+    const onWinErr = (ev: ErrorEvent) => {
+      lastUiError = ev.message || 'Unknown error';
+      pushUiHealth(lastUiError);
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      lastUiError = String(ev.reason || 'Unhandled rejection');
+      pushUiHealth(lastUiError);
+    };
+    window.addEventListener('error', onWinErr);
+    window.addEventListener('unhandledrejection', onRej);
+    unsubs.push(
+      () => window.removeEventListener('error', onWinErr),
+      () => window.removeEventListener('unhandledrejection', onRej)
+    );
+
     try {
       const boot = await api.getBootstrap();
       dataDir = boot.dataDir;
@@ -147,7 +187,14 @@
           [id]: merged.length > 26000 ? merged.slice(-26000) : merged,
         };
       },
+      onDiagSwitchView: (v) => {
+        const valid: NavView[] = ['instances', 'servers', 'catalog', 'worlds', 'accounts', 'network', 'settings'];
+        if (valid.includes(v as NavView)) {
+          activeView = v as NavView;
+        }
+      },
     });
+    pushUiHealth();
   });
 
   onDestroy(() => {

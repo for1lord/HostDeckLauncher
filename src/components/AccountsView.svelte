@@ -65,7 +65,7 @@
       ctx.drawImage(img, 40, 8, 8, 8, 12, 12, 104, 104);
     };
     img.onerror = drawPlaceholder;
-    img.src = acc.skinUrl;
+    img.src = acc.skinUrl.replace(/^http:\/\//i, 'https://');
   });
 
   async function addOffline(e: SubmitEvent) {

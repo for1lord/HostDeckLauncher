@@ -1,10 +1,12 @@
+use crate::core::dirs::AppDirs;
 use crate::models::{Account, AccountKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
 pub const LIVE_CLIENT_ID: &str = "00000000402b5328";
@@ -118,63 +120,140 @@ pub async fn poll_azure_device_code(client_id: &str, device_code: &str) -> Resul
     finish_xbox_mc_chain(&client, &format!("d={ms_access}"), ms_refresh, false).await
 }
 
-pub async fn open_live_webview_login(app: &AppHandle) -> Result<Account, String> {
-    let url = live_authorize_url();
-    let parsed: tauri::Url = url.parse().map_err(|e| format!("URL parse: {e}"))?;
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
-    let tx_slot = Arc::new(Mutex::new(Some(tx)));
-    let tx_nav = Arc::clone(&tx_slot);
-    let tx_close = Arc::clone(&tx_slot);
+pub async fn open_live_webview_login(dirs: &AppDirs) -> Result<Account, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("exe path: {e}"))?;
+    let _ = std::fs::create_dir_all(&dirs.cache);
+    let out_file = dirs
+        .cache
+        .join(format!("ms-oauth-{}.json", Uuid::new_v4().simple()));
+    let _ = std::fs::remove_file(&out_file);
 
-    let win = WebviewWindowBuilder::new(app, "ms-oauth", WebviewUrl::External(parsed))
-        .title("Вход Microsoft — HostDeck Launcher")
-        .inner_size(520.0, 680.0)
-        .center()
-        .on_navigation(move |nav_url| {
-            let s = nav_url.as_str();
-            if s.starts_with(LIVE_REDIRECT_URI) {
-                if let Some(query) = nav_url.query() {
-                    let params: HashMap<String, String> = query
-                        .split('&')
-                        .filter_map(|kv| {
-                            let mut it = kv.splitn(2, '=');
-                            Some((it.next()?.to_owned(), it.next().unwrap_or("").to_owned()))
-                        })
-                        .collect();
-                    if let Some(code) = params.get("code") {
-                        if let Some(sender) = tx_nav.lock().unwrap().take() {
-                            let _ = sender.send(Ok(code.clone()));
-                        }
-                        return false;
-                    }
-                    if let Some(err) = params.get("error") {
-                        if let Some(sender) = tx_nav.lock().unwrap().take() {
-                            let _ = sender.send(Err(format!("Microsoft OAuth: {err}")));
-                        }
-                        return false;
-                    }
-                }
-            }
-            true
-        })
-        .build()
-        .map_err(|e| format!("Не удалось открыть окно входа: {e}"))?;
+    let oauth_cache = dirs.cache.join("ms_oauth_ebwebview");
+    let _ = std::fs::create_dir_all(&oauth_cache);
 
-    let win_for_close = win.clone();
-    win.on_window_event(move |ev| {
-        if let tauri::WindowEvent::CloseRequested { .. } = ev {
-            if let Some(sender) = tx_close.lock().unwrap().take() {
-                let _ = sender.send(Err("Вход отменён пользователем".to_owned()));
-            }
-        }
-    });
+    let out_arg = out_file.to_string_lossy().into_owned();
+    let cache_arg = oauth_cache.to_string_lossy().into_owned();
 
-    let code = rx
-        .await
-        .map_err(|_| "Канал авторизации закрыт".to_owned())??;
-    let _ = win_for_close.close();
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(&exe)
+            .args(["--ms-oauth", &out_arg, &cache_arg])
+            .status()
+    })
+    .await
+    .map_err(|e| format!("OAuth task error: {e}"))?
+    .map_err(|e| format!("Не удалось запустить окно авторизации: {e}"))?;
+
+    let payload_str = std::fs::read_to_string(&out_file).ok();
+    let _ = std::fs::remove_file(&out_file);
+
+    let Some(raw) = payload_str else {
+        return Err(format!(
+            "Окно входа закрыто без результата (код {})",
+            status.code().unwrap_or(-1)
+        ));
+    };
+    let parsed: Value = serde_json::from_str(&raw).map_err(|e| format!("OAuth result JSON: {e}"))?;
+    if let Some(err) = parsed.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_owned());
+    }
+    let code = parsed
+        .get("code")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Пустой код авторизации Microsoft".to_owned())?
+        .to_owned();
 
     exchange_live_code(&code).await
+}
+
+/// Runs in an isolated child process (`hostdeck-launcher.exe --ms-oauth <out_file> <cache_dir>`)
+/// so closing or crashing WebView2 during Microsoft login never destabilizes the main launcher window.
+pub fn run_ms_oauth_helper(out_path: PathBuf, cache_dir: PathBuf) {
+    let url = live_authorize_url();
+    let Ok(parsed) = url.parse::<tauri::Url>() else {
+        let _ = std::fs::write(&out_path, json!({ "error": "Invalid Live OAuth URL" }).to_string());
+        return;
+    };
+
+    let done_flag = Arc::new(Mutex::new(false));
+    let done_nav = Arc::clone(&done_flag);
+    let done_close = Arc::clone(&done_flag);
+    let out_nav = out_path.clone();
+    let out_close = out_path.clone();
+
+    let mut ctx = tauri::generate_context!();
+    ctx.config_mut().app.windows.clear();
+
+    tauri::Builder::default()
+        .setup(move |app| {
+            let app_nav = app.handle().clone();
+            let win = WebviewWindowBuilder::new(app, "ms-oauth", WebviewUrl::External(parsed))
+                .title("Вход Microsoft — HostDeck Launcher")
+                .inner_size(520.0, 680.0)
+                .center()
+                .data_directory(cache_dir)
+                .on_navigation(move |nav_url| {
+                    let s = nav_url.as_str();
+                    if s.starts_with(LIVE_REDIRECT_URI) {
+                        if let Some(query) = nav_url.query() {
+                            let params: HashMap<String, String> = query
+                                .split('&')
+                                .filter_map(|kv| {
+                                    let mut it = kv.splitn(2, '=');
+                                    Some((it.next()?.to_owned(), it.next().unwrap_or("").to_owned()))
+                                })
+                                .collect();
+                            let payload = if let Some(code) = params.get("code") {
+                                Some(json!({ "code": code }))
+                            } else if let Some(err) = params.get("error") {
+                                Some(json!({ "error": format!("Microsoft OAuth: {err}") }))
+                            } else {
+                                None
+                            };
+                            if let Some(val) = payload {
+                                {
+                                    let mut d = done_nav.lock().unwrap();
+                                    if !*d {
+                                        *d = true;
+                                        let _ = std::fs::write(&out_nav, val.to_string());
+                                    }
+                                }
+                                let ah = app_nav.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(160));
+                                    ah.exit(0);
+                                });
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
+                .build()
+                .map_err(|e| format!("WebView OAuth error: {e}"))?;
+
+            let _ = win.show();
+            let _ = win.set_focus();
+            Ok(())
+        })
+        .on_window_event(move |win, ev| {
+            if let tauri::WindowEvent::CloseRequested { .. } = ev {
+                let mut d = done_close.lock().unwrap();
+                if !*d {
+                    *d = true;
+                    let _ = std::fs::write(
+                        &out_close,
+                        json!({ "error": "Вход отменён пользователем" }).to_string(),
+                    );
+                }
+                let ah = win.app_handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    ah.exit(0);
+                });
+            }
+        })
+        .run(ctx)
+        .expect("error running ms-oauth helper");
 }
 
 pub async fn exchange_live_code(code: &str) -> Result<Account, String> {
@@ -367,7 +446,9 @@ async fn finish_xbox_mc_chain(
             .find(|s| s["state"].as_str() == Some("ACTIVE"))
             .or_else(|| arr.first())
     });
-    let skin_url = skin_obj.and_then(|s| s["url"].as_str()).map(|s| s.to_owned());
+    let skin_url = skin_obj
+        .and_then(|s| s["url"].as_str())
+        .map(|s| s.replacen("http://", "https://", 1));
     let skin_variant = skin_obj
         .and_then(|s| s["variant"].as_str())
         .unwrap_or("classic")

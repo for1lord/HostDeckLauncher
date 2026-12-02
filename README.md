@@ -3,10 +3,10 @@
 Открытый лаунчер Minecraft (лицензия **MIT**) со встроенным менеджером выделенных серверов, созданный с нуля на **Tauri v2** (Rust), **Svelte 5**, **TypeScript** и в визуальной системе **HostDeck Wootility UI**.
 
 ## Скачать готовую сборку (Windows x64)
-Готовые файлы доступны в разделе [Releases (v0.1.0)](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.1.0):
-- **NSIS-установщик**: `HostDeck-Launcher-0.1.0-windows-x64-setup.exe`
-- **MSI-установщик**: `HostDeck-Launcher-0.1.0-windows-x64.msi`
-- **Портативный архив**: `HostDeck-Launcher-0.1.0-windows-x64-portable.zip` (при переносе держите `hostdeck-launcher.exe`, `WebView2Loader.dll` и папку `resources/hostdeck-companion-fabric.jar` рядом друг с другом).
+Готовые файлы доступны в разделе [Releases (v0.1.1)](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.1.1):
+- **NSIS-установщик**: `HostDeck-Launcher-0.1.1-windows-x64-setup.exe` (включает `WebView2Loader.dll`)
+- **MSI-установщик**: `HostDeck-Launcher-0.1.1-windows-x64.msi`
+- **Портативный архив**: `HostDeck-Launcher-0.1.1-windows-x64-portable.zip` (при переносе держите `hostdeck-launcher.exe`, `WebView2Loader.dll` и папку `resources/hostdeck-companion-fabric.jar` рядом друг с другом).
 
 ## Основные возможности
 - **Профили клиента и загрузчики**: создание инстансов **Vanilla, Fabric, Quilt, NeoForge, Forge** с автоматическим разрешением метаданных Mojang, проверкой SHA-1 для ассетов/библиотек и автоустановкой **Eclipse Adoptium Temurin JDK (8 / 17 / 21 / 25)**.
@@ -18,8 +18,9 @@
 
 ## Структура репозитория
 - `src/` — интерфейс на Svelte 5 + TypeScript (Wootility UI)
-- `src-tauri/` — бэкенд на Rust и конфигурация Tauri v2
+- `src-tauri/` — бэкенд на Rust и конфигурация Tauri v2 (`--ms-oauth` изоляция, `/diag` телеметрия, NSIS хук для `WebView2Loader.dll`)
 - `companion-mod/` — исходники и скрипт сборки клиентского Fabric-мода (`hostdeck-companion-fabric.jar`)
+- `mcp-inspector/` — локальный MCP-сервер и однофайловый MCP App (`hostdeck-launcher-mcp.exe` + `@modelcontextprotocol/ext-apps`) для диагностики WebView2, процессов и DOM прямо внутри IDE
 
 ## Сборка из исходников (Windows)
 Требуются Rust (MSVC или `x86_64-pc-windows-gnullvm`), Node.js LTS и JDK 17+:

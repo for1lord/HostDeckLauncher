@@ -2,8 +2,9 @@ pub mod core;
 pub mod models;
 
 use crate::core::auth::{
-    make_offline_account, open_live_webview_login, poll_azure_device_code,
-    refresh_microsoft_account, start_azure_device_code, upload_skin, DeviceCodePrompt,
+    make_offline_account, now_unix, open_live_webview_login, poll_azure_device_code,
+    refresh_microsoft_account, run_ms_oauth_helper, start_azure_device_code, upload_skin,
+    DeviceCodePrompt,
 };
 use crate::core::catalog::{
     delete_installed_file, get_modrinth_versions, install_modrinth_item, list_installed_content,
@@ -16,7 +17,8 @@ use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
 use crate::core::loaders::{install_server_core, list_loader_versions, LoaderVersionItem};
 use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
-    lan_ip, probe_port, read_server_log, spawn_companion_ipc_server, wan_ip, ServerManager,
+    lan_ip, probe_port, read_server_log, spawn_companion_ipc_server, wan_ip, DiagContext,
+    ServerManager, UiHealthReport,
 };
 use crate::core::worlds::{backup_world, list_worlds, transfer_world_to_server};
 use crate::models::{
@@ -36,9 +38,10 @@ use uuid::Uuid;
 
 pub struct AppState {
     pub dirs: AppDirs,
-    pub accounts: Mutex<Vec<Account>>,
+    pub accounts: Arc<Mutex<Vec<Account>>>,
     pub instances: Arc<Mutex<Vec<Instance>>>,
     pub settings: Arc<Mutex<LauncherSettings>>,
+    pub ui_health: Arc<Mutex<UiHealthReport>>,
     pub running_instances: Arc<Mutex<HashMap<String, RunningInstance>>>,
     pub server_mgr: Arc<ServerManager>,
 }
@@ -84,6 +87,28 @@ fn update_settings(st: State<AppState>, settings: LauncherSettings) -> Result<La
         save_json_atomic(&st.dirs.settings_file, &*cur)?;
     }
     Ok(settings)
+}
+
+#[tauri::command]
+fn report_ui_health(
+    st: State<AppState>,
+    mounted: bool,
+    active_view: String,
+    root_html_len: usize,
+    client_width: u32,
+    client_height: u32,
+    last_error: Option<String>,
+) {
+    let mut h = st.ui_health.lock().unwrap();
+    h.mounted = mounted;
+    h.active_view = active_view;
+    h.root_html_len = root_html_len;
+    h.client_width = client_width;
+    h.client_height = client_height;
+    if last_error.is_some() {
+        h.last_error = last_error;
+    }
+    h.updated_at_unix = now_unix();
 }
 
 #[tauri::command]
@@ -141,8 +166,8 @@ fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, 
 }
 
 #[tauri::command]
-async fn login_microsoft_webview(app: AppHandle, st: State<'_, AppState>) -> Result<Vec<Account>, String> {
-    let acc = open_live_webview_login(&app).await?;
+async fn login_microsoft_webview(st: State<'_, AppState>) -> Result<Vec<Account>, String> {
+    let acc = open_live_webview_login(&st.dirs).await?;
     let mut list = st.accounts.lock().unwrap();
     for a in list.iter_mut() {
         a.active = false;
@@ -786,6 +811,20 @@ async fn get_network_info() -> Value {
 }
 
 pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--ms-oauth") {
+        let out_path = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("hostdeck-ms-oauth.json"));
+        let cache_dir = args
+            .get(pos + 2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("hostdeck-ms-oauth-webview"));
+        run_ms_oauth_helper(out_path, cache_dir);
+        return;
+    }
+
     let dirs = AppDirs::resolve(None);
     let accounts: Vec<Account> = load_json_or(&dirs.accounts_file, Vec::new());
     let mut instances: Vec<Instance> = load_json_or(&dirs.instances_file, Vec::new());
@@ -796,27 +835,47 @@ pub fn run() {
     let ipc_port = settings.companion_ipc_port;
 
     let mgr = Arc::new(ServerManager::load(&dirs));
+    let accounts_arc = Arc::new(Mutex::new(accounts));
+    let instances_arc = Arc::new(Mutex::new(instances));
     let settings_arc = Arc::new(Mutex::new(settings));
+    let ui_health_arc = Arc::new(Mutex::new(UiHealthReport::default()));
+    let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
 
-    spawn_companion_ipc_server(ipc_port, Arc::clone(&mgr), Arc::clone(&settings_arc));
+    spawn_companion_ipc_server(
+        ipc_port,
+        DiagContext {
+            dirs: dirs.clone(),
+            accounts: Arc::clone(&accounts_arc),
+            instances: Arc::clone(&instances_arc),
+            mgr: Arc::clone(&mgr),
+            settings: Arc::clone(&settings_arc),
+            ui_health: Arc::clone(&ui_health_arc),
+            app_handle: Arc::clone(&app_handle_slot),
+        },
+    );
 
     let app_state = AppState {
         dirs: dirs.clone(),
-        accounts: Mutex::new(accounts),
-        instances: Arc::new(Mutex::new(instances)),
+        accounts: accounts_arc,
+        instances: instances_arc,
         settings: settings_arc,
+        ui_health: ui_health_arc,
         running_instances: Arc::new(Mutex::new(HashMap::new())),
         server_mgr: Arc::clone(&mgr),
     };
 
+    let app_handle_for_setup = Arc::clone(&app_handle_slot);
     tauri::Builder::default()
         .manage(app_state)
         .setup(move |app| {
+            *app_handle_for_setup.lock().unwrap() = Some(app.handle().clone());
+
             // System Tray setup
             let show_i = MenuItem::with_id(app, "show", "Открыть HostDeck Launcher", true, None::<&str>)?;
+            let reload_i = MenuItem::with_id(app, "reload_ui", "Перезагрузить интерфейс", true, None::<&str>)?;
             let stop_i = MenuItem::with_id(app, "stop_servers", "Остановить все серверы", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выйти (остановить серверы)", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &stop_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &reload_i, &stop_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -829,6 +888,13 @@ pub fn run() {
                             if let Some(w) = app_h.get_webview_window("main") {
                                 let _ = w.show();
                                 let _ = w.set_focus();
+                            }
+                        }
+                        "reload_ui" => {
+                            if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                                let _ = w.eval("window.location.reload()");
                             }
                         }
                         "stop_servers" => {
@@ -895,6 +961,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
             update_settings,
+            report_ui_health,
             hide_to_tray,
             quit_app,
             pick_import_archive,

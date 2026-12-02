@@ -41,6 +41,8 @@ mod imp {
     extern "system" {
         fn OpenProcess(desired_access: Dword, inherit_handles: Bool, process_id: Dword) -> Handle;
         fn CloseHandle(object: Handle) -> Bool;
+        fn GetModuleHandleW(module_name: *const u16) -> Handle;
+        fn GetModuleFileNameW(module: Handle, filename: *mut u16, size: Dword) -> Dword;
         fn GetProcessTimes(
             process: Handle,
             creation: *mut FileTime,
@@ -197,6 +199,22 @@ mod imp {
             ok != 0
         }
     }
+
+    pub fn loaded_webview2_loader_path() -> Option<String> {
+        let mut wide_name: Vec<u16> = "WebView2Loader.dll\0".encode_utf16().collect();
+        unsafe {
+            let hmod = GetModuleHandleW(wide_name.as_mut_ptr());
+            if hmod.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 1024];
+            let len = GetModuleFileNameW(hmod, buf.as_mut_ptr(), buf.len() as Dword);
+            if len == 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -206,6 +224,7 @@ mod imp {
     pub fn win_cpu_limit_update(_handle: usize, _limit_pct: u32) -> bool { false }
     pub fn win_close_handle(_handle: usize) {}
     pub fn win_affinity_limit(_pid: u32, _cores_want: u32) -> bool { false }
+    pub fn loaded_webview2_loader_path() -> Option<String> { None }
 }
 
 pub use imp::*;

@@ -131,6 +131,14 @@ export const api = {
 
   hideToTray: () => call<void>('hide_to_tray', undefined, () => undefined),
   quitApp: () => call<void>('quit_app', undefined, () => undefined),
+  reportUiHealth: (payload: {
+    mounted: boolean;
+    activeView: string;
+    rootHtmlLen: number;
+    clientWidth: number;
+    clientHeight: number;
+    lastError?: string | null;
+  }) => call<void>('report_ui_health', { ...payload, lastError: payload.lastError ?? null }, () => undefined),
 
   // Native file dialogs (desktop)
   pickImportArchive: () => call<string | null>('pick_import_archive', undefined, () => null),
@@ -294,6 +302,7 @@ export async function subscribeEvents(handlers: {
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
+  onDiagSwitchView?: (view: string) => void;
 }): Promise<UnlistenFn[]> {
   if (!isTauriEnv()) return [];
   const unsubs: UnlistenFn[] = [];
@@ -320,6 +329,11 @@ export async function subscribeEvents(handlers: {
   if (handlers.onServerLog) {
     unsubs.push(
       await listen<{ id: number; line: string }>('server-log', (e) => handlers.onServerLog?.(e.payload))
+    );
+  }
+  if (handlers.onDiagSwitchView) {
+    unsubs.push(
+      await listen<string>('diag-switch-view', (e) => handlers.onDiagSwitchView?.(e.payload))
     );
   }
   return unsubs;
