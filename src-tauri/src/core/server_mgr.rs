@@ -231,6 +231,7 @@ impl ServerManager {
         if src_mods.is_dir() {
             let inst_meta = load_content_meta(&mc_dir);
             let mut srv_meta = HashMap::new();
+            let mut candidates: Vec<(String, std::path::PathBuf, bool, Option<(String, Vec<String>)>)> = Vec::new();
             if let Ok(rd) = fs::read_dir(&src_mods) {
                 for ent in rd.flatten() {
                     let p = ent.path();
@@ -241,15 +242,49 @@ impl ServerManager {
                     if fname.ends_with(".disabled") || fname.starts_with('.') {
                         continue;
                     }
-                    if is_client_only_mod(&mc_dir, &fname) {
-                        skipped_client += 1;
+                    let client_only = is_client_only_mod(&mc_dir, &fname);
+                    let fabric_info = crate::core::catalog::read_fabric_id_and_deps(&p);
+                    candidates.push((fname, p, client_only, fabric_info));
+                }
+            }
+
+            // Transitive closure: any mod that depends on a client-only mod (e.g. IrisSearch -> iris)
+            // is also effectively client-only and must be skipped on the server.
+            let mut client_ids: std::collections::HashSet<String> = candidates
+                .iter()
+                .filter(|(_, _, co, _)| *co)
+                .filter_map(|(_, _, _, info)| info.as_ref().map(|(id, _)| id.clone()))
+                .collect();
+
+            loop {
+                let mut changed = false;
+                for (_, _, co, info) in &mut candidates {
+                    if *co {
                         continue;
                     }
-                    if fs::copy(&p, dst_mods.join(&fname)).is_ok() {
-                        synced += 1;
-                        if let Some(m) = inst_meta.get(&fname) {
-                            srv_meta.insert(fname, m.clone());
+                    if let Some((id, deps)) = info {
+                        if deps.iter().any(|d| client_ids.contains(d)) {
+                            *co = true;
+                            if client_ids.insert(id.clone()) {
+                                changed = true;
+                            }
                         }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            for (fname, p, client_only, _) in candidates {
+                if client_only {
+                    skipped_client += 1;
+                    continue;
+                }
+                if fs::copy(&p, dst_mods.join(&fname)).is_ok() {
+                    synced += 1;
+                    if let Some(m) = inst_meta.get(&fname) {
+                        srv_meta.insert(fname, m.clone());
                     }
                 }
             }

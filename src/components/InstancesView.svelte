@@ -23,7 +23,7 @@
 
   let {
     instance,
-    autoUpdateMods = true,
+    autoUpdateMods = false,
     companionServer,
     javas,
     logs,

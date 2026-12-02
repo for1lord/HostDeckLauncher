@@ -27,8 +27,10 @@ export async function autoUpdateModsBeforeLaunch(opts: AutoUpdateModsOptions): P
   const tracked = installed.filter((m) => m.projectId && m.versionId && m.enabled);
   if (tracked.length === 0) return 0;
 
+  onToast?.(`Проверка обновлений модов (${tracked.length})...`, 'info');
+
   let updatedCount = 0;
-  const BATCH_SIZE = 4;
+  const BATCH_SIZE = 8;
 
   for (let i = 0; i < tracked.length; i += BATCH_SIZE) {
     const batch = tracked.slice(i, i + BATCH_SIZE);

@@ -24,7 +24,7 @@
 
   let {
     server,
-    autoUpdateMods = true,
+    autoUpdateMods = false,
     activeTab,
     onSelectTab,
     lanIp,

@@ -537,6 +537,24 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
     false
 }
 
+/// Reads `(mod_id, required_dependency_ids)` from `fabric.mod.json` inside a mod JAR, if present.
+pub fn read_fabric_id_and_deps(jar_path: &Path) -> Option<(String, Vec<String>)> {
+    let f = fs::File::open(jar_path).ok()?;
+    let mut za = zip::ZipArchive::new(f).ok()?;
+    let mut ent = za.by_name("fabric.mod.json").ok()?;
+    use std::io::Read;
+    let mut s = String::new();
+    ent.read_to_string(&mut s).ok()?;
+    let v: Value = serde_json::from_str(&s).ok()?;
+    let id = v.get("id")?.as_str()?.to_owned();
+    let deps = v
+        .get("depends")
+        .and_then(|d| d.as_object())
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
+    Some((id, deps))
+}
+
 pub fn sanitize_filename(raw: &str) -> String {
     let name = Path::new(raw)
         .file_name()

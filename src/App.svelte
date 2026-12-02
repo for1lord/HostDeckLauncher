@@ -58,7 +58,7 @@
     zerotierEnabled: false,
     companionIpcPort: 29485,
     showTooltips: true,
-    autoUpdateMods: true,
+    autoUpdateMods: false,
     curseforgeApiKey: '',
   });
 
