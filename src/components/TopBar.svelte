@@ -24,9 +24,7 @@
     onPrimaryAction,
   }: Props = $props();
 
-  let isServerSection = $derived(
-    activeView === 'servers' || activeView === 'server-console' || activeView === 'server-settings'
-  );
+  let isServerSection = $derived(activeView === 'servers');
 
   let primaryLabel = $derived.by(() => {
     if (isServerSection) {

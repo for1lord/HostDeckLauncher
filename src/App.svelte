@@ -99,9 +99,7 @@
   let runningInstances = $derived(instances.filter((i) => i.status === 'running').length);
   let runningServers = $derived(servers.filter((s) => s.status === 'running').length);
 
-  let isServerSection = $derived(
-    activeView === 'servers' || activeView === 'server-console' || activeView === 'server-settings'
-  );
+  let isServerSection = $derived(activeView === 'servers');
   let showSidePanel = $derived(activeView === 'instances' || isServerSection);
 
   function addToast(msg: string, kind: 'ok' | 'err' | 'info' = 'info') {
@@ -114,22 +112,13 @@
 
   function selectNavView(v: NavView) {
     activeView = v;
-    if (v === 'servers') {
-      if (serverSubTab === 'console' || serverSubTab === 'properties') {
-        serverSubTab = 'overview';
-      }
-    } else if (v === 'server-console') {
-      serverSubTab = 'console';
-    } else if (v === 'server-settings') {
-      serverSubTab = 'properties';
-    }
   }
 
+  // Вкладки внутри раздела «Серверы» переключают только содержимое справа —
+  // левый рельс всегда остаётся на пункте «Серверы».
   function selectServerTab(tab: ServerTab) {
     serverSubTab = tab;
-    if (tab === 'console') activeView = 'server-console';
-    else if (tab === 'properties') activeView = 'server-settings';
-    else activeView = 'servers';
+    activeView = 'servers';
   }
 
   $effect(() => {
@@ -231,14 +220,19 @@
         const valid: NavView[] = [
           'instances',
           'servers',
-          'server-console',
-          'server-settings',
           'catalog',
           'worlds',
           'accounts',
           'network',
           'settings',
         ];
+        // Старые диагностические ссылки (отдельные пункты «Консоль»/«Конфиг»)
+        // открываем как вкладки внутри раздела «Серверы».
+        if (v === 'server-console' || v === 'server-settings') {
+          activeView = 'servers';
+          serverSubTab = v === 'server-console' ? 'console' : 'properties';
+          return;
+        }
         if (valid.includes(v as NavView)) {
           selectNavView(v as NavView);
         }

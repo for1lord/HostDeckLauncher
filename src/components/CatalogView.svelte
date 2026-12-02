@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type {
     CatalogHit,
     CatalogSource,
     CatalogVersion,
+    InstalledMod,
     Instance,
     LauncherSettings,
+    McVersionItem,
     ServerEntry,
   } from '../lib/types';
 
@@ -60,6 +62,56 @@
   let hits = $state<CatalogHit[]>([]);
   let totalHits = $state(0);
   let searching = $state(false);
+  let mcVersions = $state<McVersionItem[]>([]);
+  let installedItems = $state<InstalledMod[]>([]);
+
+  let mcVersionOptions = $derived.by(() => {
+    const releases = mcVersions.filter((v) => v.kind === 'release').map((v) => v.id);
+    if (mcFilter && !releases.includes(mcFilter)) {
+      return [mcFilter, ...releases];
+    }
+    return releases;
+  });
+
+  onMount(async () => {
+    try {
+      mcVersions = await api.listMcVersions(false);
+    } catch {
+      mcVersions = [];
+    }
+  });
+
+  async function refreshInstalled() {
+    if (!targetId || projectType === 'modpack') {
+      installedItems = [];
+      return;
+    }
+    try {
+      installedItems = await api.listInstalledContent(targetKind, targetId, projectType);
+    } catch {
+      installedItems = [];
+    }
+  }
+
+  $effect(() => {
+    void targetKind;
+    void targetId;
+    void projectType;
+    untrack(() => refreshInstalled());
+  });
+
+  function isHitInstalled(hit: CatalogHit): boolean {
+    if (projectType === 'modpack' || installedItems.length === 0) return false;
+    const pid = hit.projectId?.toLowerCase();
+    const slug = hit.slug?.toLowerCase();
+    const title = hit.title?.toLowerCase();
+    return installedItems.some((item) => {
+      if (pid && item.projectId && item.projectId.toLowerCase() === pid) return true;
+      if (slug && item.slug && item.slug.toLowerCase() === slug) return true;
+      if (title && item.title && item.title.toLowerCase() === title) return true;
+      return false;
+    });
+  }
 
   // Inline CurseForge API key prompt when switching to CurseForge without a saved key
   let cfKeyDraft = $state('');
@@ -290,6 +342,7 @@
         'ok'
       );
       pickedProject = null;
+      await refreshInstalled();
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -367,7 +420,12 @@
         </select>
       {/if}
 
-      <input class="inp mono" style="width:100px" placeholder="MC 1.21.4" bind:value={mcFilter} />
+      <select class="inp mono" style="width:auto" bind:value={mcFilter} onchange={search}>
+        <option value="">Любая</option>
+        {#each mcVersionOptions as ver (ver)}
+          <option value={ver}>{ver}</option>
+        {/each}
+      </select>
 
       <select class="inp" style="width:auto" bind:value={sort} onchange={search}>
         <option value="downloads">Популярные</option>
@@ -442,6 +500,7 @@
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
+          {@const installed = isHitInstalled(hit)}
           <div class="mod-card">
             <div class="mod-top">
               {#if hit.iconUrl}
@@ -449,8 +508,17 @@
               {:else}
                 <div class="mod-ico-letter">{hit.title.slice(0, 1).toUpperCase()}</div>
               {/if}
-              <div style="min-width:0">
-                <div class="mod-title">{hit.title}</div>
+              <div style="min-width:0;flex:1">
+                <div style="display:flex;align-items:center;gap:6px;justify-content:space-between">
+                  <div class="mod-title" style="min-width:0">{hit.title}</div>
+                  {#if installed}
+                    <span
+                      style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(74,222,128,0.14);color:var(--semantic-success);border:1px solid rgba(74,222,128,0.35);white-space:nowrap"
+                    >
+                      Установлен
+                    </span>
+                  {/if}
+                </div>
                 <div class="mod-meta">
                   <span>{hit.author}</span>
                   <span class="tnum">{formatCount(hit.downloads)} dl</span>
@@ -473,8 +541,10 @@
             <div style="display:flex;gap:7px;margin-top:auto">
               <button
                 type="button"
-                class="btn-primary"
-                style="height:32px;font-size:11.5px;flex:1"
+                class={installed ? 'btn-secondary' : 'btn-primary'}
+                style={installed
+                  ? 'height:32px;font-size:11.5px;flex:1;border-color:rgba(74,222,128,0.4);color:var(--semantic-success)'
+                  : 'height:32px;font-size:11.5px;flex:1'}
                 disabled={installingVer === hit.projectId}
                 onclick={() => quickInstall(hit)}
               >
@@ -484,7 +554,9 @@
                     ? 'Загрузка...'
                     : (hit.projectType || projectType) === 'modpack'
                       ? 'Скачать сборку'
-                      : 'Установить'}
+                      : installed
+                        ? 'Установлен'
+                        : 'Установить'}
                 </span>
               </button>
               <button type="button" class="btn-secondary mini" onclick={() => openVersions(hit)}>

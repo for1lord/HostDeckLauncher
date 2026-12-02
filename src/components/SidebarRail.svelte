@@ -24,10 +24,15 @@
     { id: 'catalog', label: 'Каталог', tip: 'Каталог модов, сборок, шейдеров и плагинов', icon: ICONS.catalog },
   ];
 
+  // Консоль и настройки живут внутри раздела «Серверы» (вкладки), поэтому в рельсе
+  // оставляем только один пункт — без дублирующих переключений.
   const serverItems: RailItem[] = [
-    { id: 'servers', label: 'Серверы', tip: 'Обзор серверов, ресурсы CPU/RAM, ядро и бэкапы', icon: ICONS.servers },
-    { id: 'server-console', label: 'Консоль', tip: 'Отдельная консоль сервера и ввод команд', icon: ICONS.terminal },
-    { id: 'server-settings', label: 'Конфиг', tip: 'Полные настройки сервера (server.properties): чанки, мир, правила, сеть', icon: ICONS.sliders },
+    {
+      id: 'servers',
+      label: 'Серверы',
+      tip: 'Обзор серверов, ресурсы CPU/RAM, ядро, консоль, настройки и бэкапы',
+      icon: ICONS.servers,
+    },
   ];
 
   const systemItems: RailItem[] = [

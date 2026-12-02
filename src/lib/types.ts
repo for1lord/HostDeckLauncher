@@ -1,8 +1,6 @@
 export type NavView =
   | 'instances'
   | 'servers'
-  | 'server-console'
-  | 'server-settings'
   | 'catalog'
   | 'worlds'
   | 'accounts'
