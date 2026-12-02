@@ -176,6 +176,10 @@ pub struct JavaRuntime {
     pub managed: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
@@ -189,6 +193,8 @@ pub struct LauncherSettings {
     pub playit_enabled: bool,
     pub zerotier_enabled: bool,
     pub companion_ipc_port: u16,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
 }
 
 impl Default for LauncherSettings {
@@ -204,6 +210,7 @@ impl Default for LauncherSettings {
             playit_enabled: false,
             zerotier_enabled: false,
             companion_ipc_port: 29485,
+            show_tooltips: true,
         }
     }
 }

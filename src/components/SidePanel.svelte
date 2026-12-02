@@ -37,12 +37,19 @@
         <button
           type="button"
           class="icon-btn-sm"
-          title="Импорт сборки (.mrpack / .zip)"
+          data-tip="Импортировать готовую сборку (.mrpack, CurseForge .zip или Prism)"
+          aria-label="Импорт сборки"
           onclick={onImportModpack}
         >
           {@html ICONS.upload}
         </button>
-        <button type="button" class="icon-btn-sm" title="Создать инстанс" onclick={onNewInstance}>
+        <button
+          type="button"
+          class="icon-btn-sm"
+          data-tip="Создать новый профиль Minecraft"
+          aria-label="Создать инстанс"
+          onclick={onNewInstance}
+        >
           {@html ICONS.plus}
         </button>
       </div>
@@ -79,7 +86,7 @@
 
     <div class="side-sec-head" style="margin-top:4px;padding-top:8px;border-top:1px solid var(--border-subtle)">
       <h4>Серверы ({servers.length})</h4>
-      <button type="button" class="icon-btn-sm" title="Создать сервер" onclick={onNewServer}>
+      <button type="button" class="icon-btn-sm" data-tip="Создать новый выделенный сервер" aria-label="Создать сервер" onclick={onNewServer}>
         {@html ICONS.plus}
       </button>
     </div>

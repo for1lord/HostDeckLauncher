@@ -105,6 +105,7 @@ function previewBootstrap(): BootstrapData {
       playitEnabled: false,
       zerotierEnabled: false,
       companionIpcPort: 29485,
+      showTooltips: true,
     },
     javas: [
       { major: 17, path: 'C:\\Program Files\\Eclipse Adoptium\\jdk-17\\bin\\java.exe', label: 'Temurin JDK 17', managed: false },

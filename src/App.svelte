@@ -3,6 +3,7 @@
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
   import CreateModals from './components/CreateModals.svelte';
+  import HoverTip from './components/HoverTip.svelte';
   import InstancesView from './components/InstancesView.svelte';
   import NetworkView from './components/NetworkView.svelte';
   import ServersView from './components/ServersView.svelte';
@@ -50,6 +51,7 @@
     playitEnabled: false,
     zerotierEnabled: false,
     companionIpcPort: 29485,
+    showTooltips: true,
   });
 
   let selectedInstanceId = $state<string | null>(null);
@@ -425,3 +427,5 @@
     {/each}
   </div>
 {/if}
+
+<HoverTip enabled={settings.showTooltips} />

@@ -1095,4 +1095,11 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         }
     }
+
+    #[test]
+    fn settings_show_tooltips_defaults_to_true_for_legacy_json() {
+        let legacy = r#"{"uiScale":100,"minimizeToTray":true,"closeToTray":true,"hideOnGameLaunch":false,"defaultRamMb":4096,"defaultCpuLimit":80,"customMsClientId":"","playitEnabled":false,"zerotierEnabled":false,"companionIpcPort":29485}"#;
+        let parsed: crate::models::LauncherSettings = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.show_tooltips);
+    }
 }

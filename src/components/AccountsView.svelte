@@ -165,11 +165,22 @@
       <h3>Добавить профиль игрока</h3>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-        <button type="button" class="btn-primary" disabled={msLoggingIn} onclick={loginMs}>
+        <button
+          type="button"
+          class="btn-primary"
+          disabled={msLoggingIn}
+          data-tip="Официальный вход Microsoft в отдельном изолированном окне (нужна лицензия Java Edition)"
+          onclick={loginMs}
+        >
           {msLoggingIn ? 'Ожидание входа...' : 'Войти через Microsoft (WebView)'}
         </button>
         {#if customMsClientId.trim()}
-          <button type="button" class="btn-secondary" onclick={startDeviceFlow}>
+          <button
+            type="button"
+            class="btn-secondary"
+            data-tip="Альтернативный вход по одноразовому коду устройства в браузере через ваш Azure Client ID"
+            onclick={startDeviceFlow}
+          >
             Azure Device Code
           </button>
         {/if}
@@ -197,7 +208,7 @@
       {/if}
 
       <form onsubmit={addOffline} style="display:flex;gap:8px;align-items:end">
-        <div class="field" style="flex:1;margin-bottom:0">
+        <div class="field" style="flex:1;margin-bottom:0" data-tip="Локальный ник с постоянным UUIDv3 для LAN-игры и серверов без online-mode">
           <label for="offNick">Оффлайн-профиль (без лицензии / локальный LAN)</label>
           <input id="offNick" class="inp" placeholder="StevePlayer" maxlength="16" bind:value={offlineNick} />
         </div>
@@ -257,10 +268,10 @@
         <div class="field">
           <label for="skinVar">Модель скина</label>
           <div id="skinVar" class="seg">
-            <button type="button" class:active={skinVariant === 'classic'} onclick={() => (skinVariant = 'classic')}>
+            <button type="button" class:active={skinVariant === 'classic'} data-tip="Стандартная ширина рук скина (4 пикселя)" onclick={() => (skinVariant = 'classic')}>
               Classic (Steve)
             </button>
-            <button type="button" class:active={skinVariant === 'slim'} onclick={() => (skinVariant = 'slim')}>
+            <button type="button" class:active={skinVariant === 'slim'} data-tip="Тонкие руки скина (3 пикселя)" onclick={() => (skinVariant = 'slim')}>
               Slim (Alex)
             </button>
           </div>

@@ -92,7 +92,7 @@
         <span>Внешний IP (WAN)</span>
         <span>{net.wanIp || 'Нажмите «Определить WAN IP»'}</span>
       </div>
-      <div class="kv">
+      <div class="kv" data-tip="Локальный HTTP-порт (127.0.0.1) для диагностики и связи с модом мониторинга">
         <span>Локальный IPC-порт мода</span>
         <span class="tnum">127.0.0.1:{settings.companionIpcPort}</span>
       </div>
@@ -135,7 +135,7 @@
           <label for="prPort">Порт Minecraft для проверки</label>
           <input id="prPort" class="inp mono" type="number" min="1024" max="65535" bind:value={probePort} />
         </div>
-        <button type="button" class="btn-primary" disabled={probing} onclick={runProbe}>
+        <button type="button" class="btn-primary" disabled={probing} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe}>
           {probing ? 'Проверка...' : 'Проверить порт'}
         </button>
       </div>
@@ -155,7 +155,7 @@
         </div>
       {/if}
 
-      <div class="switch-row">
+      <div class="switch-row" data-tip="Туннель для игры с друзьями без белого IP и проброса портов на роутере">
         <div>
           <div class="sw-label">Интеграция Playit.gg</div>
           <div class="sw-hint">Игра с друзьями без белого IP и проброса портов на роутере</div>
@@ -169,7 +169,7 @@
         ></button>
       </div>
 
-      <div class="switch-row">
+      <div class="switch-row" data-tip="Виртуальная локальная сеть (VPN LAN) для прямого подключения друзей">
         <div>
           <div class="sw-label">Интеграция ZeroTier</div>
           <div class="sw-hint">Виртуальная локальная сеть (VPN LAN) с минимальной задержкой</div>

@@ -48,7 +48,12 @@
 </script>
 
 <header class="topbar">
-  <button type="button" class="profile-pill" onclick={onOpenAccounts} title="Управление аккаунтами">
+  <button
+    type="button"
+    class="profile-pill"
+    onclick={onOpenAccounts}
+    data-tip="Активный профиль игрока (Microsoft или оффлайн). Нажмите для смены или загрузки скина"
+  >
     <span class="profile-avatar">
       {#if activeAccount}
         {activeAccount.username.slice(0, 1).toUpperCase()}
@@ -67,11 +72,11 @@
   </button>
 
   {#if activeView === 'servers' && activeServer}
-    <div class="mode-badge tnum">
+    <div class="mode-badge tnum" data-tip="Ядро, версия Minecraft и сетевой порт выбранного сервера">
       {activeServer.core} • {activeServer.mcVersion} • :{activeServer.port}
     </div>
   {:else if activeInstance}
-    <div class="mode-badge tnum">
+    <div class="mode-badge tnum" data-tip="Версия Minecraft, загрузчик модов и привязанный локальный сервер">
       {activeInstance.mcVersion} • {activeInstance.loader}
       {#if activeInstance.companionServerId}
         • Сервер #{activeInstance.companionServerId}
@@ -88,7 +93,12 @@
     </div>
   {/if}
 
-  <button type="button" class="btn-secondary" onclick={onHideToTray} title="Свернуть в системный трей (серверы продолжат работу)">
+  <button
+    type="button"
+    class="btn-secondary"
+    onclick={onHideToTray}
+    data-tip="Скрывает окно в трей — запущенные серверы продолжат работать в фоне"
+  >
     {@html ICONS.tray}
     <span>В трей</span>
   </button>

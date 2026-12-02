@@ -27,6 +27,7 @@
     playitEnabled: false,
     zerotierEnabled: false,
     companionIpcPort: 29485,
+    showTooltips: true,
   });
   let installingMajor = $state<number | null>(null);
   let saving = $state(false);
@@ -62,6 +63,15 @@
 
   function flip(key: 'minimizeToTray' | 'closeToTray' | 'hideOnGameLaunch') {
     draft[key] = !draft[key];
+  }
+
+  async function toggleTooltipsImmediate() {
+    draft.showTooltips = !draft.showTooltips;
+    try {
+      await onSaveSettings({ ...draft });
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
   }
 </script>
 
@@ -100,14 +110,22 @@
       </div>
 
       <div class="row2">
-        <div class="field">
+        <div class="field" data-tip="Локальный порт (127.0.0.1) для диагностики и связи с модом мониторинга">
           <label for="setIpc">IPC-порт мода</label>
           <input id="setIpc" class="inp mono" type="number" min="1024" max="65535" bind:value={draft.companionIpcPort} />
         </div>
-        <div class="field">
+        <div class="field" data-tip="Опциональный Azure Client ID для входа по Device Code (пусто = встроенный Microsoft Live ID)">
           <label for="setCid">Custom Azure Client ID (опц.)</label>
           <input id="setCid" class="inp mono" placeholder="Пусто = встроенный Live ID" bind:value={draft.customMsClientId} />
         </div>
+      </div>
+
+      <div class="switch-row" data-tip="При наведении на неочевидные кнопки и опции показывает краткую подсказку; применяется сразу">
+        <div>
+          <div class="sw-label">Показывать подсказки при наведении</div>
+          <div class="sw-hint">Краткие пояснения для неочевидных параметров (вкл/выкл сразу)</div>
+        </div>
+        <button type="button" aria-label="Показывать подсказки при наведении" class="switch" class:on={draft.showTooltips} onclick={toggleTooltipsImmediate}></button>
       </div>
 
       <div class="switch-row">
@@ -118,7 +136,7 @@
         <button type="button" aria-label="Сворачивать в трей" class="switch" class:on={draft.closeToTray} onclick={() => flip('closeToTray')}></button>
       </div>
 
-      <div class="switch-row">
+      <div class="switch-row" data-tip="Прячет окно на время игры и автоматически восстанавливает после закрытия Minecraft">
         <div>
           <div class="sw-label">Скрывать лаунчер при запуске Minecraft</div>
           <div class="sw-hint">Окно вернётся автоматически после выхода из игры</div>
@@ -148,6 +166,11 @@
             type="button"
             class="btn-secondary"
             disabled={installingMajor !== null}
+            data-tip={mj === 8
+              ? 'Нужна для старых версий Minecraft 1.16 и ниже'
+              : mj === 17
+                ? 'Подходит для Minecraft 1.17 – 1.20.4'
+                : 'Рекомендуется для Minecraft 1.20.5 и новее'}
             onclick={() => downloadJava(mj)}
           >
             {@html ICONS.download}

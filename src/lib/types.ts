@@ -133,6 +133,7 @@ export interface LauncherSettings {
   playitEnabled: boolean;
   zerotierEnabled: boolean;
   companionIpcPort: number;
+  showTooltips: boolean;
 }
 
 export interface ProgressEvent {

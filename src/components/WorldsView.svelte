@@ -149,6 +149,7 @@
               class="btn-primary"
               style="flex:1;height:32px;font-size:11.5px"
               disabled={!targetServerId}
+              data-tip="Копирует этот одиночный мир в world/ выбранного встроенного сервера"
               onclick={() => transferToServer(w.folder)}
             >
               {@html ICONS.upload}

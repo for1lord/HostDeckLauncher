@@ -240,7 +240,12 @@
           <button type="button" onclick={copyAddress}>Копировать</button>
         </div>
         {#if server.cpuLimitCheck}
-          <span class="badge" class:on={server.cpuLimitCheck.ok} class:bad={!server.cpuLimitCheck.ok}>
+          <span
+            class="badge"
+            class:on={server.cpuLimitCheck.ok}
+            class:bad={!server.cpuLimitCheck.ok}
+            data-tip="Проверка системного ограничителя CPU: удерживает сервер в пределах заданного процента нагрузки"
+          >
             CPU cap {server.cpuLimitCheck.limit}% {server.cpuLimitCheck.ok ? 'OK' : 'превышен'}
           </span>
         {/if}
@@ -277,12 +282,18 @@
           <span>{server.status === 'running' ? 'Остановить' : 'Запустить сервер'}</span>
         </button>
 
-        <button type="button" class="btn-secondary" disabled={backingUp} onclick={makeBackup}>
+        <button
+          type="button"
+          class="btn-secondary"
+          disabled={backingUp}
+          data-tip="Создаёт ZIP-архив мира и настроек сервера в папке backups/"
+          onclick={makeBackup}
+        >
           {@html ICONS.download}
           <span>{backingUp ? 'Архивация...' : 'Бэкап ZIP'}</span>
         </button>
 
-        <button type="button" class="btn-danger" onclick={removeServer} title="Удалить сервер">
+        <button type="button" class="btn-danger" onclick={removeServer} data-tip="Удалить сервер и его файлы" aria-label="Удалить сервер">
           {@html ICONS.trash}
         </button>
       </div>
@@ -292,8 +303,12 @@
       <div class="console-head">
         <b>Консоль сервера</b>
         <div style="display:flex;gap:6px">
-          {#each ['list', 'save-all', 'tps'] as qcmd}
-            <button type="button" class="btn-secondary mini" onclick={() => sendCmd(qcmd)}>
+          {#each [
+            ['list', 'Показать список игроков онлайн'],
+            ['save-all', 'Принудительно сохранить мир на диск'],
+            ['tps', 'Проверить тикрейт сервера (норма — 20 TPS)'],
+          ] as [qcmd, qtip]}
+            <button type="button" class="btn-secondary mini" data-tip={qtip} onclick={() => sendCmd(qcmd)}>
               {qcmd}
             </button>
           {/each}
@@ -352,7 +367,7 @@
           </div>
         </div>
 
-        <div class="field">
+        <div class="field" data-tip="Ограничение процессорного времени сервера на уровне ОС — не даёт генерации чанков повесить ПК">
           <label for="srvCpu">
             <span>Лимит CPU (Windows Job 8B / cgroup)</span>
             <span class="val tnum">{draft.cpuLimit}%</span>
@@ -362,7 +377,7 @@
           </div>
         </div>
 
-        <div class="field">
+        <div class="field" data-tip="Ключ генерации нового мира (оставьте пустым для случайного сида)">
           <label for="srvSeed">Seed мира</label>
           <input id="srvSeed" class="inp mono" placeholder="Случайный" bind:value={draft.seed} />
         </div>
@@ -374,8 +389,15 @@
         <div class="field">
           <label for="coreSel">Ядро сервера</label>
           <div id="coreSel" class="seg">
-            {#each ['paper', 'purpur', 'vanilla', 'fabric', 'neoforge', 'forge'] as c}
-              <button type="button" class:active={coreChoice === c} onclick={() => (coreChoice = c)}>
+            {#each [
+              ['paper', 'Paper — быстрое оптимизированное ядро для плагинов'],
+              ['purpur', 'Purpur — расширенный форк Paper с доп. настройками'],
+              ['vanilla', 'Vanilla — официальный сервер Mojang без модов и плагинов'],
+              ['fabric', 'Fabric — сервер для лёгких Fabric-модов'],
+              ['neoforge', 'NeoForge — современный загрузчик крупных модов'],
+              ['forge', 'Forge — классический загрузчик для модпаков'],
+            ] as [c, ctip]}
+              <button type="button" class:active={coreChoice === c} data-tip={ctip} onclick={() => (coreChoice = c)}>
                 {c}
               </button>
             {/each}
@@ -403,13 +425,13 @@
         </label>
 
         {#each [
-          ['onlineMode', 'Лицензионная проверка (online-mode)'],
-          ['whitelist', 'Белый список (whitelist)'],
-          ['pvp', 'PvP между игроками'],
-          ['commandBlocks', 'Командные блоки'],
-          ['flight', 'Разрешить полёт (allow-flight)'],
-        ] as [key, label]}
-          <div class="switch-row">
+          ['onlineMode', 'Лицензионная проверка (online-mode)', 'Выключите, чтобы друзья с оффлайн-профилей могли зайти на сервер'],
+          ['whitelist', 'Белый список (whitelist)', 'Пускает на сервер только ники из списка whitelist.json'],
+          ['pvp', 'PvP между игроками', 'Разрешает или запрещает урон игроков друг по другу'],
+          ['commandBlocks', 'Командные блоки', 'Разрешает работу Command Blocks в мире'],
+          ['flight', 'Разрешить полёт (allow-flight)', 'Отключает автокик за полёт — полезно для модов с джетпаками или при лагах'],
+        ] as [key, label, tip]}
+          <div class="switch-row" data-tip={tip}>
             <span class="sw-label">{label}</span>
             <button
               type="button"

@@ -247,7 +247,7 @@
             class="btn-secondary"
             disabled={instance.status !== 'stopped'}
             onclick={() => launch(companionServer.id)}
-            title="Быстрое подключение (QuickPlay) к привязанному серверу"
+            data-tip="Запускает игру и сразу подключает к встроенному серверу этой сборки (QuickPlay)"
           >
             {@html ICONS.play}
             <span>На сервер :{companionServer.port}</span>
@@ -255,6 +255,7 @@
           <button
             type="button"
             class="btn-secondary"
+            data-tip="Открывает консоль, CPU/RAM и параметры привязанного сервера сборки"
             onclick={() => onOpenServer(companionServer.id)}
           >
             {@html ICONS.servers}
@@ -262,7 +263,13 @@
           </button>
         {/if}
 
-        <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion}>
+        <button
+          type="button"
+          class="btn-secondary"
+          disabled={syncing}
+          data-tip="Ставит серверное ядро и переносит моды из этой сборки, пропуская чисто клиентские (Sodium, шейдеры и т.п.)"
+          onclick={syncCompanion}
+        >
           {@html ICONS.sync}
           <span>
             {syncing
@@ -273,7 +280,13 @@
           </span>
         </button>
 
-        <button type="button" class="btn-secondary" disabled={exporting} onclick={exportPack}>
+        <button
+          type="button"
+          class="btn-secondary"
+          disabled={exporting}
+          data-tip="Экспортирует моды, конфиги и параметры профиля в файл .mrpack для обмена"
+          onclick={exportPack}
+        >
           {@html ICONS.download}
           <span>{exporting ? 'Экспорт...' : 'Экспорт .mrpack'}</span>
         </button>
@@ -316,7 +329,7 @@
           <input id="instName" class="inp" bind:value={draft.name} />
         </div>
 
-        <div class="field">
+        <div class="field" data-tip="Максимум оперативной памяти (Xmx) для игры. Для сборок обычно хватает 4096–6144 MB">
           <label for="instRam">
             <span>Выделение RAM (Xmx)</span>
             <span class="val tnum">{draft.ramMb} MB</span>
@@ -326,7 +339,7 @@
           </div>
         </div>
 
-        <div class="field">
+        <div class="field" data-tip="Жёсткое ограничение нагрузки игры на процессор средствами ОС (Windows Job Object)">
           <label for="instCpu">
             <span>Ограничение CPU клиента (Job Object)</span>
             <span class="val tnum">{draft.cpuLimit}%</span>
@@ -357,12 +370,12 @@
           </select>
         </div>
 
-        <div class="field">
+        <div class="field" data-tip="Дополнительные флаги Java-машины (например, -XX:+UseG1GC)">
           <label for="instJvm">Дополнительные аргументы JVM</label>
           <input id="instJvm" class="inp mono" placeholder="-XX:+UseG1GC" bind:value={draft.jvmArgs} />
         </div>
 
-        <div class="switch-row">
+        <div class="switch-row" data-tip="Подключает лёгкий клиентский Fabric-мод, читающий статус вашего локального сервера по 127.0.0.1">
           <div>
             <div class="sw-label">Встроенный мод мониторинга (Fabric HUD)</div>
             <div class="sw-hint">Показывает статус локального сервера и LAN IP прямо в игре</div>

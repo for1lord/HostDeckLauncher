@@ -197,6 +197,7 @@
           type="button"
           class="btn-secondary"
           style={serverOnly ? 'border-color:var(--semantic-success);color:var(--semantic-success)' : ''}
+          data-tip="Скрывает чисто клиентскую графику/HUD и оставляет моды, подходящие для сервера"
           onclick={() => {
             serverOnly = !serverOnly;
             search();
@@ -311,7 +312,7 @@
         <span>Найдено в Modrinth</span>
         <span class="tnum">{totalHits}</span>
       </div>
-      <div class="kv">
+      <div class="kv" data-tip="Библиотечные моды (например Fabric API) скачиваются и проверяются по SHA-1 автоматически">
         <span>Зависимости</span>
         <span>Автоустановка</span>
       </div>
