@@ -391,23 +391,22 @@
           <input id="instJvm" class="inp mono" placeholder="-XX:+UseG1GC" bind:value={draft.jvmArgs} />
         </div>
 
-        <div class="switch-row" data-tip={draft.loader === 'fabric' ? 'Подключает лёгкий клиентский Fabric-мод, читающий статус вашего локального сервера по 127.0.0.1' : 'Мод мониторинга поддерживает только загрузчик Fabric'}>
+        <div class="switch-row" data-tip="Работает на всех версиях Minecraft и загрузчиках: Vanilla, Fabric, Quilt, Forge и NeoForge. На Fabric/Quilt устанавливается как обычный клиентский мод, на остальных запускается как встроенный Java-агент.">
           <div>
-            <div class="sw-label">Встроенный мод мониторинга (Fabric HUD)</div>
+            <div class="sw-label">Встроенный мониторинг HostDeck</div>
             <div class="sw-hint">
-              {draft.loader === 'fabric'
-                ? 'Показывает статус локального сервера и LAN IP прямо в игре'
-                : `Недоступно для ${draft.loader} (работает только на Fabric)`}
+              {draft.loader === 'fabric' || draft.loader === 'quilt'
+                ? 'Клиентский мод Fabric/Quilt: статус локального сервера и LAN IP по 127.0.0.1'
+                : 'Java-агент: мониторинг по 127.0.0.1 без установки мода, работает даже на Vanilla'}
             </div>
           </div>
           <button
             type="button"
-            disabled={draft.loader !== 'fabric'}
-            aria-label="Включить мод мониторинга сервера"
+            aria-label="Включить встроенный мониторинг сервера"
             class="switch"
-            class:on={draft.loader === 'fabric' && draft.companionModEnabled}
+            class:on={draft.companionModEnabled}
             onclick={() => {
-              if (draft && draft.loader === 'fabric') {
+              if (draft) {
                 draft.companionModEnabled = !draft.companionModEnabled;
               }
             }}
