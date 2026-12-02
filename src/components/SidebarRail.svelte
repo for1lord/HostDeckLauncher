@@ -10,7 +10,7 @@
     appVersion?: string;
   }
 
-  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.1.4' }: Props = $props();
+  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.1.5' }: Props = $props();
 
   const items: { id: NavView; label: string; icon: string }[] = [
     { id: 'instances', label: 'Инстансы', icon: ICONS.instances },

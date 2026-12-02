@@ -1204,4 +1204,41 @@ mod tests {
         assert_eq!(entry.sw.get("flight"), Some(&false));
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn launch_vars_expand_legacy_and_modern_offline_placeholders() {
+        use std::collections::HashMap;
+        let mut vars = HashMap::new();
+        vars.insert("auth_player_name", "PlayerOne".to_owned());
+        vars.insert("auth_uuid", "0123456789abcdef0123456789abcdef".to_owned());
+        vars.insert("auth_access_token", "0".to_owned());
+        vars.insert("auth_xuid", "0".to_owned());
+        vars.insert("clientid", "0".to_owned());
+        vars.insert("user_properties", "{}".to_owned());
+        vars.insert("user_type", "legacy".to_owned());
+
+        let args = [
+            "--username", "${auth_player_name}",
+            "--uuid", "${auth_uuid}",
+            "--accessToken", "${auth_access_token}",
+            "--clientId", "${clientid}",
+            "--xuid", "${auth_xuid}",
+            "--userProperties", "${user_properties}",
+            "--userType", "${user_type}",
+        ];
+        let expanded: Vec<String> = args
+            .iter()
+            .map(|a| crate::core::launch::expand_vars(a, &vars))
+            .collect();
+        assert!(!expanded.iter().any(|s| s.contains("${")));
+        assert_eq!(expanded, vec![
+            "--username", "PlayerOne",
+            "--uuid", "0123456789abcdef0123456789abcdef",
+            "--accessToken", "0",
+            "--clientId", "0",
+            "--xuid", "0",
+            "--userProperties", "{}",
+            "--userType", "legacy",
+        ]);
+    }
 }

@@ -33,7 +33,7 @@
   let activeView = $state<NavView>('instances');
   let catalogProjectType = $state('mod');
 
-  let appVersion = $state('0.1.4');
+  let appVersion = $state('0.1.5');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
   let cpuCores = $state(4);
@@ -138,7 +138,7 @@
 
     try {
       const boot = await api.getBootstrap();
-      appVersion = boot.appVersion || '0.1.4';
+      appVersion = boot.appVersion || '0.1.5';
       dataDir = boot.dataDir;
       accounts = boot.accounts;
       instances = boot.instances;

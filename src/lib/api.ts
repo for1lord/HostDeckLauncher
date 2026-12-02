@@ -29,7 +29,7 @@ export function isTauriEnv(): boolean {
 
 function previewBootstrap(): BootstrapData {
   return {
-    appVersion: '0.1.4',
+    appVersion: '0.1.5',
     dataDir: 'C:\\Users\\player\\AppData\\Roaming\\HostDeckLauncher',
     accounts: [
       {

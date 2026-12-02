@@ -23,7 +23,7 @@ pub struct RunningInstance {
     pub started_at: std::time::Instant,
 }
 
-fn expand_vars(input: &str, vars: &HashMap<&str, String>) -> String {
+pub(crate) fn expand_vars(input: &str, vars: &HashMap<&str, String>) -> String {
     let mut out = input.to_owned();
     for (k, v) in vars {
         out = out.replace(&format!("${{{k}}}"), v);
@@ -180,9 +180,14 @@ pub async fn launch_instance(
     vars.insert("auth_player_name", account.username.clone());
     vars.insert("game_directory", mc_dir.to_string_lossy().into_owned());
     vars.insert("assets_root", dirs.assets.to_string_lossy().into_owned());
+    vars.insert("game_assets", dirs.assets.to_string_lossy().into_owned());
     vars.insert("assets_index_name", prep.assets_index_id.clone());
     vars.insert("auth_uuid", account.uuid.clone());
+    vars.insert("auth_session", token.clone());
     vars.insert("auth_access_token", token);
+    vars.insert("auth_xuid", "0".to_owned());
+    vars.insert("clientid", "0".to_owned());
+    vars.insert("user_properties", "{}".to_owned());
     vars.insert("user_type", user_type.to_owned());
     vars.insert("version_type", "release".to_owned());
     vars.insert("resolution_width", inst.width.max(640).to_string());
