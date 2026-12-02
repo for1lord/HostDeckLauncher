@@ -1,0 +1,421 @@
+use crate::core::dirs::AppDirs;
+use crate::core::java::{emit_progress, install_temurin_java, pick_best_java, required_java_for_mc};
+use crate::core::mc_meta::{download_file_verified, ensure_vanilla_json};
+use crate::models::LoaderKind;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use tauri::AppHandle;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoaderVersionItem {
+    pub version: String,
+    pub stable: bool,
+}
+
+pub async fn list_loader_versions(loader: &LoaderKind, mc_ver: &str) -> Result<Vec<LoaderVersionItem>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("HostDeckLauncher/0.1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    match loader {
+        LoaderKind::Vanilla => Ok(vec![LoaderVersionItem {
+            version: mc_ver.to_owned(),
+            stable: true,
+        }]),
+        LoaderKind::Fabric => {
+            let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_ver}");
+            let arr: Vec<Value> = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Fabric meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Fabric HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Fabric JSON: {e}"))?;
+            Ok(arr
+                .into_iter()
+                .filter_map(|x| {
+                    let ver = x.pointer("/loader/version")?.as_str()?.to_owned();
+                    let stable = x.pointer("/loader/stable").and_then(|v| v.as_bool()).unwrap_or(false);
+                    Some(LoaderVersionItem { version: ver, stable })
+                })
+                .collect())
+        }
+        LoaderKind::Quilt => {
+            let url = format!("https://meta.quiltmc.org/v3/versions/loader/{mc_ver}");
+            let arr: Vec<Value> = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Quilt meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Quilt HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Quilt JSON: {e}"))?;
+            Ok(arr
+                .into_iter()
+                .filter_map(|x| {
+                    let ver = x.pointer("/loader/version")?.as_str()?.to_owned();
+                    Some(LoaderVersionItem {
+                        stable: !ver.contains("beta"),
+                        version: ver,
+                    })
+                })
+                .collect())
+        }
+        LoaderKind::NeoForge => {
+            // NeoForge versions start with `<minor>.<patch>.` for MC 1.<minor>.<patch> (e.g. 21.1.x for 1.21.1)
+            let prefix = neoforge_prefix(mc_ver);
+            let url = "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge";
+            let data: Value = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("NeoForge meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("NeoForge HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("NeoForge JSON: {e}"))?;
+            let mut vers: Vec<LoaderVersionItem> = data["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .filter(|v| prefix.is_empty() || v.starts_with(&prefix))
+                .map(|v| LoaderVersionItem {
+                    version: v.to_owned(),
+                    stable: !v.contains("beta") && !v.contains("alpha"),
+                })
+                .collect();
+            vers.reverse();
+            Ok(vers)
+        }
+        LoaderKind::Forge => {
+            let url = "https://maven.minecraftforge.net/api/maven/versions/releases/net/minecraftforge/forge";
+            let data: Value = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("Forge meta: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Forge HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Forge JSON: {e}"))?;
+            let prefix = format!("{mc_ver}-");
+            let mut vers: Vec<LoaderVersionItem> = data["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .filter(|v| v.starts_with(&prefix))
+                .map(|v| LoaderVersionItem {
+                    version: v[prefix.len()..].to_owned(),
+                    stable: true,
+                })
+                .collect();
+            vers.reverse();
+            Ok(vers)
+        }
+    }
+}
+
+fn neoforge_prefix(mc_ver: &str) -> String {
+    let parts: Vec<&str> = mc_ver.split('.').collect();
+    if parts.len() >= 2 && parts[0] == "1" {
+        let minor = parts[1];
+        let patch = parts.get(2).copied().unwrap_or("0");
+        format!("{minor}.{patch}.")
+    } else {
+        String::new()
+    }
+}
+
+pub async fn resolve_or_install_client_loader(
+    app: Option<&AppHandle>,
+    dirs: &AppDirs,
+    mc_dir: &Path,
+    mc_ver: &str,
+    loader: &LoaderKind,
+    loader_ver: Option<&str>,
+) -> Result<(Value, Vec<PathBuf>, String), String> {
+    let ver_str = match loader_ver {
+        Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
+        _ => {
+            let list = list_loader_versions(loader, mc_ver).await?;
+            list.into_iter()
+                .find(|x| x.stable)
+                .or_else(|| None)
+                .map(|x| x.version)
+                .ok_or_else(|| format!("Нет совместимой версии {} для Minecraft {mc_ver}", loader.as_str()))?
+        }
+    };
+
+    let client = reqwest::Client::new();
+    match loader {
+        LoaderKind::Vanilla => {
+            let v = ensure_vanilla_json(dirs, mc_ver).await?;
+            Ok((v, Vec::new(), mc_ver.to_owned()))
+        }
+        LoaderKind::Fabric => {
+            let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_ver}/{ver_str}/profile/json");
+            let pj: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Fabric profile: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Fabric profile HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Fabric profile JSON: {e}"))?;
+            Ok((pj, Vec::new(), ver_str))
+        }
+        LoaderKind::Quilt => {
+            let url = format!("https://meta.quiltmc.org/v3/versions/loader/{mc_ver}/{ver_str}/profile/json");
+            let pj: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Quilt profile: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Quilt profile HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Quilt profile JSON: {e}"))?;
+            Ok((pj, Vec::new(), ver_str))
+        }
+        LoaderKind::NeoForge | LoaderKind::Forge => {
+            let (id_prefix, jar_url, jar_name) = match loader {
+                LoaderKind::NeoForge => (
+                    format!("neoforge-{ver_str}"),
+                    format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{ver_str}/neoforge-{ver_str}-installer.jar"),
+                    format!("neoforge-{ver_str}-installer.jar"),
+                ),
+                LoaderKind::Forge => (
+                    format!("{mc_ver}-forge-{ver_str}"),
+                    format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{mc_ver}-{ver_str}/forge-{mc_ver}-{ver_str}-installer.jar"),
+                    format!("forge-{mc_ver}-{ver_str}-installer.jar"),
+                ),
+                _ => unreachable!(),
+            };
+
+            let inst_ver_json = mc_dir.join("versions").join(&id_prefix).join(format!("{id_prefix}.json"));
+            if !inst_ver_json.is_file() {
+                let _ = ensure_vanilla_json(dirs, mc_ver).await?;
+                emit_progress(app, "loader", &format!("Скачивание установщика {} {ver_str}...", loader.as_str()), 10, 100, false, None);
+                let installer_path = dirs.cache.join(&jar_name);
+                download_file_verified(&client, &jar_url, &installer_path, None).await?;
+
+                let need_java = required_java_for_mc(mc_ver);
+                let java = match pick_best_java(dirs, need_java) {
+                    Some(j) => j,
+                    None => install_temurin_java(app, dirs, need_java).await?,
+                };
+
+                // Official Forge/NeoForge installer expects launcher_profiles.json in target .minecraft
+                let lp = mc_dir.join("launcher_profiles.json");
+                if !lp.is_file() {
+                    fs::create_dir_all(mc_dir).map_err(|e| e.to_string())?;
+                    fs::write(&lp, r#"{"profiles":{}}"#).map_err(|e| e.to_string())?;
+                }
+
+                emit_progress(app, "loader", &format!("Установка {} {ver_str} (процессоры)...", loader.as_str()), 55, 100, false, None);
+                let mut cmd = Command::new(&java.path);
+                cmd.arg("-jar")
+                    .arg(&installer_path)
+                    .arg("--installClient")
+                    .arg(mc_dir)
+                    .current_dir(mc_dir);
+                #[cfg(windows)]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                let out = cmd.output().map_err(|e| format!("Ошибка запуска установщика: {e}"))?;
+                if !out.status.success() {
+                    let err_txt = String::from_utf8_lossy(&out.stderr);
+                    return Err(format!("Установщик {} завершился с ошибкой: {}", loader.as_str(), err_txt));
+                }
+            }
+
+            // Locate generated version JSON inside mc_dir/versions
+            let json_path = find_installed_loader_json(mc_dir, &id_prefix, loader.as_str(), &ver_str)
+                .ok_or_else(|| format!("Не найден profile JSON после установки {} {ver_str}", loader.as_str()))?;
+            let txt = fs::read_to_string(&json_path).map_err(|e| e.to_string())?;
+            let pj: Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
+            let extra_libs = vec![mc_dir.join("libraries")];
+            emit_progress(app, "loader", &format!("{} {ver_str} готов", loader.as_str()), 100, 100, true, None);
+            Ok((pj, extra_libs, ver_str))
+        }
+    }
+}
+
+fn find_installed_loader_json(mc_dir: &Path, expected_id: &str, loader_name: &str, ver: &str) -> Option<PathBuf> {
+    let direct = mc_dir.join("versions").join(expected_id).join(format!("{expected_id}.json"));
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let vdir = mc_dir.join("versions");
+    let rd = fs::read_dir(vdir).ok()?;
+    for ent in rd.flatten() {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        if name.to_lowercase().contains(loader_name) && name.contains(ver) {
+            let cand = ent.path().join(format!("{name}.json"));
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub async fn install_server_core(
+    app: Option<&AppHandle>,
+    dirs: &AppDirs,
+    server_dir: &Path,
+    core: &str,
+    mc_ver: &str,
+    loader_ver: Option<&str>,
+    eula: bool,
+) -> Result<Vec<String>, String> {
+    fs::create_dir_all(server_dir).map_err(|e| e.to_string())?;
+    if eula {
+        fs::write(server_dir.join("eula.txt"), "eula=true\n").map_err(|e| e.to_string())?;
+    }
+
+    let need_java = required_java_for_mc(mc_ver);
+    let java = match pick_best_java(dirs, need_java) {
+        Some(j) => j,
+        None => install_temurin_java(app, dirs, need_java).await?,
+    };
+
+    let client = reqwest::Client::builder()
+        .user_agent("HostDeckLauncher/0.1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let core_low = core.to_lowercase();
+    match core_low.as_str() {
+        "paper" => {
+            let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc_ver}/builds/latest");
+            let data: Value = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Paper API: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Paper HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Paper JSON: {e}"))?;
+            let dl_url = data
+                .pointer("/downloads/server:default/url")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| format!("Нет сборки Paper для {mc_ver}"))?;
+            download_file_verified(&client, dl_url, &server_dir.join("server.jar"), None).await?;
+            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+        }
+        "purpur" => {
+            let dl_url = format!("https://api.purpurmc.org/v2/purpur/{mc_ver}/latest/download");
+            download_file_verified(&client, &dl_url, &server_dir.join("server.jar"), None).await?;
+            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+        }
+        "vanilla" => {
+            let vanilla = ensure_vanilla_json(dirs, mc_ver).await?;
+            let dl = vanilla.pointer("/downloads/server").ok_or("Нет серверного JAR для этой версии")?;
+            let url = dl["url"].as_str().ok_or("Нет server URL")?;
+            let sha = dl["sha1"].as_str();
+            download_file_verified(&client, url, &server_dir.join("server.jar"), sha).await?;
+            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+        }
+        "fabric" => {
+            let lver = match loader_ver {
+                Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
+                _ => {
+                    let list = list_loader_versions(&LoaderKind::Fabric, mc_ver).await?;
+                    list.into_iter().next().map(|x| x.version).ok_or("Нет версии Fabric")?
+                }
+            };
+            let insts: Vec<Value> = client
+                .get("https://meta.fabricmc.net/v2/versions/installer")
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+                .json()
+                .await
+                .map_err(|e| e.to_string())?;
+            let inst_ver = insts.first().and_then(|v| v["version"].as_str()).unwrap_or("1.0.1");
+            let dl_url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_ver}/{lver}/{inst_ver}/server/jar");
+            download_file_verified(&client, &dl_url, &server_dir.join("server.jar"), None).await?;
+            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+        }
+        "neoforge" | "forge" => {
+            let lkind = if core_low == "neoforge" { LoaderKind::NeoForge } else { LoaderKind::Forge };
+            let lver = match loader_ver {
+                Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
+                _ => {
+                    let list = list_loader_versions(&lkind, mc_ver).await?;
+                    list.into_iter().next().map(|x| x.version).ok_or("Нет версии загрузчика")?
+                }
+            };
+            let (jar_url, jar_name) = if lkind == LoaderKind::NeoForge {
+                (
+                    format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{lver}/neoforge-{lver}-installer.jar"),
+                    format!("neoforge-{lver}-installer.jar"),
+                )
+            } else {
+                (
+                    format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{mc_ver}-{lver}/forge-{mc_ver}-{lver}-installer.jar"),
+                    format!("forge-{mc_ver}-{lver}-installer.jar"),
+                )
+            };
+            let installer_path = dirs.cache.join(&jar_name);
+            download_file_verified(&client, &jar_url, &installer_path, None).await?;
+            let mut cmd = Command::new(&java.path);
+            cmd.arg("-jar")
+                .arg(&installer_path)
+                .arg("--installServer")
+                .arg(server_dir)
+                .current_dir(server_dir);
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out = cmd.output().map_err(|e| format!("Ошибка установщика сервера: {e}"))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            // NeoForge/Forge create libraries/net/.../unix_args.txt or win_args.txt!
+            let args_file = find_forge_args_file(server_dir);
+            if let Some(af) = args_file {
+                let rel = af.strip_prefix(server_dir).unwrap_or(&af).to_string_lossy().replace('\\', "/");
+                Ok(vec![java.path, "-Xmx4G".into(), format!("@{rel}"), "nogui".into()])
+            } else {
+                Ok(vec![java.path, "-Xmx4G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+            }
+        }
+        _ => Err(format!("Неизвестное ядро: {core}")),
+    }
+}
+
+fn find_forge_args_file(server_dir: &Path) -> Option<PathBuf> {
+    let target_name = if cfg!(windows) { "win_args.txt" } else { "unix_args.txt" };
+    for entry in walkdir::WalkDir::new(server_dir.join("libraries"))
+        .max_depth(6)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        if entry.file_type().is_file() && entry.file_name().to_string_lossy() == target_name {
+            return Some(entry.path().to_path_buf());
+        }
+    }
+    None
+}

@@ -1,0 +1,1031 @@
+pub mod core;
+pub mod models;
+
+use crate::core::auth::{
+    make_offline_account, open_live_webview_login, poll_azure_device_code,
+    refresh_microsoft_account, start_azure_device_code, upload_skin, DeviceCodePrompt,
+};
+use crate::core::catalog::{
+    delete_installed_file, get_modrinth_versions, install_modrinth_item, list_installed_content,
+    search_modrinth, toggle_installed_file, CatalogHit, CatalogVersion,
+};
+use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
+use crate::core::importers::{export_instance_mrpack, import_archive_as_instance, ImportReport};
+use crate::core::java::{discover_javas, install_temurin_java};
+use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
+use crate::core::loaders::{install_server_core, list_loader_versions, LoaderVersionItem};
+use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
+use crate::core::server_mgr::{
+    lan_ip, probe_port, read_server_log, spawn_companion_ipc_server, wan_ip, ServerManager,
+};
+use crate::core::worlds::{backup_world, list_worlds, transfer_world_to_server};
+use crate::models::{
+    Account, AccountKind, BackupItem, InstalledMod, Instance, JavaRuntime, LauncherSettings,
+    LoaderKind, ServerEntry, WorldInfo,
+};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, State, WindowEvent};
+use uuid::Uuid;
+
+pub struct AppState {
+    pub dirs: AppDirs,
+    pub accounts: Mutex<Vec<Account>>,
+    pub instances: Arc<Mutex<Vec<Instance>>>,
+    pub settings: Arc<Mutex<LauncherSettings>>,
+    pub running_instances: Arc<Mutex<HashMap<String, RunningInstance>>>,
+    pub server_mgr: Arc<ServerManager>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapData {
+    pub data_dir: String,
+    pub accounts: Vec<Account>,
+    pub instances: Vec<Instance>,
+    pub servers: Vec<ServerEntry>,
+    pub settings: LauncherSettings,
+    pub javas: Vec<JavaRuntime>,
+    pub lan_ip: String,
+    pub cpu_cores: usize,
+}
+
+#[tauri::command]
+fn get_bootstrap(st: State<AppState>) -> BootstrapData {
+    let accounts = st.accounts.lock().unwrap().clone();
+    let instances = st.instances.lock().unwrap().clone();
+    let servers = st.server_mgr.servers.lock().unwrap().clone();
+    let settings = st.settings.lock().unwrap().clone();
+    let javas = discover_javas(&st.dirs);
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    BootstrapData {
+        data_dir: st.dirs.root.to_string_lossy().into_owned(),
+        accounts,
+        instances,
+        servers,
+        settings,
+        javas,
+        lan_ip: lan_ip(),
+        cpu_cores: cores,
+    }
+}
+
+#[tauri::command]
+fn update_settings(st: State<AppState>, settings: LauncherSettings) -> Result<LauncherSettings, String> {
+    {
+        let mut cur = st.settings.lock().unwrap();
+        *cur = settings.clone();
+        save_json_atomic(&st.dirs.settings_file, &*cur)?;
+    }
+    Ok(settings)
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, st: State<AppState>) {
+    st.server_mgr.stop_all(&st.dirs);
+    app.exit(0);
+}
+
+#[tauri::command]
+async fn pick_import_archive() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Выберите сборку (.mrpack / .zip)")
+        .add_filter("Modpacks", &["mrpack", "zip"])
+        .pick_file()
+        .await;
+    Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn pick_export_mrpack(default_name: String) -> Result<Option<String>, String> {
+    let safe = if default_name.trim().is_empty() {
+        "pack.mrpack".to_owned()
+    } else if default_name.ends_with(".mrpack") {
+        default_name
+    } else {
+        format!("{default_name}.mrpack")
+    };
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Сохранить сборку (.mrpack)")
+        .set_file_name(safe)
+        .add_filter("Modrinth Modpack", &["mrpack"])
+        .save_file()
+        .await;
+    Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+// ---------------------------------------------------------------- Accounts & Skins
+#[tauri::command]
+fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, String> {
+    let acc = make_offline_account(&username)?;
+    let mut list = st.accounts.lock().unwrap();
+    for a in list.iter_mut() {
+        a.active = false;
+    }
+    list.push(acc);
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn login_microsoft_webview(app: AppHandle, st: State<'_, AppState>) -> Result<Vec<Account>, String> {
+    let acc = open_live_webview_login(&app).await?;
+    let mut list = st.accounts.lock().unwrap();
+    for a in list.iter_mut() {
+        a.active = false;
+    }
+    if let Some(existing) = list.iter_mut().find(|a| a.id == acc.id) {
+        *existing = acc;
+    } else {
+        list.push(acc);
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn start_ms_device_code(st: State<'_, AppState>) -> Result<DeviceCodePrompt, String> {
+    let cid = st.settings.lock().unwrap().custom_ms_client_id.clone();
+    start_azure_device_code(&cid).await
+}
+
+#[tauri::command]
+async fn poll_ms_device_code(st: State<'_, AppState>, device_code: String) -> Result<Vec<Account>, String> {
+    let cid = st.settings.lock().unwrap().custom_ms_client_id.clone();
+    let acc = poll_azure_device_code(&cid, &device_code).await?;
+    let mut list = st.accounts.lock().unwrap();
+    for a in list.iter_mut() {
+        a.active = false;
+    }
+    if let Some(existing) = list.iter_mut().find(|a| a.id == acc.id) {
+        *existing = acc;
+    } else {
+        list.push(acc);
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn refresh_account(st: State<'_, AppState>, id: String) -> Result<Vec<Account>, String> {
+    let (acc_opt, cid) = {
+        let list = st.accounts.lock().unwrap();
+        let cid = st.settings.lock().unwrap().custom_ms_client_id.clone();
+        (list.iter().find(|a| a.id == id).cloned(), cid)
+    };
+    let acc = acc_opt.ok_or("Аккаунт не найден")?;
+    if acc.kind == AccountKind::Offline {
+        return Ok(st.accounts.lock().unwrap().clone());
+    }
+    let updated = refresh_microsoft_account(&acc, &cid).await?;
+    let mut list = st.accounts.lock().unwrap();
+    if let Some(slot) = list.iter_mut().find(|a| a.id == id) {
+        *slot = updated;
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+fn select_account(st: State<AppState>, id: String) -> Result<Vec<Account>, String> {
+    let mut list = st.accounts.lock().unwrap();
+    for a in list.iter_mut() {
+        a.active = a.id == id;
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+fn delete_account(st: State<AppState>, id: String) -> Result<Vec<Account>, String> {
+    let mut list = st.accounts.lock().unwrap();
+    list.retain(|a| a.id != id);
+    if !list.iter().any(|a| a.active) {
+        if let Some(first) = list.first_mut() {
+            first.active = true;
+        }
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn upload_skin_base64(
+    st: State<'_, AppState>,
+    account_id: String,
+    png_base64: String,
+    variant: String,
+) -> Result<Vec<Account>, String> {
+    let clean_b64 = png_base64.split(',').next_back().unwrap_or(&png_base64);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean_b64)
+        .map_err(|e| format!("Некорректный PNG base64: {e}"))?;
+    let (acc, cid) = {
+        let list = st.accounts.lock().unwrap();
+        let cid = st.settings.lock().unwrap().custom_ms_client_id.clone();
+        (list.iter().find(|a| a.id == account_id).cloned().ok_or("Аккаунт не найден")?, cid)
+    };
+    if acc.kind != AccountKind::Microsoft {
+        return Err("Смена скина в Mojang доступна только для Microsoft-аккаунтов".to_owned());
+    }
+    let token = acc.access_token.as_deref().ok_or("Нет токена")?;
+    let _ = upload_skin(token, bytes, &variant).await?;
+    let refreshed = refresh_microsoft_account(&acc, &cid).await.unwrap_or(acc);
+    let mut list = st.accounts.lock().unwrap();
+    if let Some(slot) = list.iter_mut().find(|a| a.id == account_id) {
+        *slot = refreshed;
+    }
+    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    Ok(list.clone())
+}
+
+// ---------------------------------------------------------------- Java & Versions
+#[tauri::command]
+fn list_javas(st: State<AppState>) -> Vec<JavaRuntime> {
+    discover_javas(&st.dirs)
+}
+
+#[tauri::command]
+async fn install_java(app: AppHandle, st: State<'_, AppState>, major: u32) -> Result<Vec<JavaRuntime>, String> {
+    let _ = install_temurin_java(Some(&app), &st.dirs, major).await?;
+    Ok(discover_javas(&st.dirs))
+}
+
+#[tauri::command]
+async fn list_mc_versions(st: State<'_, AppState>, force: Option<bool>) -> Result<Vec<McVersionItem>, String> {
+    fetch_version_manifest(&st.dirs, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn list_loader_versions_cmd(loader: LoaderKind, mc_version: String) -> Result<Vec<LoaderVersionItem>, String> {
+    list_loader_versions(&loader, &mc_version).await
+}
+
+// ---------------------------------------------------------------- Instances
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInstanceReq {
+    pub name: String,
+    pub mc_version: String,
+    pub loader: LoaderKind,
+    pub loader_version: Option<String>,
+    pub ram_mb: Option<u32>,
+}
+
+#[tauri::command]
+fn create_instance(st: State<AppState>, req: CreateInstanceReq) -> Result<Instance, String> {
+    let clean_name = if req.name.trim().is_empty() {
+        format!("Minecraft {}", req.mc_version)
+    } else {
+        req.name.trim().to_owned()
+    };
+    let id = format!("{}-{}", sanitize_id(&clean_name), &Uuid::new_v4().simple().to_string()[..6]);
+    let def_ram = st.settings.lock().unwrap().default_ram_mb;
+    let inst = Instance {
+        id: id.clone(),
+        name: clean_name,
+        mc_version: req.mc_version,
+        loader: req.loader,
+        loader_version: req.loader_version,
+        ram_mb: req.ram_mb.unwrap_or(def_ram).clamp(512, 32768),
+        jvm_args: String::new(),
+        width: 1280,
+        height: 720,
+        cpu_limit: 100,
+        java_path: None,
+        companion_server_id: None,
+        companion_mod_enabled: false,
+        status: "stopped".to_owned(),
+        last_played: None,
+        play_time_sec: 0,
+        icon: None,
+    };
+    let mc_dir = st.dirs.instance_mc_dir(&id);
+    std::fs::create_dir_all(mc_dir.join("mods")).map_err(|e| e.to_string())?;
+    let mut list = st.instances.lock().unwrap();
+    list.push(inst.clone());
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(inst)
+}
+
+#[tauri::command]
+fn update_instance(st: State<AppState>, inst: Instance) -> Result<Instance, String> {
+    let mut list = st.instances.lock().unwrap();
+    if let Some(slot) = list.iter_mut().find(|x| x.id == inst.id) {
+        let keep_status = slot.status.clone();
+        *slot = inst.clone();
+        slot.status = keep_status;
+    } else {
+        return Err("Инстанс не найден".to_owned());
+    }
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(inst)
+}
+
+#[tauri::command]
+fn delete_instance(st: State<AppState>, id: String) -> Result<(), String> {
+    {
+        let rmap = st.running_instances.lock().unwrap();
+        if rmap.contains_key(&id) {
+            return Err("Сначала закройте запущенный Minecraft".to_owned());
+        }
+    }
+    let mut list = st.instances.lock().unwrap();
+    list.retain(|x| x.id != id);
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    let _ = std::fs::remove_dir_all(st.dirs.instance_dir(&id));
+    Ok(())
+}
+
+#[tauri::command]
+async fn launch_instance_cmd(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    quick_play_server_id: Option<u32>,
+) -> Result<(), String> {
+    let inst = {
+        let list = st.instances.lock().unwrap();
+        list.iter()
+            .find(|x| x.id == instance_id)
+            .cloned()
+            .ok_or("Инстанс не найден")?
+    };
+    let mut account = {
+        let accs = st.accounts.lock().unwrap();
+        accs.iter()
+            .find(|a| a.active)
+            .or_else(|| accs.first())
+            .cloned()
+            .ok_or("Сначала создайте или подключите профиль игрока")?
+    };
+    let settings = st.settings.lock().unwrap().clone();
+
+    if account.kind == AccountKind::Microsoft {
+        let expired = account
+            .expires_at
+            .map(|e| crate::core::auth::now_unix() >= e)
+            .unwrap_or(false);
+        if expired {
+            if let Ok(refreshed) = refresh_microsoft_account(&account, &settings.custom_ms_client_id).await {
+                account = refreshed.clone();
+                let mut accs = st.accounts.lock().unwrap();
+                if let Some(slot) = accs.iter_mut().find(|a| a.id == account.id) {
+                    *slot = refreshed;
+                }
+                let _ = save_json_atomic(&st.dirs.accounts_file, &*accs);
+            }
+        }
+    }
+
+    let quick_addr = quick_play_server_id.and_then(|sid| {
+        let srvs = st.server_mgr.servers.lock().unwrap();
+        srvs.iter()
+            .find(|s| s.id == sid)
+            .map(|s| format!("127.0.0.1:{}", s.port))
+    });
+
+    launch_instance(
+        app,
+        st.dirs.clone(),
+        inst,
+        account,
+        settings,
+        quick_addr,
+        Arc::clone(&st.running_instances),
+        Arc::clone(&st.instances),
+    )
+    .await
+}
+
+#[tauri::command]
+fn get_instance_logs(st: State<AppState>, instance_id: String) -> String {
+    read_instance_log(&st.dirs, &instance_id, 24_000)
+}
+
+#[tauri::command]
+async fn import_modpack_cmd(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    archive_path: String,
+    custom_name: Option<String>,
+) -> Result<ImportReport, String> {
+    let report = import_archive_as_instance(
+        Some(&app),
+        &st.dirs,
+        PathBuf::from(&archive_path).as_path(),
+        custom_name.as_deref(),
+    )
+    .await?;
+    let mut list = st.instances.lock().unwrap();
+    list.push(report.instance.clone());
+    save_json_atomic(&st.dirs.instances_file, &*list)?;
+    Ok(report)
+}
+
+#[tauri::command]
+fn export_modpack_cmd(st: State<AppState>, instance_id: String, dest_path: String) -> Result<String, String> {
+    let inst = {
+        let list = st.instances.lock().unwrap();
+        list.iter()
+            .find(|x| x.id == instance_id)
+            .cloned()
+            .ok_or("Инстанс не найден")?
+    };
+    export_instance_mrpack(&st.dirs, &inst, PathBuf::from(&dest_path).as_path())
+}
+
+// ---------------------------------------------------------------- Catalog & Content
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSearchResp {
+    pub hits: Vec<CatalogHit>,
+    pub total_hits: u64,
+}
+
+#[tauri::command]
+async fn search_catalog(
+    query: String,
+    project_type: String,
+    loader: Option<String>,
+    mc_version: Option<String>,
+    category: Option<String>,
+    sort: String,
+    server_only: bool,
+    limit: Option<usize>,
+) -> Result<CatalogSearchResp, String> {
+    let (hits, total_hits) = search_modrinth(
+        &query,
+        &project_type,
+        loader.as_deref(),
+        mc_version.as_deref(),
+        category.as_deref(),
+        &sort,
+        server_only,
+        limit.unwrap_or(24),
+    )
+    .await?;
+    Ok(CatalogSearchResp { hits, total_hits })
+}
+
+#[tauri::command]
+async fn get_catalog_versions(
+    project_id: String,
+    loader: Option<String>,
+    mc_version: Option<String>,
+) -> Result<Vec<CatalogVersion>, String> {
+    get_modrinth_versions(&project_id, loader.as_deref(), mc_version.as_deref()).await
+}
+
+#[tauri::command]
+async fn install_catalog_item(
+    st: State<'_, AppState>,
+    target_kind: String, // "instance" | "server"
+    target_id: String,
+    project_id: String,
+    project_type: String,
+    version_id: Option<String>,
+    loader: Option<String>,
+    mc_version: Option<String>,
+) -> Result<Vec<String>, String> {
+    let root = if target_kind == "server" {
+        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        st.dirs.server_dir(sid)
+    } else {
+        st.dirs.instance_mc_dir(&target_id)
+    };
+    install_modrinth_item(
+        &st.dirs,
+        &root,
+        &project_id,
+        &project_type,
+        version_id.as_deref(),
+        loader.as_deref(),
+        mc_version.as_deref(),
+        true,
+    )
+    .await
+}
+
+#[tauri::command]
+fn list_installed_content_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    project_type: String,
+) -> Result<Vec<InstalledMod>, String> {
+    let root = if target_kind == "server" {
+        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        st.dirs.server_dir(sid)
+    } else {
+        st.dirs.instance_mc_dir(&target_id)
+    };
+    Ok(list_installed_content(&root, &project_type))
+}
+
+#[tauri::command]
+fn toggle_content_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    project_type: String,
+    file: String,
+) -> Result<bool, String> {
+    let root = if target_kind == "server" {
+        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        st.dirs.server_dir(sid)
+    } else {
+        st.dirs.instance_mc_dir(&target_id)
+    };
+    toggle_installed_file(&root, &project_type, &file)
+}
+
+#[tauri::command]
+fn delete_content_cmd(
+    st: State<AppState>,
+    target_kind: String,
+    target_id: String,
+    project_type: String,
+    file: String,
+) -> Result<(), String> {
+    let root = if target_kind == "server" {
+        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        st.dirs.server_dir(sid)
+    } else {
+        st.dirs.instance_mc_dir(&target_id)
+    };
+    delete_installed_file(&root, &project_type, &file)
+}
+
+// ---------------------------------------------------------------- Worlds
+#[tauri::command]
+fn list_worlds_cmd(st: State<AppState>, instance_id: String) -> Vec<WorldInfo> {
+    list_worlds(&st.dirs.instance_mc_dir(&instance_id))
+}
+
+#[tauri::command]
+fn backup_world_cmd(st: State<AppState>, instance_id: String, world_folder: String) -> Result<String, String> {
+    backup_world(
+        &st.dirs.instance_mc_dir(&instance_id),
+        &world_folder,
+        &st.dirs.backups.join("worlds"),
+    )
+}
+
+#[tauri::command]
+fn transfer_world_to_server_cmd(
+    st: State<AppState>,
+    instance_id: String,
+    world_folder: String,
+    server_id: u32,
+) -> Result<(), String> {
+    {
+        let run = st.server_mgr.running.lock().unwrap();
+        if run.contains_key(&server_id) {
+            return Err("Остановите сервер перед переносом мира".to_owned());
+        }
+    }
+    transfer_world_to_server(
+        &st.dirs.instance_mc_dir(&instance_id),
+        &world_folder,
+        &st.dirs.server_dir(server_id),
+    )
+}
+
+// ---------------------------------------------------------------- Built-in Servers
+#[tauri::command]
+fn create_server_cmd(
+    st: State<AppState>,
+    name: String,
+    core: String,
+    mc_version: String,
+    port: Option<u16>,
+    ram_gb: f64,
+) -> ServerEntry {
+    st.server_mgr
+        .create_server(&st.dirs, name, core, mc_version, port, ram_gb, None)
+}
+
+#[tauri::command]
+fn update_server_cmd(st: State<AppState>, server: ServerEntry) -> Result<ServerEntry, String> {
+    let old_limit;
+    {
+        let mut list = st.server_mgr.servers.lock().unwrap();
+        let slot = list
+            .iter_mut()
+            .find(|s| s.id == server.id)
+            .ok_or("Сервер не найден")?;
+        old_limit = slot.cpu_limit;
+        let keep_status = slot.status.clone();
+        let keep_applied = slot.cpu_limit_applied.clone();
+        let keep_check = slot.cpu_limit_check.clone();
+        *slot = server.clone();
+        slot.status = keep_status;
+        slot.cpu_limit_applied = keep_applied;
+        slot.cpu_limit_check = keep_check;
+    }
+    if old_limit != server.cpu_limit {
+        st.server_mgr
+            .update_cpu_limit_live(&st.dirs, server.id, server.cpu_limit)?;
+    } else {
+        st.server_mgr.save(&st.dirs);
+    }
+    let updated = st
+        .server_mgr
+        .servers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.id == server.id)
+        .cloned()
+        .ok_or("Сервер не найден")?;
+    Ok(updated)
+}
+
+#[tauri::command]
+fn delete_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
+    let _ = st.server_mgr.stop_server(&st.dirs, server_id);
+    {
+        let mut list = st.server_mgr.servers.lock().unwrap();
+        list.retain(|s| s.id != server_id);
+    }
+    st.server_mgr.save(&st.dirs);
+    let _ = std::fs::remove_dir_all(st.dirs.server_dir(server_id));
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_server_core_cmd(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    server_id: u32,
+    core: String,
+    mc_version: String,
+    loader_version: Option<String>,
+    eula: bool,
+) -> Result<ServerEntry, String> {
+    {
+        let run = st.server_mgr.running.lock().unwrap();
+        if run.contains_key(&server_id) {
+            return Err("Остановите сервер перед сменой ядра".to_owned());
+        }
+    }
+    let cmd = install_server_core(
+        Some(&app),
+        &st.dirs,
+        &st.dirs.server_dir(server_id),
+        &core,
+        &mc_version,
+        loader_version.as_deref(),
+        eula,
+    )
+    .await?;
+
+    let mut list = st.server_mgr.servers.lock().unwrap();
+    let slot = list
+        .iter_mut()
+        .find(|s| s.id == server_id)
+        .ok_or("Сервер не найден")?;
+    slot.core = core;
+    slot.mc_version = mc_version;
+    slot.loader_version = loader_version;
+    slot.command = cmd;
+    let cloned = slot.clone();
+    drop(list);
+    st.server_mgr.save(&st.dirs);
+    Ok(cloned)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionSyncResp {
+    pub server: ServerEntry,
+    pub synced_mods: usize,
+    pub skipped_client_mods: usize,
+}
+
+#[tauri::command]
+async fn sync_companion_server_cmd(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+) -> Result<CompanionSyncResp, String> {
+    let inst = {
+        let list = st.instances.lock().unwrap();
+        list.iter()
+            .find(|x| x.id == instance_id)
+            .cloned()
+            .ok_or("Инстанс не найден")?
+    };
+    let (srv, synced_mods, skipped_client_mods) = st
+        .server_mgr
+        .sync_companion_server(Some(&app), &st.dirs, &inst)
+        .await?;
+    {
+        let mut list = st.instances.lock().unwrap();
+        if let Some(slot) = list.iter_mut().find(|x| x.id == instance_id) {
+            slot.companion_server_id = Some(srv.id);
+        }
+        let _ = save_json_atomic(&st.dirs.instances_file, &*list);
+    }
+    Ok(CompanionSyncResp {
+        server: srv,
+        synced_mods,
+        skipped_client_mods,
+    })
+}
+
+#[tauri::command]
+fn start_server_cmd(app: AppHandle, st: State<AppState>, server_id: u32) -> Result<(), String> {
+    st.server_mgr.start_server(&app, &st.dirs, server_id)
+}
+
+#[tauri::command]
+fn stop_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
+    st.server_mgr.stop_server(&st.dirs, server_id)
+}
+
+#[tauri::command]
+fn send_server_command_cmd(st: State<AppState>, server_id: u32, command: String) -> Result<(), String> {
+    st.server_mgr.send_command(server_id, &command)
+}
+
+#[tauri::command]
+fn get_server_logs_cmd(st: State<AppState>, server_id: u32) -> String {
+    read_server_log(&st.dirs, server_id, 24_000)
+}
+
+#[tauri::command]
+fn backup_server_cmd(st: State<AppState>, server_id: u32) -> Result<BackupItem, String> {
+    st.server_mgr.backup_server(&st.dirs, server_id)
+}
+
+#[tauri::command]
+fn probe_server_port_cmd(port: u16) -> Value {
+    probe_port(port)
+}
+
+#[tauri::command]
+async fn get_network_info() -> Value {
+    let lan = lan_ip();
+    let wan = wan_ip().await.ok();
+    json!({ "lanIp": lan, "wanIp": wan })
+}
+
+pub fn run() {
+    let dirs = AppDirs::resolve(None);
+    let accounts: Vec<Account> = load_json_or(&dirs.accounts_file, Vec::new());
+    let mut instances: Vec<Instance> = load_json_or(&dirs.instances_file, Vec::new());
+    for i in &mut instances {
+        i.status = "stopped".to_owned();
+    }
+    let settings: LauncherSettings = load_json_or(&dirs.settings_file, LauncherSettings::default());
+    let ipc_port = settings.companion_ipc_port;
+
+    let mgr = Arc::new(ServerManager::load(&dirs));
+    let settings_arc = Arc::new(Mutex::new(settings));
+
+    spawn_companion_ipc_server(ipc_port, Arc::clone(&mgr), Arc::clone(&settings_arc));
+
+    let app_state = AppState {
+        dirs: dirs.clone(),
+        accounts: Mutex::new(accounts),
+        instances: Arc::new(Mutex::new(instances)),
+        settings: settings_arc,
+        running_instances: Arc::new(Mutex::new(HashMap::new())),
+        server_mgr: Arc::clone(&mgr),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .setup(move |app| {
+            // System Tray setup
+            let show_i = MenuItem::with_id(app, "show", "Открыть HostDeck Launcher", true, None::<&str>)?;
+            let stop_i = MenuItem::with_id(app, "stop_servers", "Остановить все серверы", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Выйти (остановить серверы)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &stop_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("HostDeck Launcher")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_h, ev| {
+                    let st = app_h.state::<AppState>();
+                    match ev.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "stop_servers" => {
+                            st.server_mgr.stop_all(&st.dirs);
+                        }
+                        "quit" => {
+                            st.server_mgr.stop_all(&st.dirs);
+                            app_h.exit(0);
+                        }
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        let app_h = tray.app_handle();
+                        if let Some(w) = app_h.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            tray_builder.build(app)?;
+
+            // Background server metrics watchdog (every 2s)
+            let handle = app.handle().clone();
+            let dirs_bg = dirs.clone();
+            let mgr_bg = Arc::clone(&mgr);
+            std::thread::spawn(move || {
+                let mut tick = 0u64;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    tick += 1;
+                    mgr_bg.tick_metrics(&handle, &dirs_bg, tick);
+                }
+            });
+
+            Ok(())
+        })
+        .on_window_event(|win, ev| {
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                if win.label() == "main" {
+                    let app_h = win.app_handle();
+                    let st = app_h.state::<AppState>();
+                    let close_to_tray = st.settings.lock().unwrap().close_to_tray;
+                    let has_servers = !st.server_mgr.running.lock().unwrap().is_empty();
+                    if close_to_tray || has_servers {
+                        api.prevent_close();
+                        let _ = win.hide();
+                    } else {
+                        st.server_mgr.stop_all(&st.dirs);
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            update_settings,
+            hide_to_tray,
+            quit_app,
+            pick_import_archive,
+            pick_export_mrpack,
+            login_offline,
+            login_microsoft_webview,
+            start_ms_device_code,
+            poll_ms_device_code,
+            refresh_account,
+            select_account,
+            delete_account,
+            upload_skin_base64,
+            list_javas,
+            install_java,
+            list_mc_versions,
+            list_loader_versions_cmd,
+            create_instance,
+            update_instance,
+            delete_instance,
+            launch_instance_cmd,
+            get_instance_logs,
+            import_modpack_cmd,
+            export_modpack_cmd,
+            search_catalog,
+            get_catalog_versions,
+            install_catalog_item,
+            list_installed_content_cmd,
+            toggle_content_cmd,
+            delete_content_cmd,
+            list_worlds_cmd,
+            backup_world_cmd,
+            transfer_world_to_server_cmd,
+            create_server_cmd,
+            update_server_cmd,
+            delete_server_cmd,
+            install_server_core_cmd,
+            sync_companion_server_cmd,
+            start_server_cmd,
+            stop_server_cmd,
+            send_server_command_cmd,
+            get_server_logs_cmd,
+            backup_server_cmd,
+            probe_server_port_cmd,
+            get_network_info,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running HostDeck Launcher");
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::core::auth::offline_uuid;
+    use crate::core::java::parse_java_major;
+    use crate::core::mc_meta::maven_coords_to_relpath;
+    use crate::core::worlds::{parse_level_dat, NbtVal};
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    #[test]
+    fn offline_uuid_is_deterministic_v3() {
+        let u1 = offline_uuid("Steve");
+        let u2 = offline_uuid("Steve");
+        assert_eq!(u1, u2);
+        assert_eq!(u1.len(), 32);
+        assert_ne!(u1, offline_uuid("Alex"));
+    }
+
+    #[test]
+    fn maven_coords_parse_correctly() {
+        assert_eq!(
+            maven_coords_to_relpath("net.fabricmc:fabric-loader:0.16.10"),
+            Some("net/fabricmc/fabric-loader/0.16.10/fabric-loader-0.16.10.jar".to_owned())
+        );
+        assert_eq!(
+            maven_coords_to_relpath("org.lwjgl:lwjgl:3.3.3:natives-windows"),
+            Some("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-windows.jar".to_owned())
+        );
+    }
+
+    #[test]
+    fn java_version_parser_handles_java8_and_java21() {
+        assert_eq!(parse_java_major("java version \"1.8.0_401\""), Some(8));
+        assert_eq!(parse_java_major("openjdk version \"21.0.5\" 2024-10-15"), Some(21));
+    }
+
+    #[test]
+    fn nbt_level_dat_parser_reads_world_metadata() {
+        // Build minimal gzipped NBT: Compound("") { Compound("Data") { String("LevelName") = "MyWorld", Int("GameType") = 1, Long("RandomSeed") = 42 } }
+        let mut raw = Vec::new();
+        raw.push(10); // root compound
+        raw.extend_from_slice(&0i16.to_be_bytes());
+        raw.push(10); // Data compound
+        raw.extend_from_slice(&4i16.to_be_bytes());
+        raw.extend_from_slice(b"Data");
+
+        raw.push(8); // String LevelName
+        raw.extend_from_slice(&9i16.to_be_bytes());
+        raw.extend_from_slice(b"LevelName");
+        raw.extend_from_slice(&7i16.to_be_bytes());
+        raw.extend_from_slice(b"MyWorld");
+
+        raw.push(3); // Int GameType
+        raw.extend_from_slice(&8i16.to_be_bytes());
+        raw.extend_from_slice(b"GameType");
+        raw.extend_from_slice(&1i32.to_be_bytes());
+
+        raw.push(4); // Long RandomSeed
+        raw.extend_from_slice(&10i16.to_be_bytes());
+        raw.extend_from_slice(b"RandomSeed");
+        raw.extend_from_slice(&42i64.to_be_bytes());
+
+        raw.push(0); // end Data
+        raw.push(0); // end root
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&raw).unwrap();
+        let compressed = gz.finish().unwrap();
+
+        let data = parse_level_dat(&compressed).unwrap();
+        match data.get("LevelName") {
+            Some(NbtVal::String(s)) => assert_eq!(s, "MyWorld"),
+            other => panic!("unexpected: {other:?}"),
+        }
+        match data.get("GameType") {
+            Some(NbtVal::Int(n)) => assert_eq!(*n, 1),
+            other => panic!("unexpected: {other:?}"),
+        }
+        match data.get("RandomSeed") {
+            Some(NbtVal::Long(n)) => assert_eq!(*n, 42),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+}

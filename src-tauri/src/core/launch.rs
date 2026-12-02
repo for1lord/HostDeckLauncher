@@ -1,0 +1,376 @@
+use crate::core::dirs::AppDirs;
+use crate::core::java::{emit_progress, install_temurin_java, pick_best_java};
+use crate::core::loaders::resolve_or_install_client_loader;
+use crate::core::mc_meta::{eval_rules, merge_dedup_classpath, prepare_client_files};
+use crate::core::sys_win::{win_close_handle, win_cpu_limit};
+use crate::models::{Account, AccountKind, Instance, LauncherSettings, LoaderKind};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct RunningInstance {
+    pub child: Child,
+    pub job_handle: usize,
+    pub started_at: std::time::Instant,
+}
+
+fn expand_vars(input: &str, vars: &HashMap<&str, String>) -> String {
+    let mut out = input.to_owned();
+    for (k, v) in vars {
+        out = out.replace(&format!("${{{k}}}"), v);
+    }
+    out
+}
+
+fn push_rule_args(
+    items: &[Value],
+    features: &HashSet<&str>,
+    vars: &HashMap<&str, String>,
+    out: &mut Vec<String>,
+) {
+    for item in items {
+        if let Some(s) = item.as_str() {
+            out.push(expand_vars(s, vars));
+        } else if let Some(obj) = item.as_object() {
+            if !eval_rules(obj.get("rules"), features) {
+                continue;
+            }
+            if let Some(val) = obj.get("value") {
+                if let Some(s) = val.as_str() {
+                    out.push(expand_vars(s, vars));
+                } else if let Some(arr) = val.as_array() {
+                    for x in arr {
+                        if let Some(sx) = x.as_str() {
+                            out.push(expand_vars(sx, vars));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn append_instance_log(dirs: &AppDirs, inst_id: &str, line: &str) {
+    let log_path = dirs.logs.join(format!("inst-{inst_id}.log"));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+pub fn read_instance_log(dirs: &AppDirs, inst_id: &str, tail_bytes: usize) -> String {
+    let log_path = dirs.logs.join(format!("inst-{inst_id}.log"));
+    let Ok(bytes) = fs::read(log_path) else {
+        return String::new();
+    };
+    let slice = if bytes.len() > tail_bytes {
+        &bytes[bytes.len() - tail_bytes..]
+    } else {
+        &bytes[..]
+    };
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+pub async fn launch_instance(
+    app: AppHandle,
+    dirs: AppDirs,
+    inst: Instance,
+    account: Account,
+    settings: LauncherSettings,
+    quick_play_addr: Option<String>,
+    running_map: Arc<Mutex<HashMap<String, RunningInstance>>>,
+    instances_state: Arc<Mutex<Vec<Instance>>>,
+) -> Result<(), String> {
+    {
+        let map = running_map.lock().unwrap();
+        if map.contains_key(&inst.id) {
+            return Err("Этот инстанс уже запущен".to_owned());
+        }
+    }
+
+    let mc_dir = dirs.instance_mc_dir(&inst.id);
+    fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
+    let log_file = dirs.logs.join(format!("inst-{}.log", inst.id));
+    let _ = fs::write(&log_file, "");
+
+    emit_progress(Some(&app), "launch", "Подготовка загрузчика...", 5, 100, false, None);
+
+    let (profile_json, extra_libs, _resolved_lver) = resolve_or_install_client_loader(
+        Some(&app),
+        &dirs,
+        &mc_dir,
+        &inst.mc_version,
+        &inst.loader,
+        inst.loader_version.as_deref(),
+    )
+    .await?;
+
+    let prep = prepare_client_files(
+        Some(&app),
+        &dirs,
+        "launch",
+        &inst.mc_version,
+        &profile_json,
+        &extra_libs,
+    )
+    .await?;
+
+    // Ensure suitable Java
+    let java_bin = if let Some(ref custom_j) = inst.java_path.as_ref().filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(custom_j)
+    } else {
+        match pick_best_java(&dirs, prep.java_major) {
+            Some(rt) => PathBuf::from(rt.path),
+            None => {
+                let rt = install_temurin_java(Some(&app), &dirs, prep.java_major).await?;
+                PathBuf::from(rt.path)
+            }
+        }
+    };
+
+    // Sync or remove optional companion mod jar
+    sync_companion_mod(&app, &dirs, &mc_dir, &inst);
+
+    let cp_list = merge_dedup_classpath(&prep.classpath);
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let classpath_str = cp_list
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(sep);
+
+    let mut features = HashSet::new();
+    features.insert("has_custom_resolution");
+    if quick_play_addr.is_some() {
+        features.insert("is_quick_play_multiplayer");
+    }
+
+    let token = account
+        .access_token
+        .clone()
+        .unwrap_or_else(|| "0".to_owned());
+    let user_type = match account.kind {
+        AccountKind::Microsoft => "msa",
+        AccountKind::Offline => "legacy",
+    };
+
+    let mut vars: HashMap<&str, String> = HashMap::new();
+    vars.insert("natives_directory", prep.natives_dir.to_string_lossy().into_owned());
+    vars.insert("launcher_name", "HostDeckLauncher".to_owned());
+    vars.insert("launcher_version", "0.1.0".to_owned());
+    vars.insert("classpath", classpath_str);
+    vars.insert("library_directory", dirs.libraries.to_string_lossy().into_owned());
+    vars.insert("classpath_separator", sep.to_owned());
+    vars.insert("version_name", inst.mc_version.clone());
+    vars.insert("auth_player_name", account.username.clone());
+    vars.insert("game_directory", mc_dir.to_string_lossy().into_owned());
+    vars.insert("assets_root", dirs.assets.to_string_lossy().into_owned());
+    vars.insert("assets_index_name", prep.assets_index_id.clone());
+    vars.insert("auth_uuid", account.uuid.clone());
+    vars.insert("auth_access_token", token);
+    vars.insert("user_type", user_type.to_owned());
+    vars.insert("version_type", "release".to_owned());
+    vars.insert("resolution_width", inst.width.max(640).to_string());
+    vars.insert("resolution_height", inst.height.max(480).to_string());
+    if let Some(ref addr) = quick_play_addr {
+        vars.insert("quickPlayMultiplayer", addr.clone());
+    }
+
+    let mut jvm: Vec<String> = vec![
+        format!("-Xmx{}M", inst.ram_mb.max(512)),
+        format!("-Xms{}M", (inst.ram_mb / 2).max(512)),
+        "-Dfile.encoding=UTF-8".to_owned(),
+        format!("-Dhostdeck.ipcPort={}", settings.companion_ipc_port),
+    ];
+    if let Some(sid) = inst.companion_server_id {
+        jvm.push(format!("-Dhostdeck.serverId={sid}"));
+    }
+    for tok in inst.jvm_args.split_whitespace() {
+        jvm.push(tok.to_owned());
+    }
+    push_rule_args(&prep.jvm_args, &features, &vars, &mut jvm);
+    // Guarantee -cp is present even for custom profiles
+    if !jvm.iter().any(|a| a == "-cp" || a == "-classpath") {
+        jvm.push("-cp".to_owned());
+        jvm.push(vars["classpath"].clone());
+    }
+
+    let mut game: Vec<String> = Vec::new();
+    if !prep.game_args.is_empty() {
+        push_rule_args(&prep.game_args, &features, &vars, &mut game);
+    } else if let Some(ref leg) = prep.legacy_args {
+        for tok in leg.split_whitespace() {
+            game.push(expand_vars(tok, &vars));
+        }
+        if let Some(ref addr) = quick_play_addr {
+            if let Some((h, p)) = addr.split_once(':') {
+                game.push("--server".to_owned());
+                game.push(h.to_owned());
+                game.push("--port".to_owned());
+                game.push(p.to_owned());
+            }
+        }
+    }
+
+    emit_progress(Some(&app), "launch", "Запуск Minecraft...", 100, 100, true, None);
+
+    let mut cmd = Command::new(&java_bin);
+    cmd.args(&jvm)
+        .arg(&prep.main_class)
+        .args(&game)
+        .current_dir(&mc_dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить Java: {e}"))?;
+    let pid = child.id();
+    let job_handle = if cfg!(windows) && inst.cpu_limit < 100 {
+        win_cpu_limit(pid, inst.cpu_limit).unwrap_or(0)
+    } else {
+        0
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    {
+        let mut map = running_map.lock().unwrap();
+        map.insert(
+            inst.id.clone(),
+            RunningInstance {
+                child,
+                job_handle,
+                started_at: std::time::Instant::now(),
+            },
+        );
+    }
+    {
+        let mut list = instances_state.lock().unwrap();
+        if let Some(item) = list.iter_mut().find(|x| x.id == inst.id) {
+            item.status = "running".to_owned();
+            item.last_played = Some(crate::core::auth::now_unix());
+        }
+    }
+
+    if settings.hide_on_game_launch {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    }
+
+    // Stream stdout/stderr
+    for stream_opt in [stdout.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), stderr.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>)] {
+        if let Some(stream) = stream_opt {
+            let app_ev = app.clone();
+            let dirs_c = dirs.clone();
+            let id_c = inst.id.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stream);
+                for line_res in reader.lines() {
+                    if let Ok(line) = line_res {
+                        append_instance_log(&dirs_c, &id_c, &line);
+                        let _ = app_ev.emit("instance-log", serde_json::json!({ "id": id_c, "line": line }));
+                    }
+                }
+            });
+        }
+    }
+
+    // Monitor exit in background
+    let app_mon = app.clone();
+    let id_mon = inst.id.clone();
+    let dirs_mon = dirs.clone();
+    let rmap_mon = Arc::clone(&running_map);
+    let ilist_mon = Arc::clone(&instances_state);
+    let restore_win = settings.hide_on_game_launch;
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let exited = {
+                let mut map = rmap_mon.lock().unwrap();
+                if let Some(ri) = map.get_mut(&id_mon) {
+                    match ri.child.try_wait() {
+                        Ok(Some(status)) => {
+                            let elapsed = ri.started_at.elapsed().as_secs();
+                            let jh = ri.job_handle;
+                            map.remove(&id_mon);
+                            Some((status.code(), elapsed, jh))
+                        }
+                        Ok(None) => None,
+                        Err(_) => {
+                            let jh = ri.job_handle;
+                            map.remove(&id_mon);
+                            Some((None, 0, jh))
+                        }
+                    }
+                } else {
+                    Some((None, 0, 0))
+                }
+            };
+            if let Some((code, elapsed, jh)) = exited {
+                win_close_handle(jh);
+                {
+                    let mut list = ilist_mon.lock().unwrap();
+                    if let Some(item) = list.iter_mut().find(|x| x.id == id_mon) {
+                        item.status = "stopped".to_owned();
+                        item.play_time_sec += elapsed;
+                    }
+                    let _ = crate::core::dirs::save_json_atomic(&dirs_mon.instances_file, &*list);
+                }
+                let _ = app_mon.emit(
+                    "instance-exit",
+                    serde_json::json!({ "id": id_mon, "code": code }),
+                );
+                if restore_win {
+                    if let Some(w) = app_mon.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+                break;
+            }
+        }
+    });
+
+    Ok(())
+}
+
+fn sync_companion_mod(app: &AppHandle, dirs: &AppDirs, mc_dir: &Path, inst: &Instance) {
+    if inst.loader != LoaderKind::Fabric {
+        return;
+    }
+    let mods_dir = mc_dir.join("mods");
+    let dest = mods_dir.join("hostdeck-companion.jar");
+    if !inst.companion_mod_enabled {
+        let _ = fs::remove_file(dest);
+        return;
+    }
+    let _ = fs::create_dir_all(&mods_dir);
+    let mut candidates = vec![dirs.root.join("companion").join("hostdeck-companion-fabric.jar")];
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("hostdeck-companion-fabric.jar"));
+        candidates.push(res_dir.join("resources").join("hostdeck-companion-fabric.jar"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("companion").join("hostdeck-companion-fabric.jar"));
+            candidates.push(parent.join("resources").join("hostdeck-companion-fabric.jar"));
+        }
+    }
+    for src in candidates {
+        if src.is_file() {
+            let _ = fs::copy(src, &dest);
+            break;
+        }
+    }
+}

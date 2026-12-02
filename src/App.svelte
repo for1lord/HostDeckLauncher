@@ -1,0 +1,380 @@
+<script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
+  import AccountsView from './components/AccountsView.svelte';
+  import CatalogView from './components/CatalogView.svelte';
+  import CreateModals from './components/CreateModals.svelte';
+  import InstancesView from './components/InstancesView.svelte';
+  import NetworkView from './components/NetworkView.svelte';
+  import ServersView from './components/ServersView.svelte';
+  import SettingsView from './components/SettingsView.svelte';
+  import SidebarRail from './components/SidebarRail.svelte';
+  import SidePanel from './components/SidePanel.svelte';
+  import TopBar from './components/TopBar.svelte';
+  import WorldsView from './components/WorldsView.svelte';
+  import { api, subscribeEvents } from './lib/api';
+  import type {
+    Account,
+    Instance,
+    JavaRuntime,
+    LauncherSettings,
+    NavView,
+    ProgressEvent,
+    ServerEntry,
+  } from './lib/types';
+
+  interface Toast {
+    id: number;
+    msg: string;
+    kind: 'ok' | 'err' | 'info';
+  }
+
+  let loaded = $state(false);
+  let activeView = $state<NavView>('instances');
+  let catalogProjectType = $state('mod');
+
+  let dataDir = $state('');
+  let lanIp = $state('127.0.0.1');
+  let cpuCores = $state(4);
+  let accounts = $state<Account[]>([]);
+  let instances = $state<Instance[]>([]);
+  let servers = $state<ServerEntry[]>([]);
+  let javas = $state<JavaRuntime[]>([]);
+  let settings = $state<LauncherSettings>({
+    uiScale: 100,
+    minimizeToTray: true,
+    closeToTray: true,
+    hideOnGameLaunch: false,
+    defaultRamMb: 4096,
+    defaultCpuLimit: 100,
+    customMsClientId: '',
+    playitEnabled: false,
+    zerotierEnabled: false,
+    companionIpcPort: 29485,
+  });
+
+  let selectedInstanceId = $state<string | null>(null);
+  let selectedServerId = $state<number | null>(null);
+  let createModalMode = $state<'instance' | 'server' | null>(null);
+
+  let progress = $state<ProgressEvent | null>(null);
+  let instanceLogs = $state<Record<string, string>>({});
+  let serverLogs = $state<Record<number, string>>({});
+  let toasts = $state<Toast[]>([]);
+  let nextToastId = 1;
+  let unsubs: (() => void)[] = [];
+
+  let activeAccount = $derived(accounts.find((a) => a.active) ?? accounts[0] ?? null);
+  let activeInstance = $derived(instances.find((i) => i.id === selectedInstanceId) ?? instances[0] ?? null);
+  let activeServer = $derived(servers.find((s) => s.id === selectedServerId) ?? servers[0] ?? null);
+  let companionServer = $derived(
+    activeInstance?.companionServerId
+      ? servers.find((s) => s.id === activeInstance.companionServerId) ?? null
+      : null
+  );
+  let runningInstances = $derived(instances.filter((i) => i.status === 'running').length);
+  let runningServers = $derived(servers.filter((s) => s.status === 'running').length);
+
+  function addToast(msg: string, kind: 'ok' | 'err' | 'info' = 'info') {
+    const id = nextToastId++;
+    toasts = [...toasts, { id, msg, kind }];
+    setTimeout(() => {
+      toasts = toasts.filter((t) => t.id !== id);
+    }, 4500);
+  }
+
+  $effect(() => {
+    const zoomPct = Math.max(80, Math.min(150, settings.uiScale || 100));
+    document.documentElement.style.zoom = `${zoomPct}%`;
+  });
+
+  onMount(async () => {
+    try {
+      const boot = await api.getBootstrap();
+      dataDir = boot.dataDir;
+      accounts = boot.accounts;
+      instances = boot.instances;
+      servers = boot.servers;
+      settings = boot.settings;
+      javas = boot.javas;
+      lanIp = boot.lanIp;
+      cpuCores = boot.cpuCores;
+      selectedInstanceId = instances[0]?.id ?? null;
+      selectedServerId = servers[0]?.id ?? null;
+
+      if (selectedInstanceId) {
+        const log = await api.getInstanceLogs(selectedInstanceId);
+        if (log) instanceLogs = { ...instanceLogs, [selectedInstanceId]: log };
+      }
+      if (selectedServerId) {
+        const slog = await api.getServerLogs(selectedServerId);
+        if (slog) serverLogs = { ...serverLogs, [selectedServerId]: slog };
+      }
+    } catch (e) {
+      addToast(`Ошибка инициализации: ${e}`, 'err');
+    } finally {
+      loaded = true;
+    }
+
+    unsubs = await subscribeEvents({
+      onProgress: (ev) => {
+        progress = ev;
+        if (ev.done) {
+          setTimeout(() => {
+            if (progress?.taskId === ev.taskId) progress = null;
+          }, 1800);
+        }
+      },
+      onServersTick: (list) => {
+        servers = list;
+      },
+      onInstanceLog: ({ id, line }) => {
+        const prev = instanceLogs[id] ?? '';
+        const merged = (prev ? prev + '\n' : '') + line;
+        instanceLogs = {
+          ...instanceLogs,
+          [id]: merged.length > 26000 ? merged.slice(-26000) : merged,
+        };
+      },
+      onInstanceExit: ({ id, code }) => {
+        instances = instances.map((x) => (x.id === id ? { ...x, status: 'stopped' } : x));
+        addToast(`Minecraft завершился (код ${code ?? 0})`, code === 0 ? 'info' : 'err');
+      },
+      onServerLog: ({ id, line }) => {
+        const prev = serverLogs[id] ?? '';
+        const merged = (prev ? prev + '\n' : '') + line;
+        serverLogs = {
+          ...serverLogs,
+          [id]: merged.length > 26000 ? merged.slice(-26000) : merged,
+        };
+      },
+    });
+  });
+
+  onDestroy(() => {
+    unsubs.forEach((u) => u());
+  });
+
+  async function selectInstance(id: string) {
+    selectedInstanceId = id;
+    activeView = 'instances';
+    if (!(id in instanceLogs)) {
+      const log = await api.getInstanceLogs(id);
+      if (log) instanceLogs = { ...instanceLogs, [id]: log };
+    }
+  }
+
+  async function selectServer(id: number) {
+    selectedServerId = id;
+    activeView = 'servers';
+    if (!(id in serverLogs)) {
+      const log = await api.getServerLogs(id);
+      if (log) serverLogs = { ...serverLogs, [id]: log };
+    }
+  }
+
+  async function importArchive() {
+    try {
+      const path = await api.pickImportArchive();
+      if (!path) return;
+      addToast('Импорт сборки начат...', 'info');
+      const rep = await api.importModpack(path, null);
+      instances = [...instances, rep.instance];
+      selectedInstanceId = rep.instance.id;
+      activeView = 'instances';
+      addToast(
+        `Сборка "${rep.instance.name}" импортирована (${rep.downloadedFiles} файлов)`,
+        'ok'
+      );
+    } catch (e) {
+      addToast(`Ошибка импорта: ${e}`, 'err');
+    }
+  }
+
+  async function handlePrimaryAction() {
+    if (activeView === 'servers' && activeServer) {
+      try {
+        if (activeServer.status === 'running') {
+          await api.stopServer(activeServer.id);
+        } else {
+          await api.startServer(activeServer.id);
+        }
+      } catch (e) {
+        addToast(String(e), 'err');
+      }
+      return;
+    }
+
+    if (activeInstance) {
+      try {
+        await api.launchInstance(activeInstance.id, null);
+        instances = instances.map((x) =>
+          x.id === activeInstance!.id ? { ...x, status: 'running' } : x
+        );
+      } catch (e) {
+        addToast(String(e), 'err');
+      }
+    } else {
+      createModalMode = 'instance';
+    }
+  }
+
+  async function saveSettings(next: LauncherSettings) {
+    const saved = await api.updateSettings(next);
+    settings = saved;
+  }
+</script>
+
+<div class="app">
+  <SidebarRail
+    {activeView}
+    {runningInstances}
+    {runningServers}
+    onSelect={(v) => (activeView = v)}
+  />
+
+  <SidePanel
+    {instances}
+    {servers}
+    selectedInstanceId={activeInstance?.id ?? null}
+    selectedServerId={activeServer?.id ?? null}
+    {activeView}
+    onSelectInstance={selectInstance}
+    onSelectServer={selectServer}
+    onNewInstance={() => (createModalMode = 'instance')}
+    onImportModpack={importArchive}
+    onNewServer={() => (createModalMode = 'server')}
+  />
+
+  <main class="main">
+    <TopBar
+      {activeAccount}
+      {activeInstance}
+      {activeServer}
+      {activeView}
+      {progress}
+      onOpenAccounts={() => (activeView = 'accounts')}
+      onHideToTray={() => api.hideToTray()}
+      onPrimaryAction={handlePrimaryAction}
+    />
+
+    {#if !loaded}
+      <div class="empty">Загрузка HostDeck Launcher...</div>
+    {:else if activeView === 'instances'}
+      <InstancesView
+        instance={activeInstance}
+        {companionServer}
+        {javas}
+        logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
+        onClearLogs={() => {
+          if (activeInstance) instanceLogs = { ...instanceLogs, [activeInstance.id]: '' };
+        }}
+        onRefreshInstance={(inst) => {
+          instances = instances.map((x) => (x.id === inst.id ? inst : x));
+        }}
+        onDeleted={(id) => {
+          instances = instances.filter((x) => x.id !== id);
+          selectedInstanceId = instances[0]?.id ?? null;
+        }}
+        onSyncedCompanion={(instId, srv, synced, skipped) => {
+          const exists = servers.some((s) => s.id === srv.id);
+          servers = exists ? servers.map((s) => (s.id === srv.id ? srv : s)) : [...servers, srv];
+          instances = instances.map((x) =>
+            x.id === instId ? { ...x, companionServerId: srv.id } : x
+          );
+          selectedServerId = srv.id;
+          addToast(
+            `Сервер-спутник "${srv.name}" синхронизирован: ${synced} модов, пропущено клиентских: ${skipped}`,
+            'ok'
+          );
+        }}
+        onOpenCreateModal={() => (createModalMode = 'instance')}
+        onImportArchive={importArchive}
+        onOpenCatalogFor={(pt) => {
+          catalogProjectType = pt;
+          activeView = 'catalog';
+        }}
+        onOpenServer={(sid) => selectServer(sid)}
+        onToast={addToast}
+      />
+    {:else if activeView === 'servers'}
+      <ServersView
+        server={activeServer}
+        {lanIp}
+        logs={activeServer ? (serverLogs[activeServer.id] ?? '') : ''}
+        onClearLogs={() => {
+          if (activeServer) serverLogs = { ...serverLogs, [activeServer.id]: '' };
+        }}
+        onRefreshServer={(srv) => {
+          servers = servers.map((s) => (s.id === srv.id ? srv : s));
+        }}
+        onDeleted={(id) => {
+          servers = servers.filter((s) => s.id !== id);
+          selectedServerId = servers[0]?.id ?? null;
+        }}
+        onOpenCreateModal={() => (createModalMode = 'server')}
+        onToast={addToast}
+      />
+    {:else if activeView === 'catalog'}
+      <CatalogView
+        {instances}
+        {servers}
+        {activeInstance}
+        initialProjectType={catalogProjectType}
+        onInstalledInstance={() => {}}
+        onToast={addToast}
+      />
+    {:else if activeView === 'worlds'}
+      <WorldsView instance={activeInstance} {servers} onToast={addToast} />
+    {:else if activeView === 'accounts'}
+      <AccountsView
+        {accounts}
+        customMsClientId={settings.customMsClientId}
+        onUpdateAccounts={(list) => (accounts = list)}
+        onToast={addToast}
+      />
+    {:else if activeView === 'network'}
+      <NetworkView
+        {lanIp}
+        {servers}
+        {settings}
+        onSaveSettings={saveSettings}
+        onToast={addToast}
+      />
+    {:else if activeView === 'settings'}
+      <SettingsView
+        {dataDir}
+        {cpuCores}
+        {javas}
+        {settings}
+        onSaveSettings={saveSettings}
+        onUpdateJavas={(list) => (javas = list)}
+        onToast={addToast}
+      />
+    {/if}
+  </main>
+</div>
+
+<CreateModals
+  mode={createModalMode}
+  defaultRamMb={settings.defaultRamMb}
+  onClose={() => (createModalMode = null)}
+  onCreatedInstance={(inst) => {
+    instances = [...instances, inst];
+    selectedInstanceId = inst.id;
+    activeView = 'instances';
+  }}
+  onCreatedServer={(srv) => {
+    servers = [...servers, srv];
+    selectedServerId = srv.id;
+    activeView = 'servers';
+  }}
+  onToast={addToast}
+/>
+
+{#if toasts.length > 0}
+  <div class="toast-wrap" aria-live="polite">
+    {#each toasts as t (t.id)}
+      <div class="toast {t.kind}">{t.msg}</div>
+    {/each}
+  </div>
+{/if}

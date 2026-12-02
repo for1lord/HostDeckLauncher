@@ -1,0 +1,437 @@
+<script lang="ts">
+  import { api } from '../lib/api';
+  import { ICONS } from '../lib/icons';
+  import type { InstalledMod, Instance, JavaRuntime, ServerEntry } from '../lib/types';
+
+  interface Props {
+    instance: Instance | null;
+    companionServer: ServerEntry | null;
+    javas: JavaRuntime[];
+    logs: string;
+    onClearLogs: () => void;
+    onRefreshInstance: (inst: Instance) => void;
+    onDeleted: (id: string) => void;
+    onSyncedCompanion: (instId: string, srv: ServerEntry, synced: number, skipped: number) => void;
+    onOpenCreateModal: () => void;
+    onImportArchive: () => void;
+    onOpenCatalogFor: (projectType: string) => void;
+    onOpenServer: (serverId: number) => void;
+    onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
+  }
+
+  let {
+    instance,
+    companionServer,
+    javas,
+    logs,
+    onClearLogs,
+    onRefreshInstance,
+    onDeleted,
+    onSyncedCompanion,
+    onOpenCreateModal,
+    onImportArchive,
+    onOpenCatalogFor,
+    onOpenServer,
+    onToast,
+  }: Props = $props();
+
+  let draft = $state<Instance | null>(null);
+  let saving = $state(false);
+  let syncing = $state(false);
+  let exporting = $state(false);
+  let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
+  let installed = $state<InstalledMod[]>([]);
+  let loadingContent = $state(false);
+
+  $effect(() => {
+    draft = instance ? { ...instance } : null;
+  });
+
+  $effect(() => {
+    const id = instance?.id;
+    const pt = contentTab;
+    if (!id) {
+      installed = [];
+      return;
+    }
+    loadContent(id, pt);
+  });
+
+  async function loadContent(instId: string, pt: string) {
+    loadingContent = true;
+    try {
+      installed = await api.listInstalledContent('instance', instId, pt);
+    } catch {
+      installed = [];
+    } finally {
+      loadingContent = false;
+    }
+  }
+
+  function formatPlayTime(sec: number): string {
+    const m = Math.floor(sec / 60);
+    const h = Math.floor(m / 60);
+    if (h > 0) return `${h}ч ${m % 60}м`;
+    return `${m}м`;
+  }
+
+  async function saveSettings() {
+    if (!draft) return;
+    saving = true;
+    try {
+      const updated = await api.updateInstance(draft);
+      onRefreshInstance(updated);
+      onToast('Настройки инстанса сохранены', 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function launch(quickServerId?: number | null) {
+    if (!instance) return;
+    try {
+      await api.launchInstance(instance.id, quickServerId ?? null);
+      onRefreshInstance({ ...instance, status: 'running' });
+      onToast(
+        quickServerId ? 'Запуск Minecraft с входом на встроенный сервер...' : 'Minecraft запущен',
+        'ok'
+      );
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function syncCompanion() {
+    if (!instance) return;
+    syncing = true;
+    try {
+      const resp = await api.syncCompanionServer(instance.id);
+      onSyncedCompanion(instance.id, resp.server, resp.syncedMods, resp.skippedClientMods);
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function exportPack() {
+    if (!instance) return;
+    exporting = true;
+    try {
+      const dest = await api.pickExportMrpack(instance.name);
+      if (!dest) return;
+      const outPath = await api.exportModpack(instance.id, dest);
+      onToast(`Сборка экспортирована: ${outPath}`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      exporting = false;
+    }
+  }
+
+  async function removeInstance() {
+    if (!instance) return;
+    try {
+      await api.deleteInstance(instance.id);
+      onDeleted(instance.id);
+      onToast('Инстанс удалён', 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function toggleFile(file: string) {
+    if (!instance) return;
+    try {
+      await api.toggleContent('instance', instance.id, contentTab, file);
+      await loadContent(instance.id, contentTab);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function deleteFile(file: string) {
+    if (!instance) return;
+    try {
+      await api.deleteContent('instance', instance.id, contentTab, file);
+      await loadContent(instance.id, contentTab);
+      onToast(`Удалён файл ${file}`, 'info');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+</script>
+
+{#if !instance || !draft}
+  <div class="empty">
+    <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного инстанса</h2>
+    <p class="hint" style="max-width:440px;margin:0 auto 16px">
+      Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте готовую сборку `.mrpack`, CurseForge `.zip` или Prism.
+    </p>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+      <button type="button" class="btn-primary" onclick={onOpenCreateModal}>
+        {@html ICONS.plus}
+        <span>Создать инстанс</span>
+      </button>
+      <button type="button" class="btn-secondary" onclick={onImportArchive}>
+        {@html ICONS.upload}
+        <span>Импорт сборки</span>
+      </button>
+    </div>
+  </div>
+{:else}
+  <section class="stage">
+    <div class="stage-left">
+      <div class="stage-head">
+        <div class="stage-head-left">
+          <div class="stage-emblem">{instance.loader.slice(0, 2).toUpperCase()}</div>
+          <div style="min-width:0">
+            <div class="stage-title">{instance.name}</div>
+            <div class="stage-sub">
+              Minecraft {instance.mcVersion} • {instance.loader}
+              {#if instance.loaderVersion}
+                {instance.loaderVersion}
+              {/if}
+            </div>
+          </div>
+        </div>
+        <span
+          class="badge"
+          class:on={instance.status === 'running'}
+          class:warn={instance.status === 'preparing'}
+          class:off={instance.status === 'stopped'}
+        >
+          {instance.status === 'running'
+            ? 'Запущен'
+            : instance.status === 'preparing'
+              ? 'Подготовка'
+              : 'Остановлен'}
+        </span>
+      </div>
+
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-v tnum">{(instance.ramMb / 1024).toFixed(1)} GB</div>
+          <div class="stat-l">Память</div>
+        </div>
+        <div class="stat">
+          <div class="stat-v tnum">{instance.cpuLimit}%</div>
+          <div class="stat-l">Лимит CPU</div>
+        </div>
+        <div class="stat">
+          <div class="stat-v tnum">{instance.width}×{instance.height}</div>
+          <div class="stat-l">Окно</div>
+        </div>
+        <div class="stat">
+          <div class="stat-v tnum">{formatPlayTime(instance.playTimeSec)}</div>
+          <div class="stat-l">В игре</div>
+        </div>
+      </div>
+
+      <div class="stage-actions">
+        <button
+          type="button"
+          class="btn-primary"
+          disabled={instance.status !== 'stopped'}
+          onclick={() => launch(null)}
+        >
+          {@html ICONS.play}
+          <span>{instance.status === 'running' ? 'Запущено' : 'Играть'}</span>
+        </button>
+
+        {#if companionServer}
+          <button
+            type="button"
+            class="btn-secondary"
+            disabled={instance.status !== 'stopped'}
+            onclick={() => launch(companionServer.id)}
+            title="Быстрое подключение (QuickPlay) к привязанному серверу"
+          >
+            {@html ICONS.play}
+            <span>На сервер :{companionServer.port}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            onclick={() => onOpenServer(companionServer.id)}
+          >
+            {@html ICONS.servers}
+            <span>Панель спутника</span>
+          </button>
+        {/if}
+
+        <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion}>
+          {@html ICONS.sync}
+          <span>
+            {syncing
+              ? 'Синхронизация...'
+              : companionServer
+                ? 'Синхронизировать сервер'
+                : 'Создать сервер-спутник'}
+          </span>
+        </button>
+
+        <button type="button" class="btn-secondary" disabled={exporting} onclick={exportPack}>
+          {@html ICONS.download}
+          <span>{exporting ? 'Экспорт...' : 'Экспорт .mrpack'}</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-danger"
+          disabled={instance.status !== 'stopped'}
+          onclick={removeInstance}
+          title="Удалить инстанс"
+        >
+          {@html ICONS.trash}
+        </button>
+      </div>
+    </div>
+
+    <div class="console">
+      <div class="console-head">
+        <b>Лог клиента Minecraft</b>
+        <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
+      </div>
+      <div class="console-body">
+        {logs || 'Лог клиента появится здесь сразу после запуска Minecraft...'}
+      </div>
+    </div>
+  </section>
+
+  <div class="inspector">
+    <div class="grid2">
+      <div class="card">
+        <h3>
+          <span>Параметры запуска</span>
+          <button type="button" class="btn-secondary mini" style="border-color:var(--accent-primary);color:var(--accent-primary)" disabled={saving} onclick={saveSettings}>
+            {saving ? 'Сохранение...' : 'Сохранить'}
+          </button>
+        </h3>
+
+        <div class="field">
+          <label for="instName">Название профиля</label>
+          <input id="instName" class="inp" bind:value={draft.name} />
+        </div>
+
+        <div class="field">
+          <label for="instRam">
+            <span>Выделение RAM (Xmx)</span>
+            <span class="val tnum">{draft.ramMb} MB</span>
+          </label>
+          <div class="slider-row">
+            <input id="instRam" type="range" min="512" max="16384" step="256" bind:value={draft.ramMb} />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="instCpu">
+            <span>Ограничение CPU клиента (Job Object)</span>
+            <span class="val tnum">{draft.cpuLimit}%</span>
+          </label>
+          <div class="slider-row">
+            <input id="instCpu" type="range" min="20" max="100" step="5" bind:value={draft.cpuLimit} />
+          </div>
+        </div>
+
+        <div class="row2">
+          <div class="field">
+            <label for="instW">Ширина окна</label>
+            <input id="instW" class="inp mono" type="number" min="640" max="3840" bind:value={draft.width} />
+          </div>
+          <div class="field">
+            <label for="instH">Высота окна</label>
+            <input id="instH" class="inp mono" type="number" min="480" max="2160" bind:value={draft.height} />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="instJava">Версия Java</label>
+          <select id="instJava" class="inp" bind:value={draft.javaPath}>
+            <option value={null}>Автовыбор (Temurin по версии MC)</option>
+            {#each javas as j}
+              <option value={j.path}>{j.label} (Java {j.major})</option>
+            {/each}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="instJvm">Дополнительные аргументы JVM</label>
+          <input id="instJvm" class="inp mono" placeholder="-XX:+UseG1GC" bind:value={draft.jvmArgs} />
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <div class="sw-label">Встроенный мод-спутник (Fabric HUD)</div>
+            <div class="sw-hint">Показывает статус локального сервера и LAN IP прямо в игре</div>
+          </div>
+          <button
+            type="button"
+            aria-label="Включить мод-спутник"
+            class="switch"
+            class:on={draft.companionModEnabled}
+            onclick={() => {
+              if (draft) draft.companionModEnabled = !draft.companionModEnabled;
+            }}
+          ></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>
+          <span>Установленный контент ({installed.length})</span>
+          <button type="button" class="btn-secondary mini" onclick={() => onOpenCatalogFor(contentTab)}>
+            Найти в Modrinth
+          </button>
+        </h3>
+
+        <div class="seg" style="margin-bottom:10px">
+          <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>
+            Моды
+          </button>
+          <button type="button" class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>
+            Шейдеры
+          </button>
+          <button type="button" class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>
+            Ресурсы
+          </button>
+          <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>
+            Датапаки
+          </button>
+        </div>
+
+        <div style="max-height:310px;overflow-y:auto">
+          {#if loadingContent}
+            <div class="hint" style="padding:14px 4px">Загрузка списка файлов...</div>
+          {:else if installed.length === 0}
+            <div class="hint" style="padding:14px 4px">
+              В этой папке пока пусто. Нажмите «Найти в Modrinth», чтобы установить контент.
+            </div>
+          {:else}
+            {#each installed as item (item.file)}
+              <div class="inst-item" class:off={!item.enabled}>
+                <div style="min-width:0">
+                  <div class="nm">{item.title || item.file}</div>
+                  <div class="sz">
+                    {(item.sizeBytes / 1024).toFixed(0)} KB
+                    {#if item.serverSide}
+                      • server: {item.serverSide}
+                    {/if}
+                  </div>
+                </div>
+                <div class="inst-actions">
+                  <button type="button" onclick={() => toggleFile(item.file)}>
+                    {item.enabled ? 'Выкл' : 'Вкл'}
+                  </button>
+                  <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
+                </div>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}

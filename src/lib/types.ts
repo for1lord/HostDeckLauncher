@@ -1,0 +1,233 @@
+export type NavView =
+  | 'instances'
+  | 'servers'
+  | 'catalog'
+  | 'worlds'
+  | 'accounts'
+  | 'network'
+  | 'settings';
+
+export type AccountKind = 'microsoft' | 'offline';
+export type LoaderKind = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge';
+
+export interface Account {
+  id: string;
+  kind: AccountKind;
+  username: string;
+  uuid: string;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  expiresAt?: number | null;
+  skinUrl?: string | null;
+  skinVariant: 'classic' | 'slim';
+  active: boolean;
+}
+
+export interface Instance {
+  id: string;
+  name: string;
+  mcVersion: string;
+  loader: LoaderKind;
+  loaderVersion?: string | null;
+  ramMb: number;
+  jvmArgs: string;
+  width: number;
+  height: number;
+  cpuLimit: number;
+  javaPath?: string | null;
+  companionServerId?: number | null;
+  companionModEnabled: boolean;
+  status: 'stopped' | 'preparing' | 'running';
+  lastPlayed?: string | null;
+  playTimeSec: number;
+  icon?: string | null;
+}
+
+export interface InstalledMod {
+  file: string;
+  sizeBytes: number;
+  enabled: boolean;
+  sha1?: string | null;
+  projectId?: string | null;
+  slug?: string | null;
+  title?: string | null;
+  versionId?: string | null;
+  versionNumber?: string | null;
+  serverSide?: string | null;
+  clientSide?: string | null;
+}
+
+export interface WorldInfo {
+  folder: string;
+  name: string;
+  gameMode: string;
+  hardcore: boolean;
+  versionName?: string | null;
+  seed?: string | null;
+  lastPlayed?: number | null;
+  sizeMb: number;
+  iconBase64?: string | null;
+}
+
+export interface BackupItem {
+  name: string;
+  created: string;
+  sizeMb: number;
+}
+
+export interface ServerCpuReport {
+  limit: number;
+  how: string;
+  note?: string | null;
+  ok?: boolean;
+  peak?: number | null;
+}
+
+export interface ServerEntry {
+  id: number;
+  name: string;
+  core: string;
+  mcVersion: string;
+  loaderVersion?: string | null;
+  port: number;
+  ramGb: number;
+  maxPlayers: number;
+  seed: string;
+  cpuLimit: number;
+  status: 'stopped' | 'starting' | 'running' | 'stopping';
+  cpu: number;
+  ramUseGb: number;
+  diskGb: number;
+  pingMs?: number | null;
+  uptimeSec: number;
+  linkedInstanceId?: string | null;
+  command: string[];
+  sw: Record<string, boolean>;
+  backups: {
+    mode: string;
+    count: number;
+    keep: number;
+    sizeMb: number;
+    last: string;
+    items: BackupItem[];
+  };
+  cpuLimitApplied?: ServerCpuReport | null;
+  cpuLimitCheck?: ServerCpuReport | null;
+}
+
+export interface JavaRuntime {
+  major: number;
+  path: string;
+  label: string;
+  managed: boolean;
+}
+
+export interface LauncherSettings {
+  uiScale: number;
+  minimizeToTray: boolean;
+  closeToTray: boolean;
+  hideOnGameLaunch: boolean;
+  defaultRamMb: number;
+  defaultCpuLimit: number;
+  customMsClientId: string;
+  playitEnabled: boolean;
+  zerotierEnabled: boolean;
+  companionIpcPort: number;
+}
+
+export interface ProgressEvent {
+  taskId: string;
+  label: string;
+  current: number;
+  total: number;
+  pct: number;
+  done: boolean;
+  error?: string | null;
+}
+
+export interface DeviceCodePrompt {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface McVersionItem {
+  id: string;
+  kind: 'release' | 'snapshot' | string;
+  url: string;
+  releaseTime: string;
+}
+
+export interface LoaderVersionItem {
+  version: string;
+  stable: boolean;
+}
+
+export interface CatalogHit {
+  projectId: string;
+  slug: string;
+  title: string;
+  description: string;
+  author: string;
+  iconUrl?: string | null;
+  downloads: number;
+  categories: string[];
+  projectType: string;
+  serverSide: string;
+  clientSide: string;
+}
+
+export interface ModDependency {
+  projectId?: string | null;
+  versionId?: string | null;
+  dependencyType: string;
+}
+
+export interface CatalogVersion {
+  id: string;
+  name: string;
+  versionNumber: string;
+  loaders: string[];
+  gameVersions: string[];
+  fileName: string;
+  url: string;
+  sha1?: string | null;
+  dependencies: ModDependency[];
+}
+
+export interface ImportReport {
+  instance: Instance;
+  downloadedFiles: number;
+  skippedWarnings: string[];
+}
+
+export interface CompanionSyncResp {
+  server: ServerEntry;
+  syncedMods: number;
+  skippedClientMods: number;
+}
+
+export interface BootstrapData {
+  dataDir: string;
+  accounts: Account[];
+  instances: Instance[];
+  servers: ServerEntry[];
+  settings: LauncherSettings;
+  javas: JavaRuntime[];
+  lanIp: string;
+  cpuCores: number;
+}
+
+export interface NetworkInfo {
+  lanIp: string;
+  wanIp?: string | null;
+}
+
+export interface PortProbeResult {
+  port: number;
+  tcpListening: boolean;
+  udpFree: boolean;
+}
+

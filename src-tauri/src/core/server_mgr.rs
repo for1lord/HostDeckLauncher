@@ -1,0 +1,866 @@
+use crate::core::catalog::{is_client_only_mod, load_content_meta, save_content_meta};
+use crate::core::dirs::{save_json_atomic, AppDirs};
+use crate::core::fs_ops::{backup_zip, dir_size_bytes};
+use crate::core::loaders::install_server_core;
+use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
+use crate::core::sys_win::{
+    proc_usage_raw, win_affinity_limit, win_close_handle, win_cpu_limit, win_cpu_limit_update,
+};
+use crate::models::{
+    BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups, ServerEntry,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+pub struct RunningServer {
+    pub child: Child,
+    pub pid: u32,
+    pub started_at: Instant,
+    pub job_handle: usize,
+    pub linux_stop: Option<Arc<AtomicBool>>,
+    pub linux_join: Option<JoinHandle<()>>,
+    pub prev_cpu_ticks: Option<(u64, Instant)>,
+    pub prev_linux_cpu: Option<(f64, Instant)>,
+    pub cpu_peak: f64,
+}
+
+#[derive(Default)]
+pub struct ServerManager {
+    pub servers: Mutex<Vec<ServerEntry>>,
+    pub running: Mutex<HashMap<u32, RunningServer>>,
+}
+
+impl ServerManager {
+    pub fn load(dirs: &AppDirs) -> Self {
+        let mut list: Vec<ServerEntry> = crate::core::dirs::load_json_or(&dirs.servers_file, Vec::new());
+        for s in &mut list {
+            s.status = "stopped".to_owned();
+            s.cpu = 0.0;
+            s.ram_use_gb = 0.0;
+            s.ping_ms = None;
+            s.uptime_sec = 0;
+            s.cpu_limit_applied = None;
+            s.cpu_limit_check = None;
+            refresh_backups(dirs, s);
+        }
+        Self {
+            servers: Mutex::new(list),
+            running: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn save(&self, dirs: &AppDirs) {
+        let list = self.servers.lock().unwrap();
+        let _ = save_json_atomic(&dirs.servers_file, &*list);
+    }
+
+    pub fn next_free_port(&self, preferred: u16) -> u16 {
+        let list = self.servers.lock().unwrap();
+        let used: std::collections::HashSet<u16> = list.iter().map(|s| s.port).collect();
+        for p in preferred..preferred.saturating_add(40) {
+            if !used.contains(&p) && TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                return p;
+            }
+        }
+        preferred
+    }
+
+    pub fn create_server(
+        &self,
+        dirs: &AppDirs,
+        name: String,
+        core: String,
+        mc_version: String,
+        port: Option<u16>,
+        ram_gb: f64,
+        linked_instance_id: Option<String>,
+    ) -> ServerEntry {
+        let chosen_port = port.unwrap_or_else(|| self.next_free_port(25565));
+        let mut list = self.servers.lock().unwrap();
+        let id = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let mut sw = HashMap::new();
+        sw.insert("online".into(), false);
+        sw.insert("whitelist".into(), false);
+        sw.insert("pvp".into(), true);
+        sw.insert("autostart".into(), false);
+
+        let mut entry = ServerEntry {
+            id,
+            name: if name.trim().is_empty() { format!("Minecraft Server #{id}") } else { name },
+            core,
+            mc_version,
+            loader_version: None,
+            port: chosen_port,
+            ram_gb: ram_gb.clamp(0.5, 32.0),
+            max_players: 20,
+            seed: "hostdeck".into(),
+            cpu_limit: 80,
+            status: "stopped".into(),
+            cpu: 0.0,
+            ram_use_gb: 0.0,
+            disk_gb: 0.0,
+            ping_ms: None,
+            uptime_sec: 0,
+            linked_instance_id,
+            command: vec![
+                "java".into(),
+                format!("-Xmx{}M", (ram_gb.clamp(0.5, 32.0) * 1024.0) as u32),
+                "-jar".into(),
+                "server.jar".into(),
+                "nogui".into(),
+            ],
+            sw,
+            backups: ServerBackups {
+                mode: "weekly".into(),
+                count: 0,
+                keep: 10,
+                size_mb: 0.0,
+                last: "—".into(),
+                items: Vec::new(),
+            },
+            cpu_limit_applied: None,
+            cpu_limit_check: None,
+        };
+        let _ = fs::create_dir_all(dirs.server_dir(id));
+        refresh_backups(dirs, &mut entry);
+        list.push(entry.clone());
+        let _ = save_json_atomic(&dirs.servers_file, &*list);
+        entry
+    }
+
+    pub async fn sync_companion_server(
+        &self,
+        app: Option<&AppHandle>,
+        dirs: &AppDirs,
+        inst: &Instance,
+    ) -> Result<(ServerEntry, usize, usize), String> {
+        let existing_id = inst.companion_server_id;
+        let core_name = match inst.loader {
+            crate::models::LoaderKind::Vanilla => "Paper",
+            crate::models::LoaderKind::Fabric | crate::models::LoaderKind::Quilt => "Fabric",
+            crate::models::LoaderKind::NeoForge => "NeoForge",
+            crate::models::LoaderKind::Forge => "Forge",
+        };
+
+        let mut entry = {
+            let list = self.servers.lock().unwrap();
+            existing_id.and_then(|id| list.iter().find(|s| s.id == id).cloned())
+        }
+        .unwrap_or_else(|| {
+            self.create_server(
+                dirs,
+                format!("{} (Сервер)", inst.name),
+                core_name.to_owned(),
+                inst.mc_version.clone(),
+                None,
+                (inst.ram_mb as f64 / 1024.0).max(2.0),
+                Some(inst.id.clone()),
+            )
+        });
+
+        let srv_dir = dirs.server_dir(entry.id);
+        let needs_install = !srv_dir.join("server.jar").is_file()
+            && !srv_dir.join("libraries").is_dir();
+
+        if needs_install {
+            let cmd = install_server_core(
+                app,
+                dirs,
+                &srv_dir,
+                &entry.core,
+                &entry.mc_version,
+                inst.loader_version.as_deref(),
+                true,
+            )
+            .await?;
+            entry.command = cmd;
+        }
+
+        // Sync non-client-only mods from instance `.minecraft/mods` -> `server/mods`
+        let mc_dir = dirs.instance_mc_dir(&inst.id);
+        let src_mods = mc_dir.join("mods");
+        let dst_mods = srv_dir.join("mods");
+        fs::create_dir_all(&dst_mods).map_err(|e| e.to_string())?;
+
+        // Clean existing synced jars first so disabled/deleted mods stay in sync
+        if let Ok(rd) = fs::read_dir(&dst_mods) {
+            for ent in rd.flatten() {
+                if ent.path().is_file() {
+                    let _ = fs::remove_file(ent.path());
+                }
+            }
+        }
+
+        let mut synced = 0usize;
+        let mut skipped_client = 0usize;
+        if src_mods.is_dir() {
+            let inst_meta = load_content_meta(&mc_dir);
+            let mut srv_meta = HashMap::new();
+            if let Ok(rd) = fs::read_dir(&src_mods) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let fname = ent.file_name().to_string_lossy().into_owned();
+                    if fname.ends_with(".disabled") || fname.starts_with('.') {
+                        continue;
+                    }
+                    if is_client_only_mod(&mc_dir, &fname) {
+                        skipped_client += 1;
+                        continue;
+                    }
+                    if fs::copy(&p, dst_mods.join(&fname)).is_ok() {
+                        synced += 1;
+                        if let Some(m) = inst_meta.get(&fname) {
+                            srv_meta.insert(fname, m.clone());
+                        }
+                    }
+                }
+            }
+            save_content_meta(&srv_dir, &srv_meta);
+        }
+
+        {
+            let mut list = self.servers.lock().unwrap();
+            if let Some(slot) = list.iter_mut().find(|s| s.id == entry.id) {
+                *slot = entry.clone();
+            }
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+        }
+        Ok((entry, synced, skipped_client))
+    }
+
+    pub fn start_server(&self, app: &AppHandle, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        {
+            let run = self.running.lock().unwrap();
+            if run.contains_key(&sid) {
+                return Err("Сервер уже запущен".to_owned());
+            }
+        }
+        let s = {
+            let list = self.servers.lock().unwrap();
+            list.iter()
+                .find(|x| x.id == sid)
+                .cloned()
+                .ok_or("Сервер не найден")?
+        };
+        let srv_dir = dirs.server_dir(sid);
+        if !srv_dir.join("server.jar").is_file()
+            && !s.command.iter().any(|c| c.starts_with('@'))
+        {
+            return Err("Не найдено ядро сервера (нажмите «Установить ядро»)".to_owned());
+        }
+
+        write_server_properties(&srv_dir, &s);
+        let _ = fs::write(dirs.logs.join(format!("srv-{sid}.log")), "");
+
+        let mut cmd_parts = apply_ram_flags(&s.command, s.ram_gb);
+        if !cmd_parts.iter().any(|a| a == "-Dfile.encoding=UTF-8") {
+            cmd_parts.insert(1.min(cmd_parts.len()), "-Dfile.encoding=UTF-8".into());
+        }
+
+        let mut cmd = Command::new(&cmd_parts[0]);
+        cmd.args(&cmd_parts[1..])
+            .current_dir(&srv_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+
+        let mut child = cmd.spawn().map_err(|e| format!("Не удалось запустить сервер: {e}"))?;
+        let pid = child.id();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let (applied, job_handle, linux_stop, linux_join) = apply_cpu_cap(pid, s.cpu_limit);
+
+        {
+            let mut run = self.running.lock().unwrap();
+            run.insert(
+                sid,
+                RunningServer {
+                    child,
+                    pid,
+                    started_at: Instant::now(),
+                    job_handle,
+                    linux_stop,
+                    linux_join,
+                    prev_cpu_ticks: None,
+                    prev_linux_cpu: None,
+                    cpu_peak: 0.0,
+                },
+            );
+        }
+        {
+            let mut list = self.servers.lock().unwrap();
+            if let Some(item) = list.iter_mut().find(|x| x.id == sid) {
+                item.status = "running".to_owned();
+                item.cpu_limit_applied = Some(applied);
+                item.cpu_limit_check = None;
+            }
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+        }
+
+        for stream_opt in [
+            stdout.map(|st| Box::new(st) as Box<dyn Read + Send>),
+            stderr.map(|st| Box::new(st) as Box<dyn Read + Send>),
+        ] {
+            if let Some(stream) = stream_opt {
+                let app_ev = app.clone();
+                let dirs_c = dirs.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stream);
+                    for line in reader.lines().flatten() {
+                        append_server_log(&dirs_c, sid, &line);
+                        let _ = app_ev.emit("server-log", json!({ "id": sid, "line": line }));
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn send_command(&self, sid: u32, command: &str) -> Result<(), String> {
+        let mut run = self.running.lock().unwrap();
+        let rs = run.get_mut(&sid).ok_or("Сервер остановлен")?;
+        if let Some(ref mut stdin) = rs.child.stdin {
+            let line = format!("{}\n", command.trim_end());
+            stdin.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+            stdin.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        } else {
+            Err("stdin недоступен".to_owned())
+        }
+    }
+
+    pub fn stop_server(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        let rs_opt = {
+            let mut run = self.running.lock().unwrap();
+            run.remove(&sid)
+        };
+        if let Some(mut rs) = rs_opt {
+            release_running_cap(&mut rs);
+            if let Some(ref mut stdin) = rs.child.stdin {
+                let _ = stdin.write_all(b"stop\n");
+                let _ = stdin.flush();
+            }
+            for _ in 0..20 {
+                if let Ok(Some(_)) = rs.child.try_wait() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if rs.child.try_wait().ok().flatten().is_none() {
+                kill_process_tree(rs.pid);
+                let _ = rs.child.kill();
+                let _ = rs.child.wait();
+            }
+        }
+        {
+            let mut list = self.servers.lock().unwrap();
+            if let Some(item) = list.iter_mut().find(|x| x.id == sid) {
+                item.status = "stopped".to_owned();
+                item.cpu = 0.0;
+                item.ram_use_gb = 0.0;
+                item.ping_ms = None;
+                item.uptime_sec = 0;
+                item.cpu_limit_applied = None;
+                item.cpu_limit_check = None;
+            }
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+        }
+        Ok(())
+    }
+
+    pub fn stop_all(&self, dirs: &AppDirs) {
+        let sids: Vec<u32> = {
+            let run = self.running.lock().unwrap();
+            run.keys().copied().collect()
+        };
+        for sid in sids {
+            let _ = self.stop_server(dirs, sid);
+        }
+    }
+
+    pub fn update_cpu_limit_live(&self, dirs: &AppDirs, sid: u32, new_limit: u32) -> Result<(), String> {
+        let clean = new_limit.clamp(5, 100);
+        let mut applied_opt = None;
+        {
+            let mut run = self.running.lock().unwrap();
+            if let Some(rs) = run.get_mut(&sid) {
+                if clean >= 100 {
+                    release_running_cap(rs);
+                    applied_opt = Some(CpuLimitApplied {
+                        limit: 100,
+                        how: "off".into(),
+                        note: "без ограничения — сервер может занять все ядра".into(),
+                    });
+                } else if rs.job_handle != 0 && win_cpu_limit_update(rs.job_handle, clean) {
+                    rs.cpu_peak = 0.0;
+                    applied_opt = Some(CpuLimitApplied {
+                        limit: clean,
+                        how: "job".into(),
+                        note: format!("жёсткий лимит {clean}% от всего процессора (Windows Job Object)"),
+                    });
+                } else {
+                    release_running_cap(rs);
+                    let (app, jh, ls, lj) = apply_cpu_cap(rs.pid, clean);
+                    rs.job_handle = jh;
+                    rs.linux_stop = ls;
+                    rs.linux_join = lj;
+                    rs.cpu_peak = 0.0;
+                    applied_opt = Some(app);
+                }
+            }
+        }
+        {
+            let mut list = self.servers.lock().unwrap();
+            if let Some(item) = list.iter_mut().find(|x| x.id == sid) {
+                item.cpu_limit = clean;
+                if applied_opt.is_some() {
+                    item.cpu_limit_applied = applied_opt;
+                    item.cpu_limit_check = None;
+                }
+            }
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+        }
+        Ok(())
+    }
+
+    pub fn backup_server(&self, dirs: &AppDirs, sid: u32) -> Result<BackupItem, String> {
+        let srv_dir = dirs.server_dir(sid);
+        let bkp_dir = dirs.server_backup_dir(sid);
+        fs::create_dir_all(&bkp_dir).map_err(|e| e.to_string())?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let file = format!("backup-{now}.zip");
+        let dst = bkp_dir.join(&file);
+        let stats = backup_zip(&srv_dir, Some(&bkp_dir), &dst)?;
+        let item = BackupItem {
+            file,
+            size_mb: (stats.zip_bytes as f64 / 1048576.0 * 100.0).round() / 100.0,
+            mtime: now as i64,
+        };
+        {
+            let mut list = self.servers.lock().unwrap();
+            if let Some(s) = list.iter_mut().find(|x| x.id == sid) {
+                refresh_backups(dirs, s);
+            }
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+        }
+        Ok(item)
+    }
+
+    pub fn tick_metrics(&self, app: &AppHandle, dirs: &AppDirs, tick_num: u64) {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+        let mut exited_sids = Vec::new();
+        let mut updates: HashMap<u32, (f64, f64, u64, f64)> = HashMap::new();
+
+        {
+            let mut run = self.running.lock().unwrap();
+            for (&sid, rs) in run.iter_mut() {
+                if let Ok(Some(_)) = rs.child.try_wait() {
+                    exited_sids.push(sid);
+                    continue;
+                }
+                let mut cpu = 0.0;
+                let mut ram_gb = 0.0;
+
+                if cfg!(windows) {
+                    if let Some((ticks, ram)) = proc_usage_raw(rs.pid) {
+                        ram_gb = ram;
+                        let now = Instant::now();
+                        if let Some((pt, pw)) = rs.prev_cpu_ticks {
+                            let dt = now.duration_since(pw).as_secs_f64().max(0.01);
+                            cpu = ((ticks.saturating_sub(pt)) as f64 / 1e7 / dt * 100.0 / cores).clamp(0.0, 100.0);
+                        }
+                        rs.prev_cpu_ticks = Some((ticks, now));
+                    }
+                } else {
+                    ram_gb = proc_rss_gb(rs.pid as i32);
+                    let csec = proc_tree_cpu(rs.pid as i32);
+                    let now = Instant::now();
+                    if let Some((pc, pw)) = rs.prev_linux_cpu {
+                        let dt = now.duration_since(pw).as_secs_f64().max(0.01);
+                        cpu = ((csec - pc) / dt * 100.0 / cores).clamp(0.0, 100.0);
+                    }
+                    rs.prev_linux_cpu = Some((csec, now));
+                }
+                if cpu > rs.cpu_peak {
+                    rs.cpu_peak = cpu;
+                }
+                updates.insert(sid, ((cpu * 10.0).round() / 10.0, (ram_gb * 1000.0).round() / 1000.0, rs.started_at.elapsed().as_secs(), rs.cpu_peak));
+            }
+            for sid in &exited_sids {
+                if let Some(mut rs) = run.remove(sid) {
+                    release_running_cap(&mut rs);
+                }
+            }
+        }
+
+        let snapshot = {
+            let mut list = self.servers.lock().unwrap();
+            for s in list.iter_mut() {
+                if exited_sids.contains(&s.id) {
+                    s.status = "stopped".into();
+                    s.cpu = 0.0;
+                    s.ram_use_gb = 0.0;
+                    s.ping_ms = None;
+                    s.uptime_sec = 0;
+                    s.cpu_limit_applied = None;
+                    s.cpu_limit_check = None;
+                } else if let Some(&(cpu, ram, up, peak)) = updates.get(&s.id) {
+                    s.cpu = cpu;
+                    s.ram_use_gb = ram;
+                    s.uptime_sec = up;
+                    if tick_num % 3 == 0 {
+                        s.ping_ms = tcp_ping_ms(s.port);
+                    }
+                    if tick_num % 30 == 0 {
+                        s.disk_gb = (dir_size_bytes(&dirs.server_dir(s.id)) as f64 / (1024.0 * 1024.0 * 1024.0) * 100.0).round() / 100.0;
+                    }
+                    if let Some(ref applied) = s.cpu_limit_applied {
+                        if applied.limit < 100 && applied.how != "off" && applied.how != "none" {
+                            let over = peak > (applied.limit as f64 + 12.0).min(96.0);
+                            s.cpu_limit_check = Some(CpuLimitCheck {
+                                ok: !over,
+                                limit: applied.limit,
+                                how: applied.how.clone(),
+                                peak: Some((peak * 10.0).round() / 10.0),
+                                note: if over {
+                                    format!("под нагрузкой занято {:.1}% из {}% — лимит НЕ держится", peak, applied.limit)
+                                } else {
+                                    format!("под нагрузкой занято {:.1}% из {}% — лимит держится", peak, applied.limit)
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+            if !exited_sids.is_empty() {
+                let _ = save_json_atomic(&dirs.servers_file, &*list);
+            }
+            list.clone()
+        };
+
+        let _ = app.emit("servers-tick", snapshot);
+    }
+}
+
+fn apply_cpu_cap(pid: u32, limit: u32) -> (CpuLimitApplied, usize, Option<Arc<AtomicBool>>, Option<JoinHandle<()>>) {
+    let clean = limit.clamp(5, 100);
+    if clean >= 100 {
+        return (
+            CpuLimitApplied {
+                limit: 100,
+                how: "off".into(),
+                note: "без ограничения — сервер может занять все ядра".into(),
+            },
+            0,
+            None,
+            None,
+        );
+    }
+    if cfg!(windows) {
+        if let Some(job) = win_cpu_limit(pid, clean) {
+            return (
+                CpuLimitApplied {
+                    limit: clean,
+                    how: "job".into(),
+                    note: format!("жёсткий лимит {clean}% от всего процессора (Windows Job Object)"),
+                },
+                job,
+                None,
+                None,
+            );
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u32;
+        let want = (((clean as f64 / 100.0) * cores as f64).round() as u32).clamp(1, cores);
+        if win_affinity_limit(pid, want) {
+            return (
+                CpuLimitApplied {
+                    limit: clean,
+                    how: "affinity".into(),
+                    note: format!("{clean}% ≈ {want} из {cores} потоков"),
+                },
+                0,
+                None,
+                None,
+            );
+        }
+    } else {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let p_i32 = pid as i32;
+        let join = std::thread::spawn(move || {
+            throttle_loop(p_i32, p_i32, clean as f64, cores, &flag);
+        });
+        return (
+            CpuLimitApplied {
+                limit: clean,
+                how: "throttle".into(),
+                note: format!("лимит {clean}% (SIGSTOP/SIGCONT троттлинг)"),
+            },
+            0,
+            Some(stop),
+            Some(join),
+        );
+    }
+
+    (
+        CpuLimitApplied {
+            limit: clean,
+            how: "none".into(),
+            note: "система не разрешила ограничение".into(),
+        },
+        0,
+        None,
+        None,
+    )
+}
+
+fn release_running_cap(rs: &mut RunningServer) {
+    if rs.job_handle != 0 {
+        win_cpu_limit_update(rs.job_handle, 100);
+        win_close_handle(rs.job_handle);
+        rs.job_handle = 0;
+    }
+    if let Some(ref stop) = rs.linux_stop {
+        stop.store(true, Ordering::Release);
+    }
+    if let Some(j) = rs.linux_join.take() {
+        let _ = j.join();
+    }
+}
+
+fn kill_process_tree(pid: u32) {
+    if cfg!(windows) {
+        let mut c = Command::new("taskkill");
+        c.args(["/F", "/T", "/PID", &pid.to_string()]);
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
+        let _ = c.output();
+    }
+}
+
+fn apply_ram_flags(cmd: &[String], ram_gb: f64) -> Vec<String> {
+    let mb = (ram_gb.clamp(0.5, 32.0) * 1024.0) as u32;
+    let mut out = Vec::new();
+    for tok in cmd {
+        if tok.starts_with("-Xmx") {
+            out.push(format!("-Xmx{mb}M"));
+        } else if tok.starts_with("-Xms") {
+            out.push(format!("-Xms{}M", (mb / 2).max(512)));
+        } else {
+            out.push(tok.clone());
+        }
+    }
+    out
+}
+
+fn java_prop_escape(val: &str) -> String {
+    let mut out = String::new();
+    for ch in val.chars() {
+        if (ch as u32) > 0x7E {
+            out.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
+    let path = srv_dir.join("server.properties");
+    let mut lines: Vec<String> = fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.to_owned())
+        .collect();
+    let mut pairs = vec![
+        ("server-port", s.port.to_string()),
+        ("max-players", s.max_players.to_string()),
+        ("level-seed", java_prop_escape(&s.seed)),
+        ("motd", java_prop_escape(&s.name)),
+    ];
+    if let Some(&v) = s.sw.get("online") {
+        pairs.push(("online-mode", if v { "true" } else { "false" }.into()));
+    }
+    if let Some(&v) = s.sw.get("whitelist") {
+        pairs.push(("white-list", if v { "true" } else { "false" }.into()));
+    }
+    if let Some(&v) = s.sw.get("pvp") {
+        pairs.push(("pvp", if v { "true" } else { "false" }.into()));
+    }
+
+    for (k, v) in pairs {
+        let prefix = format!("{k}=");
+        if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&prefix)) {
+            *slot = format!("{k}={v}");
+        } else {
+            lines.push(format!("{k}={v}"));
+        }
+    }
+    let _ = fs::write(path, lines.join("\n") + "\n");
+}
+
+pub fn append_server_log(dirs: &AppDirs, sid: u32, line: &str) {
+    let p = dirs.logs.join(format!("srv-{sid}.log"));
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+pub fn read_server_log(dirs: &AppDirs, sid: u32, tail_bytes: usize) -> String {
+    let p = dirs.logs.join(format!("srv-{sid}.log"));
+    let Ok(bytes) = fs::read(p) else { return String::new(); };
+    let slice = if bytes.len() > tail_bytes { &bytes[bytes.len() - tail_bytes..] } else { &bytes[..] };
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+pub fn refresh_backups(dirs: &AppDirs, s: &mut ServerEntry) {
+    let bdir = dirs.server_backup_dir(s.id);
+    let mut items = Vec::new();
+    let mut total_mb = 0.0;
+    if let Ok(rd) = fs::read_dir(&bdir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("zip") {
+                if let Ok(m) = ent.metadata() {
+                    let mb = m.len() as f64 / 1048576.0;
+                    total_mb += mb;
+                    let mt = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    items.push(BackupItem {
+                        file: ent.file_name().to_string_lossy().into_owned(),
+                        size_mb: (mb * 100.0).round() / 100.0,
+                        mtime: mt,
+                    });
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+    let last = items.first().map(|x| x.file.clone()).unwrap_or_else(|| "—".into());
+    s.backups.count = items.len();
+    s.backups.size_mb = (total_mb * 10.0).round() / 10.0;
+    s.backups.last = last;
+    s.backups.items = items;
+}
+
+pub fn tcp_ping_ms(port: u16) -> Option<u32> {
+    let t0 = Instant::now();
+    if TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(350)).is_ok() {
+        Some(t0.elapsed().as_millis().max(1) as u32)
+    } else {
+        None
+    }
+}
+
+pub fn probe_port(port: u16) -> Value {
+    let tcp_ok = tcp_ping_ms(port).is_some();
+    let udp_bind_free = UdpSocket::bind(("0.0.0.0", port)).is_ok();
+    json!({
+        "port": port,
+        "tcpListening": tcp_ok,
+        "udpFree": udp_bind_free
+    })
+}
+
+pub fn lan_ip() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    "127.0.0.1".to_owned()
+}
+
+pub async fn wan_ip() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .map_err(|e| e.to_string())?;
+    for url in ["https://api.ipify.org?format=json", "https://ident.me"] {
+        if let Ok(resp) = client.get(url).send().await {
+            if let Ok(txt) = resp.text().await {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    if let Some(ip) = v.get("ip").and_then(|x| x.as_str()) {
+                        return Ok(ip.to_owned());
+                    }
+                } else {
+                    let clean = txt.trim();
+                    if clean.parse::<std::net::IpAddr>().is_ok() {
+                        return Ok(clean.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Err("Не удалось определить внешний IP".to_owned())
+}
+
+/// Starts a tiny localhost HTTP JSON endpoint (`127.0.0.1:<port>`) so the optional Java Companion Mod
+/// inside Minecraft can query the built-in server status & invite address in real time.
+pub fn spawn_companion_ipc_server(port: u16, mgr: Arc<ServerManager>, settings: Arc<Mutex<LauncherSettings>>) {
+    std::thread::spawn(move || {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else {
+            return;
+        };
+        for stream in listener.incoming().flatten() {
+            let mut st = stream;
+            let mut buf = [0u8; 1024];
+            let _ = st.read(&mut buf);
+            let _ = &settings;
+            let servers_json: Vec<Value> = {
+                let list = mgr.servers.lock().unwrap();
+                list.iter()
+                    .map(|s| {
+                        json!({
+                            "id": s.id,
+                            "name": s.name,
+                            "core": s.core,
+                            "mcVersion": s.mc_version,
+                            "port": s.port,
+                            "status": s.status,
+                            "cpu": s.cpu,
+                            "ramUseGb": s.ram_use_gb,
+                            "uptimeSec": s.uptime_sec,
+                            "lanAddr": format!("{}:{}", lan_ip(), s.port),
+                        })
+                    })
+                    .collect()
+            };
+            let body = json!({ "app": "HostDeckLauncher", "servers": servers_json }).to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = st.write_all(resp.as_bytes());
+        }
+    });
+}

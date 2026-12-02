@@ -1,0 +1,326 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  Account,
+  BackupItem,
+  BootstrapData,
+  CatalogHit,
+  CatalogVersion,
+  CompanionSyncResp,
+  DeviceCodePrompt,
+  ImportReport,
+  InstalledMod,
+  Instance,
+  JavaRuntime,
+  LauncherSettings,
+  LoaderKind,
+  LoaderVersionItem,
+  McVersionItem,
+  NetworkInfo,
+  PortProbeResult,
+  ProgressEvent,
+  ServerEntry,
+  WorldInfo,
+} from './types';
+
+export function isTauriEnv(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function previewBootstrap(): BootstrapData {
+  return {
+    dataDir: 'C:\\Users\\player\\AppData\\Roaming\\HostDeckLauncher',
+    accounts: [
+      {
+        id: 'off-preview',
+        kind: 'offline',
+        username: 'HostDeckPlayer',
+        uuid: '8f4c12a0993138e0a1b2c3d4e5f60708',
+        skinVariant: 'classic',
+        active: true,
+      },
+    ],
+    instances: [
+      {
+        id: 'fabric-smp-1',
+        name: 'Fabric SMP 1.21.4',
+        mcVersion: '1.21.4',
+        loader: 'fabric',
+        loaderVersion: '0.16.10',
+        ramMb: 4096,
+        jvmArgs: '-XX:+UseG1GC',
+        width: 1280,
+        height: 720,
+        cpuLimit: 100,
+        companionServerId: 1,
+        companionModEnabled: true,
+        status: 'stopped',
+        playTimeSec: 5400,
+      },
+    ],
+    servers: [
+      {
+        id: 1,
+        name: 'SMP Companion',
+        core: 'fabric',
+        mcVersion: '1.21.4',
+        loaderVersion: '0.16.10',
+        port: 25565,
+        ramGb: 4,
+        maxPlayers: 10,
+        seed: '',
+        cpuLimit: 75,
+        status: 'stopped',
+        cpu: 0,
+        ramUseGb: 0,
+        diskGb: 0.42,
+        uptimeSec: 0,
+        linkedInstanceId: 'fabric-smp-1',
+        command: ['java', '-Xmx4G', '-jar', 'fabric-server-launch.jar', 'nogui'],
+        sw: {
+          whitelist: false,
+          onlineMode: false,
+          pvp: true,
+          commandBlocks: false,
+          flight: true,
+        },
+        backups: {
+          mode: 'manual',
+          count: 1,
+          keep: 5,
+          sizeMb: 38.4,
+          last: 'Сегодня 14:20',
+          items: [{ name: 'srv-1-initial.zip', created: '2026-12-02', sizeMb: 38.4 }],
+        },
+      },
+    ],
+    settings: {
+      uiScale: 100,
+      minimizeToTray: true,
+      closeToTray: true,
+      hideOnGameLaunch: false,
+      defaultRamMb: 4096,
+      defaultCpuLimit: 100,
+      customMsClientId: '',
+      playitEnabled: false,
+      zerotierEnabled: false,
+      companionIpcPort: 29485,
+    },
+    javas: [
+      { major: 17, path: 'C:\\Program Files\\Eclipse Adoptium\\jdk-17\\bin\\java.exe', label: 'Temurin JDK 17', managed: false },
+      { major: 21, path: 'C:\\Program Files\\Eclipse Adoptium\\jdk-21\\bin\\java.exe', label: 'Temurin JDK 21', managed: true },
+    ],
+    lanIp: '192.168.1.42',
+    cpuCores: 12,
+  };
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>, fallback?: () => T): Promise<T> {
+  if (!isTauriEnv()) {
+    if (fallback) return fallback();
+    throw new Error(`Команда "${cmd}" доступна только в десктоп-приложении HostDeck Launcher`);
+  }
+  return invoke<T>(cmd, args);
+}
+
+export const api = {
+  getBootstrap: () => call<BootstrapData>('get_bootstrap', undefined, previewBootstrap),
+
+  updateSettings: (settings: LauncherSettings) =>
+    call<LauncherSettings>('update_settings', { settings }, () => settings),
+
+  hideToTray: () => call<void>('hide_to_tray', undefined, () => undefined),
+  quitApp: () => call<void>('quit_app', undefined, () => undefined),
+
+  // Native file dialogs (desktop)
+  pickImportArchive: () => call<string | null>('pick_import_archive', undefined, () => null),
+  pickExportMrpack: (defaultName: string) =>
+    call<string | null>('pick_export_mrpack', { defaultName }, () => null),
+
+  // Accounts & skins
+  loginOffline: (username: string) => call<Account[]>('login_offline', { username }),
+  loginMicrosoftWebview: () => call<Account[]>('login_microsoft_webview'),
+  startMsDeviceCode: () => call<DeviceCodePrompt>('start_ms_device_code'),
+  pollMsDeviceCode: (deviceCode: string) => call<Account[]>('poll_ms_device_code', { deviceCode }),
+  refreshAccount: (id: string) => call<Account[]>('refresh_account', { id }),
+  selectAccount: (id: string) => call<Account[]>('select_account', { id }),
+  deleteAccount: (id: string) => call<Account[]>('delete_account', { id }),
+  uploadSkinBase64: (accountId: string, pngBase64: string, variant: string) =>
+    call<Account[]>('upload_skin_base64', { accountId, pngBase64, variant }),
+
+  // Java & Versions
+  listJavas: () => call<JavaRuntime[]>('list_javas', undefined, () => previewBootstrap().javas),
+  installJava: (major: number) => call<JavaRuntime[]>('install_java', { major }),
+  listMcVersions: (force = false) =>
+    call<McVersionItem[]>('list_mc_versions', { force }, () => [
+      { id: '1.21.4', kind: 'release', url: '', releaseTime: '2024-12-03T00:00:00Z' },
+      { id: '1.21.1', kind: 'release', url: '', releaseTime: '2024-08-08T00:00:00Z' },
+      { id: '1.20.4', kind: 'release', url: '', releaseTime: '2023-12-07T00:00:00Z' },
+      { id: '1.20.1', kind: 'release', url: '', releaseTime: '2023-06-12T00:00:00Z' },
+    ]),
+  listLoaderVersions: (loader: LoaderKind, mcVersion: string) =>
+    call<LoaderVersionItem[]>('list_loader_versions_cmd', { loader, mcVersion }, () => [
+      { version: 'latest', stable: true },
+    ]),
+
+  // Instances
+  createInstance: (req: {
+    name: string;
+    mcVersion: string;
+    loader: LoaderKind;
+    loaderVersion?: string | null;
+    ramMb?: number;
+  }) => call<Instance>('create_instance', { req }),
+  updateInstance: (inst: Instance) => call<Instance>('update_instance', { inst }),
+  deleteInstance: (id: string) => call<void>('delete_instance', { id }),
+  launchInstance: (instanceId: string, quickPlayServerId?: number | null) =>
+    call<void>('launch_instance_cmd', {
+      instanceId,
+      quickPlayServerId: quickPlayServerId ?? null,
+    }),
+  getInstanceLogs: (instanceId: string) =>
+    call<string>('get_instance_logs', { instanceId }, () => ''),
+  importModpack: (archivePath: string, customName?: string | null) =>
+    call<ImportReport>('import_modpack_cmd', {
+      archivePath,
+      customName: customName ?? null,
+    }),
+  exportModpack: (instanceId: string, destPath: string) =>
+    call<string>('export_modpack_cmd', { instanceId, destPath }),
+
+  // Modrinth Catalog & Content
+  searchCatalog: (params: {
+    query: string;
+    projectType: string;
+    loader?: string | null;
+    mcVersion?: string | null;
+    category?: string | null;
+    sort: string;
+    serverOnly: boolean;
+    limit?: number;
+  }) =>
+    call<{ hits: CatalogHit[]; totalHits: number }>('search_catalog', {
+      query: params.query,
+      projectType: params.projectType,
+      loader: params.loader || null,
+      mcVersion: params.mcVersion || null,
+      category: params.category || null,
+      sort: params.sort,
+      serverOnly: params.serverOnly,
+      limit: params.limit ?? 24,
+    }, () => ({ hits: [], totalHits: 0 })),
+  getCatalogVersions: (projectId: string, loader?: string | null, mcVersion?: string | null) =>
+    call<CatalogVersion[]>('get_catalog_versions', {
+      projectId,
+      loader: loader || null,
+      mcVersion: mcVersion || null,
+    }),
+  installCatalogItem: (params: {
+    targetKind: 'instance' | 'server';
+    targetId: string;
+    projectId: string;
+    projectType: string;
+    versionId?: string | null;
+    loader?: string | null;
+    mcVersion?: string | null;
+  }) =>
+    call<string[]>('install_catalog_item', {
+      targetKind: params.targetKind,
+      targetId: params.targetId,
+      projectId: params.projectId,
+      projectType: params.projectType,
+      versionId: params.versionId || null,
+      loader: params.loader || null,
+      mcVersion: params.mcVersion || null,
+    }),
+  listInstalledContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string) =>
+    call<InstalledMod[]>(
+      'list_installed_content_cmd',
+      { targetKind, targetId, projectType },
+      () => []
+    ),
+  toggleContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>
+    call<boolean>('toggle_content_cmd', { targetKind, targetId, projectType, file }),
+  deleteContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>
+    call<void>('delete_content_cmd', { targetKind, targetId, projectType, file }),
+
+  // Worlds
+  listWorlds: (instanceId: string) => call<WorldInfo[]>('list_worlds_cmd', { instanceId }, () => []),
+  backupWorld: (instanceId: string, worldFolder: string) =>
+    call<string>('backup_world_cmd', { instanceId, worldFolder }),
+  transferWorldToServer: (instanceId: string, worldFolder: string, serverId: number) =>
+    call<void>('transfer_world_to_server_cmd', { instanceId, worldFolder, serverId }),
+
+  // Built-in Dedicated Servers
+  createServer: (name: string, core: string, mcVersion: string, port?: number | null, ramGb = 4) =>
+    call<ServerEntry>('create_server_cmd', { name, core, mcVersion, port: port ?? null, ramGb }),
+  updateServer: (server: ServerEntry) => call<ServerEntry>('update_server_cmd', { server }),
+  deleteServer: (serverId: number) => call<void>('delete_server_cmd', { serverId }),
+  installServerCore: (
+    serverId: number,
+    core: string,
+    mcVersion: string,
+    loaderVersion: string | null,
+    eula: boolean
+  ) =>
+    call<ServerEntry>('install_server_core_cmd', {
+      serverId,
+      core,
+      mcVersion,
+      loaderVersion,
+      eula,
+    }),
+  syncCompanionServer: (instanceId: string) =>
+    call<CompanionSyncResp>('sync_companion_server_cmd', { instanceId }),
+  startServer: (serverId: number) => call<void>('start_server_cmd', { serverId }),
+  stopServer: (serverId: number) => call<void>('stop_server_cmd', { serverId }),
+  sendServerCommand: (serverId: number, command: string) =>
+    call<void>('send_server_command_cmd', { serverId, command }),
+  getServerLogs: (serverId: number) => call<string>('get_server_logs_cmd', { serverId }, () => ''),
+  backupServer: (serverId: number) => call<BackupItem>('backup_server_cmd', { serverId }),
+  probeServerPort: (port: number) =>
+    call<PortProbeResult>('probe_server_port_cmd', { port }, () => ({
+      port,
+      tcpListening: false,
+      udpFree: true,
+    })),
+  getNetworkInfo: () =>
+    call<NetworkInfo>('get_network_info', undefined, () => ({ lanIp: '192.168.1.42', wanIp: null })),
+};
+
+export async function subscribeEvents(handlers: {
+  onProgress?: (ev: ProgressEvent) => void;
+  onServersTick?: (servers: ServerEntry[]) => void;
+  onInstanceLog?: (ev: { id: string; line: string }) => void;
+  onInstanceExit?: (ev: { id: string; code: number | null }) => void;
+  onServerLog?: (ev: { id: number; line: string }) => void;
+}): Promise<UnlistenFn[]> {
+  if (!isTauriEnv()) return [];
+  const unsubs: UnlistenFn[] = [];
+  if (handlers.onProgress) {
+    unsubs.push(await listen<ProgressEvent>('task-progress', (e) => handlers.onProgress?.(e.payload)));
+  }
+  if (handlers.onServersTick) {
+    unsubs.push(await listen<ServerEntry[]>('servers-tick', (e) => handlers.onServersTick?.(e.payload)));
+  }
+  if (handlers.onInstanceLog) {
+    unsubs.push(
+      await listen<{ id: string; line: string }>('instance-log', (e) =>
+        handlers.onInstanceLog?.(e.payload)
+      )
+    );
+  }
+  if (handlers.onInstanceExit) {
+    unsubs.push(
+      await listen<{ id: string; code: number | null }>('instance-exit', (e) =>
+        handlers.onInstanceExit?.(e.payload)
+      )
+    );
+  }
+  if (handlers.onServerLog) {
+    unsubs.push(
+      await listen<{ id: number; line: string }>('server-log', (e) => handlers.onServerLog?.(e.payload))
+    );
+  }
+  return unsubs;
+}

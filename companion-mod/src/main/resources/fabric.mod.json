@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "hostdeck-companion",
+  "version": "0.1.0",
+  "name": "HostDeck Companion",
+  "description": "Clean-room HostDeck Launcher companion telemetry client for built-in servers.",
+  "authors": ["HostDeck contributors"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.hostdeck.companion.HostDeckCompanionMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0"
+  }
+}
