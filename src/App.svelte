@@ -36,9 +36,10 @@
   let catalogProjectType = $state('mod');
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
-  let appVersion = $state('0.3.2');
+  let appVersion = $state('0.3.3');
   let dataDir = $state('');
   let lanIp = $state('127.0.0.1');
+  let wanIp = $state<string | null>(null);
   let cpuCores = $state(4);
   let hasEmbeddedCfKey = $state(false);
   let accounts = $state<Account[]>([]);
@@ -312,6 +313,14 @@
       loaded = true;
     }
 
+    void api
+      .getNetworkInfo()
+      .then((info) => {
+        if (info.lanIp) lanIp = info.lanIp;
+        wanIp = info.wanIp ?? null;
+      })
+      .catch(() => {});
+
     // Глобальный мониторинг Downloads на любой вкладке
     const runGlobalDownloadsScan = async () => {
       if (globalDownloadsScanBusy || instances.length === 0) return;
@@ -473,6 +482,7 @@
         dragHovering={dragOverWindow}
         {companionServer}
         {lanIp}
+        {wanIp}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
         onClearLogs={() => {
@@ -520,6 +530,11 @@
         activeTab={serverSubTab}
         onSelectTab={selectServerTab}
         {lanIp}
+        {wanIp}
+        onNetworkUpdated={(info) => {
+          if (info.lanIp) lanIp = info.lanIp;
+          wanIp = info.wanIp ?? null;
+        }}
         logs={activeServer ? (serverLogs[activeServer.id] ?? '') : ''}
         onClearLogs={() => {
           if (activeServer) serverLogs = { ...serverLogs, [activeServer.id]: '' };

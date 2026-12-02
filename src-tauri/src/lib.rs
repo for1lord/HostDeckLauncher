@@ -2638,4 +2638,16 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn public_ipv4_validation_filters_private_and_ipv6() {
+        use crate::core::server_mgr::parse_public_ipv4;
+
+        assert_eq!(parse_public_ipv4("203.0.113.5\n"), Some("203.0.113.5".into()));
+        assert_eq!(parse_public_ipv4("\"85.117.44.10\""), Some("85.117.44.10".into()));
+        assert_eq!(parse_public_ipv4("192.168.3.2"), None);
+        assert_eq!(parse_public_ipv4("127.0.0.1"), None);
+        assert_eq!(parse_public_ipv4("10.0.0.1"), None);
+        assert_eq!(parse_public_ipv4("2001:db8::1"), None);
+    }
 }

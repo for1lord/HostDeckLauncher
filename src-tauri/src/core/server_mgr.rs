@@ -1082,23 +1082,41 @@ pub fn lan_ip() -> String {
     "127.0.0.1".to_owned()
 }
 
+pub fn parse_public_ipv4(raw: &str) -> Option<String> {
+    let clean = raw.trim().trim_matches('"');
+    let ipv4: std::net::Ipv4Addr = clean.parse().ok()?;
+    if ipv4.is_private()
+        || ipv4.is_loopback()
+        || ipv4.is_link_local()
+        || ipv4.is_multicast()
+        || ipv4.is_broadcast()
+        || ipv4.is_unspecified()
+    {
+        return None;
+    }
+    Some(ipv4.to_string())
+}
+
 pub async fn wan_ip() -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
+        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        .timeout(Duration::from_millis(2500))
         .build()
         .map_err(|e| e.to_string())?;
-    for url in ["https://api.ipify.org?format=json", "https://ident.me"] {
+    for url in [
+        "https://api.ipify.org?format=json",
+        "https://ipv4.icanhazip.com",
+        "https://ipinfo.io/ip",
+        "https://ident.me",
+    ] {
         if let Ok(resp) = client.get(url).send().await {
             if let Ok(txt) = resp.text().await {
                 if let Ok(v) = serde_json::from_str::<Value>(&txt) {
-                    if let Some(ip) = v.get("ip").and_then(|x| x.as_str()) {
-                        return Ok(ip.to_owned());
+                    if let Some(ip) = v.get("ip").and_then(|x| x.as_str()).and_then(parse_public_ipv4) {
+                        return Ok(ip);
                     }
-                } else {
-                    let clean = txt.trim();
-                    if clean.parse::<std::net::IpAddr>().is_ok() {
-                        return Ok(clean.to_owned());
-                    }
+                } else if let Some(ip) = parse_public_ipv4(&txt) {
+                    return Ok(ip);
                 }
             }
         }

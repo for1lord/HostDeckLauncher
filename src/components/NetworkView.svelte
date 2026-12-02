@@ -6,12 +6,14 @@
 
   interface Props {
     lanIp: string;
+    wanIp?: string | null;
+    onNetworkUpdated?: (info: NetworkInfo) => void;
     servers: ServerEntry[];
     settings: LauncherSettings;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { lanIp, servers, settings, onToast }: Props = $props();
+  let { lanIp, wanIp = null, onNetworkUpdated, servers, settings, onToast }: Props = $props();
 
   let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let probePort = $state(25565);
@@ -22,10 +24,13 @@
 
   $effect(() => {
     const ip = lanIp;
+    const wip = wanIp;
     untrack(() => {
-      if (ip && net.lanIp === '127.0.0.1') {
-        net = { ...net, lanIp: ip };
-      }
+      net = {
+        ...net,
+        lanIp: ip && net.lanIp === '127.0.0.1' ? ip : net.lanIp,
+        wanIp: net.wanIp ?? wip,
+      };
     });
   });
 
@@ -64,6 +69,7 @@
     fetchingWan = true;
     try {
       net = await api.getNetworkInfo();
+      onNetworkUpdated?.(net);
     } catch (e) {
       onToast(String(e), 'err');
     } finally {

@@ -4,7 +4,7 @@
   import { ICONS } from '../lib/icons';
   import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
-  import type { InstalledMod, LauncherSettings, ServerEntry, ServerTab } from '../lib/types';
+  import type { InstalledMod, LauncherSettings, NetworkInfo, ServerEntry, ServerTab } from '../lib/types';
   import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
@@ -17,6 +17,8 @@
     activeTab: ServerTab;
     onSelectTab: (tab: ServerTab) => void;
     lanIp: string;
+    wanIp?: string | null;
+    onNetworkUpdated?: (info: NetworkInfo) => void;
     logs: string;
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
@@ -34,6 +36,8 @@
     activeTab,
     onSelectTab,
     lanIp,
+    wanIp = null,
+    onNetworkUpdated,
     logs,
     onClearLogs,
     onRefreshServer,
@@ -42,6 +46,8 @@
     onOpenCatalogForServer,
     onToast,
   }: Props = $props();
+
+  let primaryHost = $derived(wanIp || lanIp);
 
   let draft = $state<ServerEntry | null>(null);
   let draftDirty = $state(false);
@@ -358,10 +364,13 @@
 
   async function copyAddress() {
     if (!server) return;
-    const addr = `${lanIp}:${server.port}`;
+    const addr = `${primaryHost}:${server.port}`;
     try {
       await navigator.clipboard.writeText(addr);
-      onToast(`Скопировано: ${addr}`, 'ok');
+      onToast(
+        wanIp ? `Внешний WAN-адрес скопирован: ${addr}` : `WAN IP не определён — скопирован LAN: ${addr}`,
+        'ok'
+      );
     } catch {
       onToast(addr, 'info');
     }
@@ -401,7 +410,7 @@
   </div>
 
   {#if activeTab === 'network'}
-    <NetworkView {lanIp} servers={allServers} {settings} {onToast} />
+    <NetworkView {lanIp} {wanIp} {onNetworkUpdated} servers={allServers} {settings} {onToast} />
   {:else if activeTab === 'console'}
     <ServerConsolePanel
       {server}
@@ -527,8 +536,19 @@
           </div>
 
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <div class="ip-chip">
-              <span class="tnum">{lanIp}:{server.port}</span>
+            <div
+              class="ip-chip"
+              data-tip={wanIp
+                ? `Внешний адрес (WAN) для друзей из интернета. Локальный: ${lanIp}:${server.port}`
+                : `WAN IP не определён — показан локальный LAN (${lanIp}:${server.port})`}
+            >
+              <span
+                class="sz mono"
+                style="font-weight:700;color:{wanIp ? 'var(--semantic-success)' : 'var(--text-muted)'}"
+              >
+                {wanIp ? 'WAN' : 'LAN'}
+              </span>
+              <span class="tnum">{primaryHost}:{server.port}</span>
               <button type="button" onclick={copyAddress}>Копировать</button>
             </div>
             {#if server.cpuLimitCheck}

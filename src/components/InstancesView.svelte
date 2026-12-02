@@ -24,6 +24,7 @@
     dragHovering?: boolean;
     companionServer: ServerEntry | null;
     lanIp: string;
+    wanIp?: string | null;
     javas: JavaRuntime[];
     logs: string;
     onClearLogs: () => void;
@@ -46,6 +47,7 @@
     dragHovering = false,
     companionServer,
     lanIp,
+    wanIp = null,
     javas,
     logs,
     onClearLogs,
@@ -172,6 +174,9 @@
   let friendAddrOptions = $derived.by(() => {
     if (!companionServer) return [];
     const opts: { label: string; addr: string }[] = [];
+    if (wanIp) {
+      opts.push({ label: `WAN (${wanIp}:${companionServer.port})`, addr: `${wanIp}:${companionServer.port}` });
+    }
     for (const t of tunnels) {
       if (t.address) {
         opts.push({ label: `${t.name} (${t.address}:${companionServer.port})`, addr: `${t.address}:${companionServer.port}` });
@@ -735,7 +740,7 @@
             <div style="min-width:0">
               <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{companionServer.name}</div>
               <div class="sz mono" style="color:var(--text-muted);margin-top:2px">
-                {companionServer.core} {companionServer.mcVersion} • {lanIp}:{companionServer.port}
+                {companionServer.core} {companionServer.mcVersion} • {wanIp ? `WAN ${wanIp}` : `LAN ${lanIp}`}:{companionServer.port}
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
