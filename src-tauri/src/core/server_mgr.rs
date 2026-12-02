@@ -1230,7 +1230,7 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: String) {
 }
 
 /// Starts a localhost HTTP JSON endpoint (`127.0.0.1:<port>`) serving:
-/// - `GET /` for the optional Fabric Companion Mod inside Minecraft
+/// - `GET /` for the optional universal companion inside Minecraft
 /// - `GET /diag` & `POST /diag/reload|view/...` for HostDeck Launcher Inspector MCP checks.
 pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
     use tauri::Manager;

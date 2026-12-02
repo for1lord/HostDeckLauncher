@@ -30,7 +30,7 @@
     "active": true,
     "targets": "all",
     "resources": [
-      "resources/hostdeck-companion-fabric.jar"
+      "resources/hostdeck-companion.jar"
     ],
     "windows": {
       "nsis": {

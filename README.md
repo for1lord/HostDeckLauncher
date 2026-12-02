@@ -19,6 +19,7 @@
 ## Возможности
 
 - **Клиент и загрузчики**: Vanilla, Fabric, Quilt, NeoForge, Forge + автоподбор Temurin JDK (8 / 17 / 21 / 25).
+- **Встроенный мониторинг**: единый Java 8 companion для всех версий Minecraft — мод на Fabric/Quilt и Java-агент на Vanilla/Forge/NeoForge.
 - **Встроенный сервер для сборки**: Paper, Purpur, Vanilla, Fabric, NeoForge, Forge, перенос модов в 1 клик (без клиентских), лимит CPU (Job Object), консоль и ZIP-бэкапы.
 - **Каталог и сборки**: Modrinth (моды, сборки, шейдеры, ресурспаки, датапаки) + импорт/экспорт `.mrpack`, CurseForge `.zip` и Prism.
 - **Миры и аккаунты**: чтение NBT `level.dat`, перенос мира на сервер, Microsoft OAuth (`--ms-oauth`), оффлайн-профили и загрузка скинов.
@@ -40,3 +41,7 @@ npm.cmd install
 npm.cmd run check
 npm.cmd run tauri build
 ```
+
+Мониторинг собирается один раз под Java 8 и дальше работает на любой версии Minecraft:
+`companion-mod/build.ps1` (Windows) или `companion-mod/build.sh` (Linux/macOS).
+Подробности — в [`companion-mod/README.md`](companion-mod/README.md).

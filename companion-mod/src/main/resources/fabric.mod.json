@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "hostdeck-companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "HostDeck Companion",
-  "description": "Клиентский модуль-спутник HostDeck Launcher для отслеживания встроенных серверов.",
+  "description": "Клиентский модуль-спутник HostDeck Launcher для отслеживания встроенных серверов. Совместим со всеми версиями Minecraft и Java 8+.",
   "authors": ["HostDeck contributors"],
   "license": "MIT",
   "environment": "client",
@@ -13,6 +13,6 @@
     ]
   },
   "depends": {
-    "fabricloader": ">=0.15.0"
+    "fabricloader": "*"
   }
 }

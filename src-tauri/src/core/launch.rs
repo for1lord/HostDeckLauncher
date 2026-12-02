@@ -163,8 +163,9 @@ pub async fn launch_instance(
         }
     };
 
-    // Sync or remove optional companion mod jar
-    sync_companion_mod(&app, &dirs, &mc_dir, &inst);
+    // Prepare the optional universal companion: a normal mod on Fabric/Quilt and a JVM agent
+    // on Vanilla, Forge and NeoForge.
+    let companion_agent = prepare_companion_agent(&app, &dirs, &mc_dir, &inst);
 
     let cp_list = merge_dedup_classpath(&prep.classpath);
     // A missing classpath entry is silently ignored by the JVM and only shows up as a confusing
@@ -238,6 +239,11 @@ pub async fn launch_instance(
     ];
     if let Some(sid) = inst.companion_server_id {
         jvm.push(format!("-Dhostdeck.serverId={sid}"));
+    }
+    if let Some(ref jar) = companion_agent {
+        // A Java agent is loader-independent: it works on Vanilla, Fabric, Quilt, Forge and
+        // NeoForge, and on every Minecraft/Java version supported by the launcher.
+        jvm.push(format!("-javaagent:{}", jar.display()));
     }
     for tok in inst.jvm_args.split_whitespace() {
         jvm.push(tok.to_owned());
@@ -404,32 +410,121 @@ pub async fn launch_instance(
     Ok(())
 }
 
-fn sync_companion_mod(app: &AppHandle, dirs: &AppDirs, mc_dir: &Path, inst: &Instance) {
-    if inst.loader != LoaderKind::Fabric {
-        return;
-    }
-    let mods_dir = mc_dir.join("mods");
-    let dest = mods_dir.join("hostdeck-companion.jar");
-    if !inst.companion_mod_enabled {
-        let _ = fs::remove_file(dest);
-        return;
-    }
-    let _ = fs::create_dir_all(&mods_dir);
-    let mut candidates = vec![dirs.root.join("companion").join("hostdeck-companion-fabric.jar")];
+fn companion_search_dirs(app: &AppHandle, dirs: &AppDirs) -> Vec<PathBuf> {
+    let mut roots = vec![dirs.root.join("companion")];
     if let Ok(res_dir) = app.path().resource_dir() {
-        candidates.push(res_dir.join("hostdeck-companion-fabric.jar"));
-        candidates.push(res_dir.join("resources").join("hostdeck-companion-fabric.jar"));
+        roots.push(res_dir.clone());
+        roots.push(res_dir.join("resources"));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            candidates.push(parent.join("companion").join("hostdeck-companion-fabric.jar"));
-            candidates.push(parent.join("resources").join("hostdeck-companion-fabric.jar"));
+            roots.push(parent.join("companion"));
+            roots.push(parent.join("resources"));
         }
     }
-    for src in candidates {
-        if src.is_file() {
-            let _ = fs::copy(src, &dest);
-            break;
+    let mut unique = Vec::new();
+    for root in roots {
+        if !unique.contains(&root) {
+            unique.push(root);
+        }
+    }
+    unique
+}
+
+fn find_companion_file(app: &AppHandle, dirs: &AppDirs, file_name: &str) -> Option<PathBuf> {
+    companion_search_dirs(app, dirs)
+        .into_iter()
+        .map(|dir| dir.join(file_name))
+        .find(|path| path.is_file())
+}
+
+/// Prepares the optional companion and returns the JAR to pass via `-javaagent`.
+///
+/// The universal JAR is a regular client mod on Fabric/Quilt. For every other loader (and
+/// Vanilla) the launcher uses its JVM-agent entrypoint, so no Forge/NeoForge-specific build and
+/// no Minecraft classes are required. This also keeps the feature working on legacy Java 8
+/// versions of Minecraft.
+fn prepare_companion_agent(
+    app: &AppHandle,
+    dirs: &AppDirs,
+    mc_dir: &Path,
+    inst: &Instance,
+) -> Option<PathBuf> {
+    let mods_dir = mc_dir.join("mods");
+    let agent_dir = mc_dir.join("hostdeck");
+    let agent_jar = agent_dir.join("hostdeck-companion.jar");
+
+    // Remove artifacts from older launcher versions. Fabric/Quilt gets a fresh copy below;
+    // all other loaders use the agent path exclusively.
+    for name in ["hostdeck-companion.jar", "hostdeck-companion-fabric.jar"] {
+        let _ = fs::remove_file(mods_dir.join(name));
+    }
+
+    if !inst.companion_mod_enabled {
+        let _ = fs::remove_file(&agent_jar);
+        return None;
+    }
+
+    let universal_jar = find_companion_file(app, dirs, "hostdeck-companion.jar");
+
+    if matches!(&inst.loader, LoaderKind::Fabric | LoaderKind::Quilt) {
+        // Keep the companion visible in the in-game mod list on loaders that can run it as a mod.
+        // The legacy name is only a fallback for development checkouts made before the universal
+        // artifact existed; release bundles always contain hostdeck-companion.jar.
+        let mod_source = universal_jar
+            .clone()
+            .or_else(|| find_companion_file(app, dirs, "hostdeck-companion-fabric.jar"));
+        if let Some(src) = mod_source {
+            let _ = fs::create_dir_all(&mods_dir);
+            match fs::copy(&src, mods_dir.join("hostdeck-companion.jar")) {
+                Ok(_) => {
+                    // The Fabric/Quilt entrypoint starts the monitor; no agent is needed.
+                    let _ = fs::remove_file(&agent_jar);
+                    return None;
+                }
+                Err(e) => {
+                    append_instance_log(
+                        dirs,
+                        &inst.id,
+                        &format!("[HostDeck] Не удалось установить companion-мод: {e}"),
+                    );
+                }
+            }
+        }
+    }
+
+    let Some(src) = universal_jar else {
+        append_instance_log(
+            dirs,
+            &inst.id,
+            "[HostDeck] hostdeck-companion.jar не найден — встроенный мониторинг отключён",
+        );
+        return None;
+    };
+
+    if let Err(e) = fs::create_dir_all(&agent_dir) {
+        append_instance_log(
+            dirs,
+            &inst.id,
+            &format!("[HostDeck] Не удалось подготовить companion-агент: {e}"),
+        );
+        return Some(src);
+    }
+    if src == agent_jar {
+        return Some(agent_jar);
+    }
+    match fs::copy(&src, &agent_jar) {
+        Ok(_) => Some(agent_jar),
+        Err(e) => {
+            append_instance_log(
+                dirs,
+                &inst.id,
+                &format!(
+                    "[HostDeck] Не удалось скопировать companion-агент ({e}); запуск из {}",
+                    src.display()
+                ),
+            );
+            Some(src)
         }
     }
 }
