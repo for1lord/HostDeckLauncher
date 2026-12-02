@@ -3,7 +3,7 @@
   "id": "hostdeck-companion",
   "version": "0.1.0",
   "name": "HostDeck Companion",
-  "description": "Clean-room HostDeck Launcher companion telemetry client for built-in servers.",
+  "description": "Клиентский модуль-спутник HostDeck Launcher для отслеживания встроенных серверов.",
   "authors": ["HostDeck contributors"],
   "license": "MIT",
   "environment": "client",
