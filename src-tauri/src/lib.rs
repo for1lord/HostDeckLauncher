@@ -18,7 +18,8 @@ use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosi
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
 use crate::core::importers::{
     clone_instance, copy_profile_template, export_instance_mrpack_with_server,
-    import_archive_as_instance, save_instance_icon_bytes, set_instance_icon_file, ImportReport,
+    import_archive_as_instance, prepare_instance_shortcut_ico, save_instance_icon_bytes,
+    set_instance_icon_file, ImportReport,
 };
 use crate::core::sys_win::create_desktop_shortcut;
 use crate::core::java::{discover_javas, install_temurin_java};
@@ -515,7 +516,10 @@ fn create_desktop_shortcut_cmd(
     if let Some(sid) = quick_play_server_id {
         args.push_str(&format!(" --quick-play {sid}"));
     }
-    let lnk = create_desktop_shortcut(&inst.name, &exe, &args, &work_dir, None)?;
+    let ico_pair = prepare_instance_shortcut_ico(&st.dirs, &inst);
+    let ico_dst = ico_pair.as_ref().map(|(p, _)| p.as_path());
+    let ico_src = ico_pair.as_ref().and_then(|(_, s)| s.as_deref());
+    let lnk = create_desktop_shortcut(&inst.name, &exe, &args, &work_dir, ico_dst, ico_src)?;
     Ok(lnk.to_string_lossy().into_owned())
 }
 
@@ -2385,6 +2389,59 @@ mod tests {
         std::fs::create_dir_all(&dst_tpl).unwrap();
         assert_eq!(copy_profile_template(&dirs, "src-pack", "fresh-pack", true, true).unwrap(), 2);
         assert_eq!(std::fs::read_to_string(dst_tpl.join("options.txt")).unwrap(), "fov:90.0");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn shortcut_ico_uses_instance_icon_without_hardcode() {
+        use crate::core::dirs::AppDirs;
+        use crate::core::importers::{png_bytes_to_ico, prepare_instance_shortcut_ico};
+        use crate::models::{Instance, LoaderKind};
+
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+
+        let ico = png_bytes_to_ico(png_1x1).expect("valid 1x1 PNG converts to ICO");
+        assert_eq!(&ico[0..6], &[0, 0, 1, 0, 1, 0]);
+        assert_eq!(ico[6], 1);
+        assert_eq!(ico[7], 1);
+
+        let tmp = std::env::temp_dir().join(format!("hd-test-ico-{}", uuid::Uuid::new_v4().simple()));
+        let dirs = AppDirs::resolve(Some(&tmp));
+        let mut inst = Instance {
+            id: "demo-pack".into(),
+            name: "Demo".into(),
+            mc_version: "1.20.1".into(),
+            loader: LoaderKind::Quilt,
+            loader_version: None,
+            ram_mb: 4096,
+            jvm_args: String::new(),
+            width: 1280,
+            height: 720,
+            cpu_limit: 90,
+            java_path: None,
+            companion_server_id: None,
+            companion_mod_enabled: false,
+            status: "stopped".into(),
+            last_played: None,
+            play_time_sec: 0,
+            icon: None,
+        };
+        assert!(prepare_instance_shortcut_ico(&dirs, &inst).is_none());
+
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(png_1x1);
+        inst.icon = Some(format!("data:image/png;base64,{b64}"));
+        let (ico_path, raw_src) = prepare_instance_shortcut_ico(&dirs, &inst).expect("builds ico from instance icon");
+        assert!(raw_src.is_none());
+        assert!(ico_path.is_file());
+        assert_eq!(&std::fs::read(&ico_path).unwrap()[0..6], &[0, 0, 1, 0, 1, 0]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

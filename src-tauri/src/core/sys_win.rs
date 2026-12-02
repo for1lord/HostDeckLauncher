@@ -218,6 +218,11 @@ mod imp {
         fn GetAdaptersInfo(adapter_info: *mut IpAdapterInfo, size_pointer: *mut Dword) -> Dword;
     }
 
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHChangeNotify(event_id: i32, flags: Dword, item1: *const c_void, item2: *const c_void);
+    }
+
     const HKEY_CURRENT_USER: isize = (-2147483647i32) as isize;
     const HKEY_LOCAL_MACHINE: isize = (-2147483646i32) as isize;
     const KEY_READ: Dword = 0x20019;
@@ -706,6 +711,7 @@ mod imp {
         args: &str,
         work_dir: &std::path::Path,
         icon_path: Option<&std::path::Path>,
+        convert_src_path: Option<&std::path::Path>,
     ) -> Result<PathBuf, String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -725,25 +731,60 @@ mod imp {
         let _ = std::fs::create_dir_all(&desktop);
         let lnk_path = desktop.join(format!("{final_name}.lnk"));
 
-        let icon_loc = icon_path
-            .filter(|p| {
-                p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "ico" | "exe" | "dll"))
-                        .unwrap_or(false)
-            })
-            .unwrap_or(target_exe);
-
         let ps_script = r#"
+$ErrorActionPreference = 'Stop'
+$chosenIcon = $env:HD_LNK_TARGET
+if ($env:HD_ICO_SRC -and (Test-Path -LiteralPath $env:HD_ICO_SRC) -and $env:HD_ICO_DST -and -not (Test-Path -LiteralPath $env:HD_ICO_DST)) {
+  try {
+    Add-Type -AssemblyName PresentationCore
+    $srcBytes = [System.IO.File]::ReadAllBytes($env:HD_ICO_SRC)
+    $ms = New-Object System.IO.MemoryStream(, $srcBytes)
+    $dec = [System.Windows.Media.Imaging.BitmapDecoder]::Create($ms, [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat, [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+    $frame = $dec.Frames[0]
+    $maxDim = [Math]::Max($frame.PixelWidth, $frame.PixelHeight)
+    $targetFrame = $frame
+    if ($maxDim -gt 256) {
+      $scale = 256.0 / [double]$maxDim
+      $tb = New-Object System.Windows.Media.Imaging.TransformedBitmap($frame, (New-Object System.Windows.Media.ScaleTransform($scale, $scale)))
+      $targetFrame = [System.Windows.Media.Imaging.BitmapFrame]::Create($tb)
+    }
+    $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+    $enc.Frames.Add($targetFrame)
+    $pngStream = New-Object System.IO.MemoryStream
+    $enc.Save($pngStream)
+    $pngBytes = $pngStream.ToArray()
+    $pw = [Math]::Min(256, [Math]::Max(1, [int]$targetFrame.PixelWidth))
+    $ph = [Math]::Min(256, [Math]::Max(1, [int]$targetFrame.PixelHeight))
+    $fs = [System.IO.File]::Create($env:HD_ICO_DST)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+    $bw.Write([UInt16]0); $bw.Write([UInt16]1); $bw.Write([UInt16]1)
+    $bw.Write([byte]($(if ($pw -ge 256) { 0 } else { $pw })))
+    $bw.Write([byte]($(if ($ph -ge 256) { 0 } else { $ph })))
+    $bw.Write([byte]0); $bw.Write([byte]0)
+    $bw.Write([UInt16]1); $bw.Write([UInt16]32)
+    $bw.Write([UInt32]$pngBytes.Length); $bw.Write([UInt32]22)
+    $bw.Write($pngBytes)
+    $bw.Close(); $fs.Close()
+  } catch { }
+}
+if ($env:HD_ICO_DST -and (Test-Path -LiteralPath $env:HD_ICO_DST)) {
+  $chosenIcon = $env:HD_ICO_DST
+}
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($env:HD_LNK_PATH)
 $sc.TargetPath = $env:HD_LNK_TARGET
 $sc.Arguments = $env:HD_LNK_ARGS
 $sc.WorkingDirectory = $env:HD_LNK_WORKDIR
-$sc.IconLocation = $env:HD_LNK_ICON
+$sc.IconLocation = $chosenIcon
 $sc.Save()
 "#;
+
+        let ico_dst_str = icon_path
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ico_src_str = convert_src_path
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
 
         let status = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
@@ -751,7 +792,8 @@ $sc.Save()
             .env("HD_LNK_TARGET", target_exe)
             .env("HD_LNK_ARGS", args)
             .env("HD_LNK_WORKDIR", work_dir)
-            .env("HD_LNK_ICON", icon_loc)
+            .env("HD_ICO_DST", &ico_dst_str)
+            .env("HD_ICO_SRC", &ico_src_str)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("Не удалось запустить PowerShell: {e}"))?;
@@ -760,6 +802,8 @@ $sc.Save()
             let err = String::from_utf8_lossy(&status.stderr);
             return Err(format!("Ошибка создания ярлыка: {}", err.trim()));
         }
+        // Prompt Explorer to refresh shortcut icon thumbnail without requiring manual F5.
+        unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null(), std::ptr::null()) };
         Ok(lnk_path)
     }
 }
@@ -790,6 +834,7 @@ mod imp {
         _args: &str,
         _work_dir: &Path,
         _icon_path: Option<&Path>,
+        _convert_src_path: Option<&Path>,
     ) -> Result<PathBuf, String> {
         Err("Ярлыки рабочего стола поддерживаются только на Windows".to_owned())
     }

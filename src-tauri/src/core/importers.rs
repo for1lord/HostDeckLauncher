@@ -282,6 +282,14 @@ pub fn set_instance_icon_file(
 ) -> Result<(), String> {
     let inst_dir = dirs.instance_dir(&inst.id);
     let target = inst_dir.join("icon.img");
+    if let Ok(rd) = fs::read_dir(&inst_dir) {
+        for ent in rd.flatten() {
+            let nm = ent.file_name().to_string_lossy().into_owned();
+            if nm.starts_with("shortcut-") && nm.ends_with(".ico") {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
     let Some(src) = src_path else {
         let _ = fs::remove_file(&target);
         inst.icon = None;
@@ -300,6 +308,102 @@ pub fn set_instance_icon_file(
     fs::write(&target, &bytes).map_err(|e| e.to_string())?;
     inst.icon = Some(data_url);
     Ok(())
+}
+
+/// Wraps a `<= 256x256` PNG into a valid Vista+ Windows `.ico` container.
+pub fn png_bytes_to_ico(png_bytes: &[u8]) -> Option<Vec<u8>> {
+    if !png_bytes.starts_with(b"\x89PNG\r\n\x1a\n") || png_bytes.len() < 24 {
+        return None;
+    }
+    if &png_bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([png_bytes[16], png_bytes[17], png_bytes[18], png_bytes[19]]);
+    let h = u32::from_be_bytes([png_bytes[20], png_bytes[21], png_bytes[22], png_bytes[23]]);
+    if w == 0 || h == 0 || w > 256 || h > 256 {
+        return None;
+    }
+    let len_u32 = u32::try_from(png_bytes.len()).ok()?;
+
+    let mut ico = Vec::with_capacity(22 + png_bytes.len());
+    ico.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    ico.extend_from_slice(&1u16.to_le_bytes()); // type = ICO
+    ico.extend_from_slice(&1u16.to_le_bytes()); // count = 1
+
+    ico.push(if w >= 256 { 0 } else { w as u8 });
+    ico.push(if h >= 256 { 0 } else { h as u8 });
+    ico.push(0); // color count
+    ico.push(0); // reserved
+    ico.extend_from_slice(&1u16.to_le_bytes()); // planes
+    ico.extend_from_slice(&32u16.to_le_bytes()); // bpp
+    ico.extend_from_slice(&len_u32.to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes()); // offset (6 + 16)
+    ico.extend_from_slice(png_bytes);
+    Some(ico)
+}
+
+fn decode_data_url_image(data_url: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let rest = data_url.strip_prefix("data:image/")?;
+    let (_, b64) = rest.split_once(";base64,")?;
+    base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()
+}
+
+/// Resolves the profile's own icon into `(ico_path, optional_raw_image_to_convert)` without any hardcoded fallback.
+pub fn prepare_instance_shortcut_ico(
+    dirs: &AppDirs,
+    inst: &Instance,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    use sha1::{Digest, Sha1};
+
+    let inst_dir = dirs.instance_dir(&inst.id);
+    let icon_img = inst_dir.join("icon.img");
+    let mc_icon = dirs.instance_mc_dir(&inst.id).join("icon.png");
+
+    let (bytes, raw_file) = if icon_img.is_file() {
+        (fs::read(&icon_img).ok()?, icon_img)
+    } else if let Some(raw_bytes) = inst.icon.as_deref().and_then(decode_data_url_image) {
+        let _ = fs::create_dir_all(&inst_dir);
+        let _ = fs::write(&icon_img, &raw_bytes);
+        (raw_bytes, icon_img)
+    } else if mc_icon.is_file() {
+        (fs::read(&mc_icon).ok()?, mc_icon)
+    } else {
+        return None;
+    };
+
+    if detect_image_mime(&bytes).is_none() {
+        return None;
+    }
+
+    let mut hasher = Sha1::new();
+    hasher.update(&bytes);
+    let hex = format!("{:x}", hasher.finalize());
+    let short_hash = &hex[..8.min(hex.len())];
+    let ico_name = format!("shortcut-{short_hash}.ico");
+    let ico_path = inst_dir.join(&ico_name);
+
+    if let Ok(rd) = fs::read_dir(&inst_dir) {
+        for ent in rd.flatten() {
+            let nm = ent.file_name().to_string_lossy().into_owned();
+            if nm.starts_with("shortcut-") && nm.ends_with(".ico") && nm != ico_name {
+                let _ = fs::remove_file(ent.path());
+            }
+        }
+    }
+
+    if ico_path.is_file() {
+        return Some((ico_path, None));
+    }
+
+    if let Some(ico_bytes) = png_bytes_to_ico(&bytes) {
+        if fs::write(&ico_path, ico_bytes).is_ok() {
+            return Some((ico_path, None));
+        }
+    }
+
+    // Large PNG (>256px), JPEG, WEBP, or GIF -> convert cleanly via OS decoder into `ico_path`.
+    Some((ico_path, Some(raw_file)))
 }
 
 /// Encodes a minimal valid uncompressed Minecraft `servers.dat` NBT compound with one server entry.
