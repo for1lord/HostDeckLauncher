@@ -440,12 +440,27 @@ async fn import_curseforge_zip(
                         let Some(cv) = parse_cf_file(fval) else {
                             continue;
                         };
-                        if cv.url.is_empty() {
-                            warnings.push(format!(
-                                "{}: автор отключил скачивание через сторонние лаунчеры на CurseForge",
-                                cv.file_name
-                            ));
-                            continue;
+                        let mut download_url = cv.url.clone();
+                        let mut file_sha1 = cv.sha1.clone();
+                        if download_url.is_empty() {
+                            if let Some((mr_url, mr_sha1)) = resolve_modrinth_fallback(
+                                &client,
+                                fval,
+                                &cv.file_name,
+                                &mc_ver,
+                                loader.as_str(),
+                            )
+                            .await
+                            {
+                                download_url = mr_url;
+                                file_sha1 = mr_sha1;
+                            } else {
+                                warnings.push(format!(
+                                    "{}: автор отключил скачивание на CurseForge и файл не найден на Modrinth",
+                                    cv.file_name
+                                ));
+                                continue;
+                            }
                         }
                         let safe_fname = sanitize_filename(&cv.file_name);
                         let sub = classify_cf_pack_file(fval, &safe_fname);
@@ -462,7 +477,7 @@ async fn import_curseforge_zip(
                                 ..Default::default()
                             },
                         );
-                        dl_items.push((cv.url, dst, cv.sha1, cv.file_name));
+                        dl_items.push((download_url, dst, file_sha1, cv.file_name));
                     }
 
                     let total = dl_items.len() as u64;
@@ -668,4 +683,89 @@ fn import_prism_zip(
         downloaded_files: copied,
         skipped_warnings: Vec::new(),
     })
+}
+
+async fn resolve_modrinth_fallback(
+    client: &reqwest::Client,
+    fval: &Value,
+    file_name: &str,
+    mc_version: &str,
+    loader: &str,
+) -> Option<(String, Option<String>)> {
+    let pick_file = |files_parent: &Value| -> Option<(String, Option<String>)> {
+        let files = files_parent.get("files").and_then(|f| f.as_array())?;
+        let primary = files
+            .iter()
+            .find(|f| f.get("primary").and_then(|b| b.as_bool()) == Some(true))
+            .or_else(|| files.first())?;
+        let url = primary.get("url").and_then(|u| u.as_str())?.to_owned();
+        let sha1 = primary
+            .pointer("/hashes/sha1")
+            .and_then(|s| s.as_str())
+            .map(str::to_owned);
+        Some((url, sha1))
+    };
+
+    // 1. Try exact SHA-1 lookup on Modrinth
+    if let Some(hashes) = fval.get("hashes").and_then(|h| h.as_array()) {
+        for h in hashes {
+            if h.get("algo").and_then(|a| a.as_u64()) == Some(1) {
+                if let Some(sha1) = h.get("value").and_then(|v| v.as_str()) {
+                    let url = format!("https://api.modrinth.com/v2/version_file/{sha1}?algorithm=sha1");
+                    if let Ok(resp) = client.get(&url).send().await {
+                        if resp.status().is_success() {
+                            if let Ok(v) = resp.json::<Value>().await {
+                                if let Some(found) = pick_file(&v) {
+                                    return Some(found);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: search Modrinth by cleaned mod name + MC version + loader
+    let stem = file_name
+        .strip_suffix(".jar")
+        .unwrap_or(file_name)
+        .split(['-', '_'])
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if stem.trim().is_empty() {
+        return None;
+    }
+    let facets = if loader.is_empty() || loader == "vanilla" {
+        format!(r#"[["versions:{mc_version}"]]"#)
+    } else {
+        format!(r#"[["versions:{mc_version}"],["categories:{loader}"]]"#)
+    };
+    let resp = client
+        .get("https://api.modrinth.com/v2/search")
+        .query(&[("query", stem.as_str()), ("limit", "1"), ("facets", facets.as_str())])
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let search_json: Value = resp.json().await.ok()?;
+    let project_id = search_json.pointer("/hits/0/project_id")?.as_str()?;
+
+    let mut ver_req = client.get(format!("https://api.modrinth.com/v2/project/{project_id}/version"));
+    let gv = format!(r#"["{mc_version}"]"#);
+    if !loader.is_empty() && loader != "vanilla" {
+        let ld = format!(r#"["{loader}"]"#);
+        ver_req = ver_req.query(&[("game_versions", gv.as_str()), ("loaders", ld.as_str())]);
+    } else {
+        ver_req = ver_req.query(&[("game_versions", gv.as_str())]);
+    }
+    let ver_resp = ver_req.send().await.ok()?;
+    if !ver_resp.status().is_success() {
+        return None;
+    }
+    let versions: Value = ver_resp.json().await.ok()?;
+    versions.as_array().and_then(|arr| arr.first()).and_then(pick_file)
 }
