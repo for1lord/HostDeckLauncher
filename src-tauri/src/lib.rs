@@ -12,8 +12,9 @@ use crate::core::catalog::{
     import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
     list_installed_content_with_cache, load_pending_cf, sanitize_filename, save_pending_cf,
     search_curseforge, search_modrinth, set_content_enabled_batch, set_mod_side_override,
-    toggle_installed_file, CatalogHit, CatalogVersion, CollectPendingResp, PendingCfFile,
+    toggle_installed_file, CatalogHit, CatalogInstallReport, CatalogVersion, CollectPendingResp, PendingCfFile,
 };
+use crate::core::catalog_progress::CatalogProgress;
 use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
 use crate::core::importers::{
@@ -27,7 +28,7 @@ use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
 use crate::core::loaders::{
     install_server_core, list_loader_versions, list_server_versions, LoaderVersionItem,
 };
-use crate::core::mc_meta::{download_file_verified, fetch_version_manifest, McVersionItem};
+use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
     detect_tunnels, lan_ip, open_external_path_or_url, probe_port_with_wan, read_server_log,
     read_server_properties_map, save_server_properties_map, spawn_companion_ipc_server, wan_ip,
@@ -48,6 +49,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use tauri::ipc::JavaScriptChannelId;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -795,6 +797,7 @@ async fn import_modpack_cmd(
         def_ram,
         def_cpu,
         Some(cf_key.as_str()),
+        &CatalogProgress::default(),
     )
     .await?;
     let mut list = st.instances.lock().unwrap();
@@ -807,6 +810,8 @@ async fn import_modpack_cmd(
 #[tauri::command]
 async fn install_modpack_from_catalog(
     app: AppHandle,
+    webview: tauri::Webview,
+    on_progress: Option<JavaScriptChannelId>,
     st: State<'_, AppState>,
     source: Option<String>,
     project_id: String,
@@ -815,6 +820,7 @@ async fn install_modpack_from_catalog(
     mc_version: Option<String>,
     icon_url: Option<String>,
 ) -> Result<ImportReport, String> {
+    let progress = CatalogProgress::new(webview, on_progress);
     let (def_ram, def_cpu) = {
         let s = st.settings.lock().unwrap();
         (s.default_ram_mb, s.default_cpu_limit)
@@ -866,8 +872,9 @@ async fn install_modpack_from_catalog(
         .dirs
         .cache
         .join(format!("modpack-{}", sanitize_filename(&chosen.file_name)));
-    download_file_verified(&client, &chosen.url, &archive, chosen.sha1.as_deref()).await?;
+    progress.download(&client, &chosen.url, &archive, chosen.sha1.as_deref()).await?;
 
+    progress.importing();
     let mut report = import_archive_as_instance(
         Some(&app),
         &st.dirs,
@@ -876,6 +883,7 @@ async fn install_modpack_from_catalog(
         def_ram,
         def_cpu,
         Some(cf_key.as_str()),
+        &progress,
     )
     .await?;
 
@@ -1013,6 +1021,8 @@ async fn get_catalog_versions(
 
 #[tauri::command]
 async fn install_catalog_item(
+    webview: tauri::Webview,
+    on_progress: Option<JavaScriptChannelId>,
     st: State<'_, AppState>,
     source: Option<String>,
     target_kind: String, // "instance" | "server"
@@ -1022,7 +1032,8 @@ async fn install_catalog_item(
     version_id: Option<String>,
     loader: Option<String>,
     mc_version: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<CatalogInstallReport, String> {
+    let progress = CatalogProgress::new(webview, on_progress);
     let root = if target_kind == "server" {
         let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
         st.dirs.server_dir(sid)
@@ -1040,6 +1051,7 @@ async fn install_catalog_item(
             loader.as_deref(),
             mc_version.as_deref(),
             true,
+            &progress,
         )
         .await
     } else {
@@ -1052,6 +1064,7 @@ async fn install_catalog_item(
             loader.as_deref(),
             mc_version.as_deref(),
             true,
+            &progress,
         )
         .await
     }

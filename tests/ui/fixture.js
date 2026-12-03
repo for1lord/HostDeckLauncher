@@ -32,7 +32,11 @@ const handlers = {
 const calls = [], pending = {}, unexpected = [];
 const hold = (cmd) => {
   pending[cmd] = [];
-  handlers[cmd] = () => new Promise((resolve, reject) => pending[cmd].push({ resolve, reject }));
+  handlers[cmd] = (args) => new Promise((resolve, reject) => {
+    let index = 0;
+    pending[cmd].push({ resolve, reject, progress: (message) =>
+      window.__TAURI_INTERNALS__.runCallback(args.onProgress.id, { index: index++, message }) });
+  });
 };
 window.fixture = { boot, hit, defaults, handlers, calls, hold, pending, unexpected, emit };
 window.configureFixture?.(window.fixture);

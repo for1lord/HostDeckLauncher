@@ -1,6 +1,6 @@
+use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::AppDirs;
 use crate::core::fs_ops::sha1_file;
-use crate::core::mc_meta::download_file_verified;
 use crate::models::InstalledMod;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -244,6 +244,13 @@ fn parse_version_obj(v: Value) -> Option<CatalogVersion> {
     })
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogInstallReport {
+    pub installed_files: Vec<String>,
+    pub skipped_warnings: Vec<String>,
+}
+
 pub async fn install_modrinth_item(
     _dirs: &AppDirs,
     target_root: &Path,
@@ -253,7 +260,8 @@ pub async fn install_modrinth_item(
     loader: Option<&str>,
     mc_ver: Option<&str>,
     install_deps: bool,
-) -> Result<Vec<String>, String> {
+    progress: &CatalogProgress,
+) -> Result<CatalogInstallReport, String> {
     if project_type == "modpack" {
         return Err("Сборка скачивается как отдельный профиль — используйте «Скачать сборку» в каталоге".to_owned());
     }
@@ -266,7 +274,7 @@ pub async fn install_modrinth_item(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut installed_files = Vec::new();
+    let mut report = CatalogInstallReport::default();
     let mut visited: HashSet<String> = HashSet::new();
     let mut meta = load_content_meta(target_root);
 
@@ -280,13 +288,14 @@ pub async fn install_modrinth_item(
         mc_ver,
         install_deps,
         &mut visited,
-        &mut installed_files,
+        &mut report,
+        progress,
         &mut meta,
     )
     .await?;
 
     save_content_meta(target_root, &meta);
-    Ok(installed_files)
+    Ok(report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -300,7 +309,8 @@ async fn install_recursive(
     mc_ver: Option<&str>,
     install_deps: bool,
     visited: &mut HashSet<String>,
-    installed_files: &mut Vec<String>,
+    report: &mut CatalogInstallReport,
+    progress: &CatalogProgress,
     meta: &mut HashMap<String, InstalledModMeta>,
 ) -> Result<(), String> {
     if !visited.insert(proj.to_owned()) {
@@ -329,8 +339,8 @@ async fn install_recursive(
 
     let safe_fname = sanitize_filename(&chosen_ver.file_name);
     let dest_path = dest_dir.join(&safe_fname);
-    download_file_verified(client, &chosen_ver.url, &dest_path, chosen_ver.sha1.as_deref()).await?;
-    installed_files.push(safe_fname.clone());
+    progress.download(client, &chosen_ver.url, &dest_path, chosen_ver.sha1.as_deref()).await?;
+    report.installed_files.push(safe_fname.clone());
 
     meta.insert(
         safe_fname.clone(),
@@ -353,7 +363,8 @@ async fn install_recursive(
                 continue;
             }
             if let Some(ref dproj) = dep.project_id {
-                let _ = Box::pin(install_recursive(
+                progress.dependency(dproj);
+                if let Err(e) = Box::pin(install_recursive(
                     client,
                     _target_root,
                     dest_dir,
@@ -363,10 +374,16 @@ async fn install_recursive(
                     mc_ver,
                     false,
                     visited,
-                    installed_files,
+                    report,
+                    progress,
                     meta,
                 ))
-                .await;
+                .await
+                {
+                    report.skipped_warnings.push(format!("Зависимость {dproj}: {e}"));
+                }
+            } else {
+                report.skipped_warnings.push("У обязательной зависимости не указан проект".to_owned());
             }
         }
     }
@@ -1178,7 +1195,8 @@ pub async fn install_curseforge_item(
     loader: Option<&str>,
     mc_ver: Option<&str>,
     install_deps: bool,
-) -> Result<Vec<String>, String> {
+    progress: &CatalogProgress,
+) -> Result<CatalogInstallReport, String> {
     let key = require_cf_key(api_key)?;
     if project_type == "modpack" {
         return Err("Сборка скачивается как отдельный профиль — используйте «Скачать сборку» в каталоге".to_owned());
@@ -1192,7 +1210,7 @@ pub async fn install_curseforge_item(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut installed_files = Vec::new();
+    let mut report = CatalogInstallReport::default();
     let mut visited: HashSet<String> = HashSet::new();
     let mut meta = load_content_meta(target_root);
 
@@ -1207,13 +1225,14 @@ pub async fn install_curseforge_item(
         mc_ver,
         install_deps,
         &mut visited,
-        &mut installed_files,
+        &mut report,
+        progress,
         &mut meta,
     )
     .await?;
 
     save_content_meta(target_root, &meta);
-    Ok(installed_files)
+    Ok(report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1228,7 +1247,8 @@ async fn install_cf_recursive(
     mc_ver: Option<&str>,
     install_deps: bool,
     visited: &mut HashSet<String>,
-    installed_files: &mut Vec<String>,
+    report: &mut CatalogInstallReport,
+    progress: &CatalogProgress,
     meta: &mut HashMap<String, InstalledModMeta>,
 ) -> Result<(), String> {
     if !visited.insert(mod_id.to_owned()) {
@@ -1322,10 +1342,10 @@ async fn install_cf_recursive(
         }
     }
     let dest_path = dest_dir.join(&final_fname);
-    download_file_verified(client, &download_url, &dest_path, download_sha1.as_deref())
+    progress.download(client, &download_url, &dest_path, download_sha1.as_deref())
         .await
         .map_err(|e| format!("Не удалось скачать {mod_title}: {e}"))?;
-    installed_files.push(final_fname.clone());
+    report.installed_files.push(final_fname.clone());
 
     meta.insert(
         final_fname,
@@ -1348,7 +1368,8 @@ async fn install_cf_recursive(
                 continue;
             }
             if let Some(ref dproj) = dep.project_id {
-                let _ = Box::pin(install_cf_recursive(
+                progress.dependency(dproj);
+                if let Err(e) = Box::pin(install_cf_recursive(
                     client,
                     api_key,
                     dest_dir,
@@ -1359,10 +1380,16 @@ async fn install_cf_recursive(
                     mc_ver,
                     false,
                     visited,
-                    installed_files,
+                    report,
+                    progress,
                     meta,
                 ))
-                .await;
+                .await
+                {
+                    report.skipped_warnings.push(format!("Зависимость {dproj}: {e}"));
+                }
+            } else {
+                report.skipped_warnings.push("У обязательной зависимости не указан проект".to_owned());
             }
         }
     }

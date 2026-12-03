@@ -232,6 +232,20 @@ export interface CatalogVersion {
   dependencies: ModDependency[];
 }
 
+// Messages belong to the IPC channel of a single catalog install. File totals
+// are response-body bytes (null for unknown length); pack totals count files.
+export type CatalogTransfer =
+  | { kind: 'file'; file: string; stage: 'checking' | 'saving' }
+  | { kind: 'file'; file: string; stage: 'downloading'; received: number; total: number | null }
+  | { kind: 'dependency'; project: string }
+  | { kind: 'importing' }
+  | { kind: 'packFiles'; processed: number; total: number };
+
+export interface CatalogInstallReport {
+  installedFiles: string[];
+  skippedWarnings: string[];
+}
+
 export interface ImportReport {
   instance: Instance;
   downloadedFiles: number;

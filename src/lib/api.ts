@@ -1,11 +1,13 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   Account,
   BackupResp,
   BootstrapData,
   CatalogHit,
+  CatalogInstallReport,
   CatalogSource,
+  CatalogTransfer,
   CatalogVersion,
   CollectPendingResp,
   CompanionSyncResp,
@@ -138,6 +140,11 @@ async function call<T>(cmd: string, args?: Record<string, unknown>, fallback?: (
   return invoke<T>(cmd, args);
 }
 
+type OnCatalogProgress = (event: CatalogTransfer) => void;
+function catalogChannel(handler?: OnCatalogProgress) {
+  return handler && isTauriEnv() ? new Channel<CatalogTransfer>(handler) : null;
+}
+
 export const api = {
   getBootstrap: () => call<BootstrapData>('get_bootstrap', undefined, previewBootstrap),
 
@@ -254,8 +261,9 @@ export const api = {
     loader?: string | null;
     mcVersion?: string | null;
     iconUrl?: string | null;
-  }) =>
+  }, onProgress?: OnCatalogProgress) =>
     call<ImportReport>('install_modpack_from_catalog', {
+      onProgress: catalogChannel(onProgress),
       source: params.source || 'modrinth',
       projectId: params.projectId,
       versionId: params.versionId || null,
@@ -328,8 +336,9 @@ export const api = {
     versionId?: string | null;
     loader?: string | null;
     mcVersion?: string | null;
-  }) =>
-    call<string[]>('install_catalog_item', {
+  }, onProgress?: OnCatalogProgress) =>
+    call<CatalogInstallReport>('install_catalog_item', {
+      onProgress: catalogChannel(onProgress),
       source: params.source || 'modrinth',
       targetKind: params.targetKind,
       targetId: params.targetId,

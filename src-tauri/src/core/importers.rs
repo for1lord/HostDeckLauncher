@@ -4,6 +4,7 @@ use crate::core::catalog::{
     load_content_meta, parse_cf_file, resolve_github_release_fallback, resolve_modrinth_fallback,
     sanitize_filename, save_content_meta, save_pending_cf, InstalledModMeta, PendingCfFile,
 };
+use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
 use crate::core::java::emit_progress;
@@ -73,13 +74,14 @@ pub async fn import_archive_as_instance(
     default_ram_mb: u32,
     default_cpu_limit: u32,
     curseforge_api_key: Option<&str>,
+    progress: &CatalogProgress,
 ) -> Result<ImportReport, String> {
     let f = File::open(archive_path).map_err(|e| format!("Не открыть архив: {e}"))?;
     let mut za = ZipArchive::new(f).map_err(|e| format!("Некорректный ZIP/MRPACK: {e}"))?;
 
     if za.by_name("modrinth.index.json").is_ok() {
         drop(za);
-        return import_mrpack(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit).await;
+        return import_mrpack(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit, progress).await;
     }
     if za.by_name("manifest.json").is_ok() {
         drop(za);
@@ -91,6 +93,7 @@ pub async fn import_archive_as_instance(
             default_ram_mb,
             default_cpu_limit,
             curseforge_api_key,
+            progress,
         )
         .await;
     }
@@ -109,6 +112,7 @@ async fn import_mrpack(
     custom_name: Option<&str>,
     default_ram_mb: u32,
     default_cpu_limit: u32,
+    progress: &CatalogProgress,
 ) -> Result<ImportReport, String> {
     let f = File::open(mrpack_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -196,6 +200,7 @@ async fn import_mrpack(
     }
 
     let total = dl_items.len() as u64;
+    progress.pack_files(0, total);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let mut warnings = Vec::new();
     let results: Vec<Result<(), String>> = stream::iter(dl_items)
@@ -205,6 +210,7 @@ async fn import_mrpack(
             async move {
                 let r = download_file_verified(c, &url, &dst, sha1.as_deref()).await;
                 let cur = d.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                progress.pack_files(cur, total);
                 if cur % 5 == 0 || cur == total {
                     emit_progress(app, "mrpack", &format!("Модпак: {cur}/{total}"), cur, total, false, None);
                 }
@@ -649,6 +655,7 @@ async fn import_curseforge_zip(
     default_ram_mb: u32,
     default_cpu_limit: u32,
     curseforge_api_key: Option<&str>,
+    progress: &CatalogProgress,
 ) -> Result<ImportReport, String> {
     let f = File::open(zip_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
@@ -1007,6 +1014,7 @@ async fn import_curseforge_zip(
                     save_pending_cf(&mc_dir, &pending_cf);
 
                     let total = dl_items.len() as u64;
+                    progress.pack_files(0, total);
                     let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let results: Vec<Result<(), String>> = stream::iter(dl_items)
                         .map(|(url, dst, sha1, label)| {
@@ -1017,6 +1025,7 @@ async fn import_curseforge_zip(
                                     .await
                                     .map_err(|e| format!("{label}: {e}"));
                                 let cur = d.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                progress.pack_files(cur, total);
                                 if cur % 5 == 0 || cur == total {
                                     emit_progress(
                                         app,
