@@ -36,6 +36,7 @@
   let activeView = $state<NavView>('instances');
   let serverSubTab = $state<ServerTab>('overview');
   let catalogProjectType = $state('mod');
+  let catalogInstallingId = $state<string | null>(null);
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state('0.3.5');
@@ -112,6 +113,11 @@
   let isServerSection = $derived(activeView === 'servers');
   let showSidePanel = $derived(activeView === 'instances' || isServerSection);
 
+  // Notices must remain readable above native modal dialogs.
+  function showNotice(node: HTMLElement) {
+    node.showPopover?.();
+  }
+
   function addToast(msg: string, kind: 'ok' | 'err' | 'info' = 'info') {
     const id = nextToastId++;
     toasts = [...toasts, { id, msg, kind }];
@@ -121,6 +127,10 @@
   }
 
   function selectNavView(v: NavView) {
+    if (v === 'catalog' && activeView !== 'catalog') {
+      catalogTargetKind = activeView === 'servers' ? 'server' : 'instance';
+      catalogProjectType = catalogTargetKind === 'server' && ['paper', 'purpur'].includes(activeServer?.core.toLowerCase() ?? '') ? 'plugin' : 'mod';
+    }
     activeView = v;
   }
 
@@ -272,6 +282,9 @@
           pendingRefreshTick += 1;
         }
       },
+    }).catch((err) => {
+      addToast(`Не удалось подключить события лаунчера: ${err}`, 'err');
+      return [];
     });
     unsubs.push(...evUnsubs);
 
@@ -524,7 +537,7 @@
         }}
         onDeleted={(id) => {
           instances = instances.filter((x) => x.id !== id);
-          selectedInstanceId = instances[0]?.id ?? null;
+          if (selectedInstanceId === id) selectedInstanceId = instances[0]?.id ?? null;
         }}
         onSyncedCompanion={(instId, srv, synced, skipped) => {
           const exists = servers.some((s) => s.id === srv.id);
@@ -595,7 +608,7 @@
         }}
         onDeleted={(id) => {
           servers = servers.filter((s) => s.id !== id);
-          selectedServerId = servers[0]?.id ?? null;
+          if (selectedServerId === id) selectedServerId = servers[0]?.id ?? null;
         }}
         onOpenCreateModal={() => (createModalMode = 'server')}
         onOpenCatalogForServer={(pt) => {
@@ -613,13 +626,18 @@
         {activeServer}
         {settings}
         {hasEmbeddedCfKey}
+        {pendingRefreshTick}
+        bind:installingVer={catalogInstallingId}
+        onContentInstalled={() => pendingRefreshTick++}
         onSaveSettings={saveSettings}
         initialProjectType={catalogProjectType}
         initialTargetKind={catalogTargetKind}
         onCreatedInstance={(inst) => {
           instances = [...instances, inst];
-          selectedInstanceId = inst.id;
-          activeView = 'instances';
+          if (activeView === 'catalog') {
+            selectedInstanceId = inst.id;
+            activeView = 'instances';
+          }
         }}
         onToast={addToast}
       />
@@ -667,7 +685,7 @@
 />
 
 {#if toasts.length > 0}
-  <div class="toast-wrap" aria-live="polite">
+  <div class="toast-wrap" aria-live="polite" popover="manual" use:showNotice>
     {#each toasts as t (t.id)}
       <div class="toast {t.kind}">{t.msg}</div>
     {/each}

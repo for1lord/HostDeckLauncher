@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { api } from '../lib/api';
+  import { api, isTauriEnv } from '../lib/api';
+  import Modal from './Modal.svelte';
   import { ICONS } from '../lib/icons';
   import type {
     CatalogHit,
@@ -20,6 +21,9 @@
     activeServer?: ServerEntry | null;
     settings: LauncherSettings;
     hasEmbeddedCfKey?: boolean;
+    pendingRefreshTick: number;
+    installingVer: string | null;
+    onContentInstalled: () => void;
     onSaveSettings: (s: LauncherSettings) => Promise<void>;
     initialProjectType?: string;
     initialTargetKind?: 'instance' | 'server';
@@ -34,6 +38,9 @@
     activeServer = null,
     settings,
     hasEmbeddedCfKey = false,
+    pendingRefreshTick,
+    installingVer = $bindable(),
+    onContentInstalled,
     onSaveSettings,
     initialProjectType = 'mod',
     initialTargetKind = 'instance',
@@ -50,22 +57,56 @@
     ['datapack', 'Датапаки'],
   ];
 
+  const desktop = isTauriEnv();
   let source = $state<CatalogSource>('modrinth');
   let query = $state('');
-  let projectType = $state('mod');
-  let loaderFilter = $state('fabric');
-  let mcFilter = $state('1.21.4');
+  let submittedQuery = $state('');
+  let projectType = $state(untrack(() => initialProjectType));
+  let loaderFilter = $state('');
+  let mcFilter = $state('');
   let sort = $state('downloads');
   let serverOnly = $state(false);
-  let targetKind = $state<'instance' | 'server'>('instance');
-  let targetId = $state('');
+  type TargetKind = 'instance' | 'server';
+  let targetKind = $state<TargetKind>(untrack(() => initialTargetKind));
+  let requestedId = $state('');
+  // A servers-tick replaces the objects, not the user's choice. Track identity and
+  // compatibility separately from live CPU/status data.
+  let target = $derived(
+    targetKind === 'instance'
+      ? instances.find((i) => i.id === requestedId) ?? activeInstance ?? instances[0]
+      : servers.find((s) => String(s.id) === requestedId) ?? activeServer ?? servers[0]
+  );
+  let targetId = $derived(target ? String(target.id) : '');
+  let targetLoader = $derived(target ? ('core' in target ? target.core.toLowerCase() : target.loader) : '');
+  let targetMc = $derived(target?.mcVersion ?? '');
+  const isPluginCore = (core: string) => ['paper', 'purpur', 'spigot', 'folia'].includes(core);
+  const isModLoader = (loader: string) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(loader);
+  let hasLoaderFilter = $derived(projectType === 'mod' || projectType === 'modpack' ||
+    (projectType === 'plugin' && source === 'modrinth'));
+  let loader = $derived(
+    projectType === 'datapack' && source === 'modrinth' ? 'datapack' : hasLoaderFilter ? loaderFilter || null : null
+  );
+  let installHint = $derived.by(() => {
+    if (projectType === 'modpack') return '';
+    if (!target) return targetKind === 'instance' ? 'Сначала создайте клиентский профиль.' : 'Сначала создайте сервер.';
+    if (projectType === 'plugin' && (targetKind !== 'server' || !isPluginCore(targetLoader))) {
+      return 'Для установки плагина выберите сервер с поддержкой плагинов.';
+    }
+    if (projectType === 'mod' && !isModLoader(targetLoader)) return 'Для установки модов нужна цель с загрузчиком модов.';
+    return '';
+  });
   const PAGE_SIZE = 24;
+  const CF_RESULT_LIMIT = 10_000;
   let hits = $state<CatalogHit[]>([]);
   let totalHits = $state(0);
   let page = $state(1);
-  let totalPages = $derived(
-    Math.max(1, Math.ceil((source === 'curseforge' ? Math.min(totalHits, 10000) : totalHits) / PAGE_SIZE))
-  );
+  let searchRevision = $state(0);
+  let searchError = $state('');
+  function pagesFor(count: number) {
+    const accessible = source === 'curseforge' ? Math.min(count, CF_RESULT_LIMIT) : count;
+    return Math.max(1, Math.ceil(accessible / PAGE_SIZE));
+  }
+  let totalPages = $derived(pagesFor(totalHits));
   let gridEl = $state<HTMLDivElement | null>(null);
   let searching = $state(false);
   let mcVersions = $state<McVersionItem[]>([]);
@@ -73,10 +114,9 @@
 
   let mcVersionOptions = $derived.by(() => {
     const releases = mcVersions.filter((v) => v.kind === 'release').map((v) => v.id);
-    if (mcFilter && !releases.includes(mcFilter)) {
-      return [mcFilter, ...releases];
-    }
-    return releases;
+    // Snapshot/custom target versions must remain selectable even after clearing the filter.
+    const extra = [targetMc, mcFilter].filter((v) => v && !releases.includes(v));
+    return [...new Set(extra), ...releases];
   });
 
   onMount(async () => {
@@ -87,33 +127,32 @@
     }
   });
 
-  async function refreshInstalled() {
-    if (!targetId || projectType === 'modpack') {
-      installedItems = [];
+  let loadingInstalled = $state(false);
+  $effect(() => {
+    const kind = targetKind, id = targetId, type = projectType;
+    void pendingRefreshTick;
+    let current = true;
+    installedItems = [];
+    if (!desktop || !id || type === 'modpack') {
+      loadingInstalled = false;
       return;
     }
-    try {
-      installedItems = await api.listInstalledContent(targetKind, targetId, projectType);
-    } catch {
-      installedItems = [];
-    }
-  }
-
-  $effect(() => {
-    void targetKind;
-    void targetId;
-    void projectType;
-    untrack(() => refreshInstalled());
+    loadingInstalled = true;
+    api.listInstalledContent(kind, id, type)
+      .then((items) => { if (current) installedItems = items; })
+      .catch(() => {})
+      .finally(() => { if (current) loadingInstalled = false; });
+    return () => { current = false; };
   });
 
   function isHitInstalled(hit: CatalogHit): boolean {
     if (projectType === 'modpack' || installedItems.length === 0) return false;
-    const pid = hit.projectId?.toLowerCase();
+    const pid = hit.projectId;
     const slug = hit.slug?.toLowerCase();
     const title = hit.title?.toLowerCase();
     return installedItems.some((item) => {
-      if (pid && item.projectId && item.projectId.toLowerCase() === pid) return true;
-      if (slug && item.slug && item.slug.toLowerCase() === slug) return true;
+      if (pid && item.projectId) return item.projectId === pid;
+      if (slug && item.slug) return item.slug.toLowerCase() === slug;
       if (title && item.title && item.title.toLowerCase() === title) return true;
       return false;
     });
@@ -125,135 +164,122 @@
   let savingCfKey = $state(false);
   let hasCfKey = $derived(hasEmbeddedCfKey || Boolean((settings.curseforgeApiKey || '').trim()));
 
+  let needsCfKey = $derived(source === 'curseforge' && !hasCfKey);
+
   // Version modal
   let pickedProject = $state<CatalogHit | null>(null);
   let versions = $state<CatalogVersion[]>([]);
   let loadingVersions = $state(false);
-  let installingVer = $state<string | null>(null);
+
+  let versionsError = $state('');
+
+  function defaultLoader(pt: string, core: string) {
+    if (pt === 'plugin') return isPluginCore(core) ? core : '';
+    return isModLoader(core) ? core : '';
+  }
+
+  function submitSearch() {
+    submittedQuery = query.trim();
+    page = 1;
+    searchRevision++;
+  }
 
   $effect(() => {
-    if (initialProjectType) projectType = initialProjectType;
-  });
-
-  $effect(() => {
-    if (initialTargetKind === 'server' && servers.length > 0) {
-      targetKind = 'server';
-      const sid = activeServer ? String(activeServer.id) : String(servers[0].id);
-      targetId = sid;
-      untrack(() => applyTargetDefaults('server', sid));
-    } else if (initialTargetKind === 'instance') {
-      targetKind = 'instance';
-    }
-  });
-
-  $effect(() => {
-    const tk = targetKind;
-    const act = activeInstance;
-    const insts = instances;
-    const srvs = servers;
+    void targetKind;
+    void targetId;
+    const core = targetLoader, mc = targetMc;
     untrack(() => {
-      if (tk === 'instance') {
-        if (act) {
-          if (!targetId || !insts.some((i) => i.id === targetId)) {
-            targetId = act.id;
-          }
-          if (act.loader !== 'vanilla') loaderFilter = act.loader;
-          mcFilter = act.mcVersion;
-        } else if (insts.length > 0 && !targetId) {
-          targetId = insts[0].id;
-        }
-      } else if (srvs.length > 0 && (!targetId || !srvs.some((s) => String(s.id) === targetId))) {
-        targetId = String(srvs[0].id);
-      }
+      loaderFilter = defaultLoader(projectType, core);
+      mcFilter = mc;
+      pickedProject = null;
+      submitSearch();
     });
   });
 
-  function applyTargetDefaults(kind: 'instance' | 'server', id: string) {
-    if (kind === 'instance') {
-      const inst = instances.find((i) => i.id === id);
-      if (inst) {
-        mcFilter = inst.mcVersion;
-        if (projectType === 'plugin') projectType = 'mod';
-        if (inst.loader !== 'vanilla') loaderFilter = inst.loader;
-      }
-    } else {
-      const srv = servers.find((s) => String(s.id) === id);
-      if (srv) {
-        mcFilter = srv.mcVersion;
-        const c = srv.core.toLowerCase();
-        if (c === 'paper' || c === 'purpur') {
-          projectType = 'plugin';
-          loaderFilter = c;
-        } else {
-          projectType = 'mod';
-          if (c !== 'vanilla') loaderFilter = c;
-        }
-      }
+  function selectTarget(kind: TargetKind, id = '') {
+    requestedId = id;
+    targetKind = kind;
+    if (kind === 'instance' && projectType === 'plugin') projectType = 'mod';
+    if (kind === 'server' && ['mod', 'plugin', 'shader', 'resourcepack'].includes(projectType)) {
+      projectType = isPluginCore(targetLoader) ? 'plugin' : 'mod';
     }
   }
 
-  async function search(resetPage = true) {
-    if (resetPage) page = 1;
-    if (source === 'curseforge' && !hasCfKey) {
-      hits = [];
-      totalHits = 0;
+  function setProjectType(pt: string) {
+    if (pt === projectType) return;
+    if (pt === 'plugin' && (targetKind !== 'server' || !isPluginCore(targetLoader))) {
+      selectTarget('server', String(servers.find((s) => isPluginCore(s.core.toLowerCase()))?.id ?? ''));
+    } else if ((pt === 'shader' || pt === 'resourcepack') && targetKind !== 'instance') {
+      selectTarget('instance');
+    }
+    projectType = pt;
+    if (pt === 'plugin' ? !isPluginCore(loaderFilter) : !isModLoader(loaderFilter)) {
+      loaderFilter = defaultLoader(pt, targetLoader);
+    }
+    submitSearch();
+  }
+
+  $effect(() => {
+    const requestedPage = page;
+    const offset = (requestedPage - 1) * PAGE_SIZE;
+    const params = {
+      source, query: submittedQuery, projectType, loader, mcVersion: mcFilter || null, sort,
+      serverOnly: source === 'modrinth' && projectType === 'mod' && serverOnly,
+      offset, limit: source === 'curseforge' ? Math.min(PAGE_SIZE, CF_RESULT_LIMIT - offset) : PAGE_SIZE,
+    };
+    void searchRevision;
+    hits = [];
+    totalHits = 0;
+    searchError = '';
+    if (!desktop || needsCfKey) {
+      searching = false;
       return;
     }
     searching = true;
-    try {
-      const resp = await api.searchCatalog({
-        source,
-        query,
-        projectType,
-        loader:
-          projectType === 'mod' || projectType === 'plugin' || projectType === 'modpack'
-            ? loaderFilter || null
-            : null,
-        mcVersion: mcFilter.trim() || null,
-        sort,
-        serverOnly: source === 'modrinth' && projectType === 'mod' ? serverOnly : false,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      });
+    let current = true;
+    api.searchCatalog(params).then((resp) => {
+      if (!current) return;
+      const lastPage = pagesFor(resp.totalHits);
+      if (requestedPage > lastPage) {
+        page = lastPage;
+        return;
+      }
       hits = resp.hits;
       totalHits = resp.totalHits;
-    } catch (e) {
-      onToast(`Ошибка каталога: ${e}`, 'err');
-    } finally {
-      searching = false;
-    }
-  }
+    }).catch((err) => {
+      if (current) searchError = String(err);
+    }).finally(() => {
+      if (current) searching = false;
+    });
+    return () => { current = false; };
+  });
 
   function goToPage(nextPage: number) {
-    const clamped = Math.max(1, Math.min(totalPages, nextPage));
-    if (clamped === page) return;
-    page = clamped;
+    page = Math.max(1, Math.min(totalPages, nextPage));
     gridEl?.scrollTo({ top: 0 });
-    void search(false);
+    gridEl?.scrollIntoView({ block: 'nearest' });
   }
 
   function setSource(next: CatalogSource) {
     if (next === source) return;
     source = next;
-    hits = [];
-    totalHits = 0;
-    if (next === 'modrinth' || hasCfKey) {
-      search();
-    }
+    submitSearch();
   }
 
   async function saveInlineCfKey() {
+    if (savingCfKey) return;
     const trimmed = cfKeyDraft.trim();
     if (!trimmed) {
       onToast('Вставьте API-ключ CurseForge ($2a$10$...)', 'err');
       return;
     }
     savingCfKey = true;
+    submitSearch();
     try {
       await onSaveSettings({ ...settings, curseforgeApiKey: trimmed });
       cfKeyDraft = '';
       onToast('API-ключ CurseForge сохранён', 'ok');
-      await search();
+      // The search effect resumes when the saved key arrives via settings.
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -261,48 +287,19 @@
     }
   }
 
-  // Initial load on first mount
-  let loadedOnce = false;
   $effect(() => {
-    if (!loadedOnce) {
-      loadedOnce = true;
-      search();
-    }
-  });
-
-  async function openVersions(hit: CatalogHit) {
-    pickedProject = hit;
-    loadingVersions = true;
+    const hit = pickedProject;
+    if (!hit) return;
+    let current = true;
     versions = [];
-    try {
-      const pt = hit.projectType || projectType;
-      versions = await api.getCatalogVersions(
-        hit.projectId,
-        pt === 'mod' || pt === 'plugin' || pt === 'modpack' ? loaderFilter || null : null,
-        mcFilter.trim() || null,
-        source,
-        pt
-      );
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      loadingVersions = false;
-    }
-  }
-
-  function setProjectType(pt: string) {
-    if (pt === projectType) return;
-    projectType = pt;
-    if (pt === 'plugin' && !['paper', 'purpur', 'folia', 'spigot', ''].includes(loaderFilter)) {
-      loaderFilter = 'paper';
-    } else if (
-      (pt === 'mod' || pt === 'modpack') &&
-      !['fabric', 'neoforge', 'forge', 'quilt', ''].includes(loaderFilter)
-    ) {
-      loaderFilter = 'fabric';
-    }
-    search();
-  }
+    versionsError = '';
+    loadingVersions = true;
+    api.getCatalogVersions(hit.projectId, loader, mcFilter || null, source, projectType)
+      .then((list) => { if (current) versions = list; })
+      .catch((e) => { if (current) versionsError = String(e); })
+      .finally(() => { if (current) loadingVersions = false; });
+    return () => { current = false; };
+  });
 
   // A modpack is not installed into an existing profile: it is downloaded (.mrpack / CurseForge .zip)
   // and becomes a new profile with its own Minecraft version, loader, mods and configs.
@@ -313,7 +310,7 @@
         source,
         projectId: hit.projectId,
         versionId: versionId ?? null,
-        loader: loaderFilter || null,
+        loader,
         mcVersion: mcFilter.trim() || null,
         iconUrl: hit.iconUrl ?? null,
       });
@@ -333,13 +330,11 @@
   }
 
   async function quickInstall(hit: CatalogHit, versionId?: string) {
-    const pt = hit.projectType || projectType;
+    if (installingVer !== null || installHint || (!versionId && (loadingInstalled || isHitInstalled(hit)))) return;
+    // Modrinth v2 reports plugins and datapacks as 'mod'; use the searched category.
+    const pt = projectType;
     if (pt === 'modpack') {
       await installModpack(hit, versionId);
-      return;
-    }
-    if (!targetId) {
-      onToast('Сначала выберите инстанс или сервер для установки', 'err');
       return;
     }
     installingVer = versionId || hit.projectId;
@@ -351,7 +346,7 @@
         projectId: hit.projectId,
         projectType: pt,
         versionId: versionId ?? null,
-        loader: pt === 'mod' || pt === 'plugin' ? loaderFilter : null,
+        loader,
         mcVersion: mcFilter.trim() || null,
       });
       onToast(
@@ -359,7 +354,7 @@
         'ok'
       );
       pickedProject = null;
-      await refreshInstalled();
+      onContentInstalled();
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -374,12 +369,13 @@
   }
 </script>
 
-<div class="view-host">
+<div class="view-host catalog-view">
   <div class="card" style="padding:12px">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
       <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
         <button
           type="button"
+          aria-pressed={source === 'modrinth'}
           class:active={source === 'modrinth'}
           onclick={() => setSource('modrinth')}
         >
@@ -387,6 +383,7 @@
         </button>
         <button
           type="button"
+          aria-pressed={source === 'curseforge'}
           class:active={source === 'curseforge'}
           onclick={() => setSource('curseforge')}
         >
@@ -394,9 +391,9 @@
         </button>
       </div>
 
-      <div class="seg" style="flex:1;min-width:320px">
+      <div class="seg" style="flex:1 1 320px;min-width:0">
         {#each PROJECT_TABS as [pt, label]}
-          <button type="button" class:active={projectType === pt} onclick={() => setProjectType(pt)}>
+          <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => setProjectType(pt)}>
             {label}
           </button>
         {/each}
@@ -407,12 +404,13 @@
       style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
       onsubmit={(e) => {
         e.preventDefault();
-        search();
+        submitSearch();
       }}
     >
       <input
         class="inp"
         style="flex:1;min-width:200px"
+        aria-label="Поиск в каталоге"
         placeholder={source === 'curseforge'
           ? 'Поиск в CurseForge (JEI, Create, Biomes O Plenty, All the Mods...)'
           : 'Поиск в Modrinth (Sodium, Iris, Create, Fabric API...)'}
@@ -420,15 +418,15 @@
       />
 
       {#if projectType === 'mod' || projectType === 'modpack'}
-        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={() => search()}>
+        <select class="inp" aria-label="Загрузчик" style="width:auto" bind:value={loaderFilter} onchange={submitSearch}>
           <option value="fabric">Fabric</option>
           <option value="neoforge">NeoForge</option>
           <option value="forge">Forge</option>
           <option value="quilt">Quilt</option>
           <option value="">Любой</option>
         </select>
-      {:else if projectType === 'plugin'}
-        <select class="inp" style="width:auto" bind:value={loaderFilter} onchange={() => search()}>
+      {:else if projectType === 'plugin' && hasLoaderFilter}
+        <select class="inp" aria-label="Загрузчик" style="width:auto" bind:value={loaderFilter} onchange={submitSearch}>
           <option value="paper">Paper</option>
           <option value="purpur">Purpur</option>
           <option value="folia">Folia</option>
@@ -437,16 +435,16 @@
         </select>
       {/if}
 
-      <select class="inp mono" style="width:auto" bind:value={mcFilter} onchange={() => search()}>
+      <select class="inp mono" aria-label="Версия Minecraft" style="width:auto" bind:value={mcFilter} onchange={submitSearch}>
         <option value="">Любая</option>
         {#each mcVersionOptions as ver (ver)}
           <option value={ver}>{ver}</option>
         {/each}
       </select>
 
-      <select class="inp" style="width:auto" bind:value={sort} onchange={() => search()}>
-        <option value="downloads">Популярные</option>
-        <option value="relevance">По релевантности</option>
+      <select class="inp" aria-label="Сортировка" style="width:auto" bind:value={sort} onchange={submitSearch}>
+        <option value="downloads">По загрузкам</option>
+        <option value="relevance">{source === 'curseforge' ? 'По популярности' : 'По релевантности'}</option>
         <option value="updated">Недавно обновлены</option>
         <option value="newest">Новые</option>
       </select>
@@ -455,18 +453,19 @@
         <button
           type="button"
           class="btn-secondary"
+          aria-pressed={serverOnly}
           style={serverOnly ? 'border-color:var(--semantic-success);color:var(--semantic-success)' : ''}
           data-tip="Скрывает чисто клиентскую графику/HUD и оставляет моды, подходящие для сервера"
           onclick={() => {
             serverOnly = !serverOnly;
-            search();
+            submitSearch();
           }}
         >
           Только серверные
         </button>
       {/if}
 
-      <button type="submit" class="btn-primary" disabled={searching || (source === 'curseforge' && !hasCfKey)}>
+      <button type="submit" class="btn-primary" disabled={!desktop || needsCfKey}>
         {@html ICONS.search}
         <span>{searching ? 'Поиск...' : 'Найти'}</span>
       </button>
@@ -474,14 +473,16 @@
   </div>
 
   <div class="catalog-layout">
-    <div class="catalog-grid" bind:this={gridEl}>
-      {#if source === 'curseforge' && !hasCfKey}
+    <div class="catalog-grid" bind:this={gridEl} aria-busy={searching}>
+      {#if !desktop}
+        <div class="empty" style="grid-column:1/-1">Поиск и установка из каталога доступны в настольном приложении HostDeck.</div>
+      {:else if needsCfKey}
         <div class="card" style="grid-column:1/-1;max-width:620px;margin:12px auto;width:100%">
           <h3>Подключение API-ключа CurseForge</h3>
           <p class="hint" style="margin-bottom:12px">
             Для поиска и скачивания модов, шейдеров, ресурспаков и сборок из CurseForge вставьте ваш
             <b>Organization API Key</b> с портала <b>console.curseforge.com</b> (начинается с <code>$2a$10$...</code>).
-            Ключ сохраняется только локально на вашем ПК (можно изменить в разделе «Лаунчер»).
+            Ключ сохраняется только локально на вашем ПК (можно изменить в разделе «Настройки»).
           </p>
           <form
             style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
@@ -511,7 +512,14 @@
             </button>
           </form>
         </div>
-      {:else if hits.length === 0 && !searching}
+      {:else if searching}
+        <div class="empty" role="status" style="grid-column:1/-1">Загрузка каталога...</div>
+      {:else if searchError}
+        <div class="empty" role="alert" style="grid-column:1/-1">
+          Не удалось загрузить каталог: {searchError}
+          <button type="button" class="btn-secondary mini" onclick={() => searchRevision++}>Повторить</button>
+        </div>
+      {:else if hits.length === 0}
         <div class="empty" style="grid-column:1/-1">
           Ничего не найдено по заданным фильтрам ({source === 'curseforge' ? 'CurseForge' : 'Modrinth'} • {projectType} • {mcFilter || 'все версии'}). Нажмите «Найти» или ослабьте фильтр версии.
         </div>
@@ -520,11 +528,14 @@
           {@const installed = isHitInstalled(hit)}
           <div class="mod-card">
             <div class="mod-top">
-              {#if hit.iconUrl}
-                <img class="mod-ico" src={hit.iconUrl} alt={hit.title} loading="lazy" />
-              {:else}
-                <div class="mod-ico-letter">{hit.title.slice(0, 1).toUpperCase()}</div>
-              {/if}
+              <div class="mod-ico-letter" aria-hidden="true">
+                {#if hit.iconUrl}
+                  {#key hit.iconUrl}
+                    <img class="mod-ico" src={hit.iconUrl} alt="" loading="lazy" onerror={(e) => e.currentTarget.setAttribute('hidden', '')} />
+                  {/key}
+                {/if}
+                <span>{hit.title.slice(0, 1).toUpperCase()}</span>
+              </div>
               <div style="min-width:0;flex:1">
                 <div style="display:flex;align-items:center;gap:6px;justify-content:space-between">
                   <div class="mod-title" style="min-width:0">{hit.title}</div>
@@ -562,21 +573,22 @@
                 style={installed
                   ? 'height:32px;font-size:11.5px;flex:1;border-color:rgba(74,222,128,0.4);color:var(--semantic-success)'
                   : 'height:32px;font-size:11.5px;flex:1'}
-                disabled={installingVer === hit.projectId}
+                disabled={installingVer !== null || loadingInstalled || installed || Boolean(installHint)}
+                title={installHint || undefined}
                 onclick={() => quickInstall(hit)}
               >
                 {@html ICONS.download}
                 <span>
                   {installingVer === hit.projectId
                     ? 'Загрузка...'
-                    : (hit.projectType || projectType) === 'modpack'
+                    : projectType === 'modpack'
                       ? 'Скачать сборку'
                       : installed
                         ? 'Установлен'
                         : 'Установить'}
                 </span>
               </button>
-              <button type="button" class="btn-secondary mini" onclick={() => openVersions(hit)}>
+              <button type="button" class="btn-secondary mini" disabled={installingVer !== null} onclick={() => (pickedProject = hit)}>
                 Версии
               </button>
             </div>
@@ -619,32 +631,24 @@
             <b>overrides</b> и автоматически докачивает все моды из манифеста по API-ключу.
           {:else}
             Сборка скачивается файлом <b>.mrpack</b> и создаёт новый профиль: версия Minecraft, загрузчик,
-            моды и конфиги берутся из сборки. Скачанные сборки появляются во вкладке «Инстансы».
+            моды и конфиги берутся из сборки. Скачанные сборки появляются в разделе «Профили».
           {/if}
         </p>
       {:else}
         <div class="seg">
           <button
             type="button"
+            aria-pressed={targetKind === 'instance'}
             class:active={targetKind === 'instance'}
-            onclick={() => {
-              targetKind = 'instance';
-              targetId = activeInstance?.id ?? instances[0]?.id ?? '';
-              applyTargetDefaults('instance', targetId);
-              search();
-            }}
+            onclick={() => targetKind !== 'instance' && selectTarget('instance')}
           >
             В клиент
           </button>
           <button
             type="button"
+            aria-pressed={targetKind === 'server'}
             class:active={targetKind === 'server'}
-            onclick={() => {
-              targetKind = 'server';
-              targetId = servers[0] ? String(servers[0].id) : '';
-              applyTargetDefaults('server', targetId);
-              search();
-            }}
+            onclick={() => targetKind !== 'server' && selectTarget('server')}
           >
             На сервер
           </button>
@@ -652,41 +656,27 @@
 
         <div class="field">
           <label for="catTarget">Выбранная цель</label>
-          {#if targetKind === 'instance'}
-            <select
-              id="catTarget"
-              class="inp"
-              bind:value={targetId}
-              onchange={() => {
-                applyTargetDefaults('instance', targetId);
-                search();
-              }}
-            >
+          <select id="catTarget" class="inp" value={targetId} disabled={!target} title={target?.name}
+            onchange={(e) => selectTarget(targetKind, e.currentTarget.value)}>
+            {#if !target}
+              <option value="">{targetKind === 'server' ? 'Нет серверов' : 'Нет профилей'}</option>
+            {:else if targetKind === 'instance'}
               {#each instances as inst}
                 <option value={inst.id}>{inst.name} ({inst.mcVersion})</option>
               {/each}
-            </select>
-          {:else}
-            <select
-              id="catTarget"
-              class="inp"
-              bind:value={targetId}
-              onchange={() => {
-                applyTargetDefaults('server', targetId);
-                search();
-              }}
-            >
+            {:else}
               {#each servers as s}
                 <option value={String(s.id)}>{s.name} ({s.core} {s.mcVersion})</option>
               {/each}
-            </select>
-          {/if}
+            {/if}
+          </select>
+          {#if installHint}<p class="hint">{installHint}</p>{/if}
         </div>
       {/if}
 
       <div class="kv">
         <span>Найдено в {source === 'curseforge' ? 'CurseForge' : 'Modrinth'}</span>
-        <span class="tnum">{totalHits}</span>
+        <span class="tnum">{!desktop || needsCfKey || searching || searchError ? '—' : totalHits}</span>
       </div>
       <div class="kv" data-tip="Обязательные зависимости скачиваются и проверяются по SHA-1 автоматически">
         <span>Зависимости</span>
@@ -700,13 +690,16 @@
 </div>
 
 {#if pickedProject}
-  <div class="overlay" role="dialog" aria-modal="true">
-    <div class="modal">
+  <Modal label={pickedProject.title} onClose={() => (pickedProject = null)}>
       <h2>{pickedProject.title}</h2>
-      <div class="sub">Выберите конкретную версию для установки</div>
+      <div class="sub">
+        {projectType === 'modpack' ? 'Выберите версию сборки для нового профиля' : `Установка ${targetKind === 'server' ? 'на сервер' : 'в профиль'}: ${target?.name ?? 'цель не выбрана'}`}
+      </div>
 
       {#if loadingVersions}
         <div class="hint" style="padding:16px 0">Загрузка списка версий...</div>
+      {:else if versionsError}
+        <p class="hint" role="alert">Не удалось загрузить версии: {versionsError}</p>
       {:else if versions.length === 0}
         <div class="hint" style="padding:16px 0">Нет подходящих файлов для выбранных фильтров.</div>
       {:else}
@@ -721,7 +714,8 @@
                 type="button"
                 class="btn-primary"
                 style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
-                disabled={installingVer === v.id}
+                disabled={installingVer !== null || Boolean(installHint)}
+                title={installHint || undefined}
                 onclick={() => pickedProject && quickInstall(pickedProject, v.id)}
               >
                 {installingVer === v.id ? '...' : 'Выбрать'}
@@ -731,11 +725,11 @@
         </div>
       {/if}
 
+      {#if installHint}<p class="hint">{installHint}</p>{/if}
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={() => (pickedProject = null)}>
           Закрыть
         </button>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}

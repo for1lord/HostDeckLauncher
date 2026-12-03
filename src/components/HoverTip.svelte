@@ -40,7 +40,7 @@
     text = tipText;
     visible = true;
     await tick();
-    if (!tipEl || !enabled) return;
+    if (!tipEl || !enabled || activeAnchor !== anchor || !anchor.isConnected) return;
 
     const r = anchor.getBoundingClientRect();
     const tw = tipEl.offsetWidth || 220;
@@ -105,16 +105,22 @@
       if (!anchor) return;
       const tip = anchor.getAttribute('data-tip')?.trim();
       if (!tip) return;
-      activeAnchor = anchor;
-      positionAndShow(anchor, tip);
+      // Focus events can fire synchronously while Svelte removes a focused
+      // element. Update the tooltip after that DOM update, not during it.
+      queueMicrotask(() => {
+        if (!anchor.contains(document.activeElement)) return;
+        activeAnchor = anchor;
+        positionAndShow(anchor, tip);
+      });
     };
 
     const onHideEvent = () => hide();
+    const onFocusOut = () => queueMicrotask(hide);
 
     document.addEventListener('mouseover', onOver, true);
     document.addEventListener('mouseout', onOut, true);
     document.addEventListener('focusin', onFocusIn, true);
-    document.addEventListener('focusout', onHideEvent, true);
+    document.addEventListener('focusout', onFocusOut, true);
     document.addEventListener('pointerdown', onHideEvent, true);
     document.addEventListener('scroll', onHideEvent, true);
 
@@ -123,7 +129,7 @@
       document.removeEventListener('mouseover', onOver, true);
       document.removeEventListener('mouseout', onOut, true);
       document.removeEventListener('focusin', onFocusIn, true);
-      document.removeEventListener('focusout', onHideEvent, true);
+      document.removeEventListener('focusout', onFocusOut, true);
       document.removeEventListener('pointerdown', onHideEvent, true);
       document.removeEventListener('scroll', onHideEvent, true);
     };

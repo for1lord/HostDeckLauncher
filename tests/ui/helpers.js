@@ -1,0 +1,21 @@
+import { test as base, expect } from '@playwright/test';
+
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.stack || e.message));
+    await use(page);
+    expect(errors).toEqual([]);
+    expect(await page.evaluate(() => window.fixture.unexpected)).toEqual([]);
+  },
+});
+export { expect };
+export const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' });
+export const nav = (page, name) => button(page.locator('.rail'), name).click();
+export const start = async (page) => {
+  await page.goto('/tests/ui/launcher.html');
+  await expect(page.locator('.main')).toBeVisible();
+  await expect(page.getByText('Загрузка HostDeck Launcher...')).toHaveCount(0);
+};
+export const calls = (page, cmd) => page.evaluate((cmd) => window.fixture.calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
+export const tickServers = (page) => page.evaluate(() => window.fixture.emit('servers-tick', window.fixture.boot.servers.map((s) => ({ ...s, cpu: s.cpu + 1 }))));

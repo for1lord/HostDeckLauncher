@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import Modal from './Modal.svelte';
   import { api } from '../lib/api';
   import type {
     Instance,
@@ -40,6 +41,7 @@
   let instMc = $state('1.21.4');
   let instLoader = $state<LoaderKind>('fabric');
   let loaderVersions = $state<LoaderVersionItem[]>([]);
+  let loadingLoaders = $state(false);
   let instLoaderVer = $state<string>('');
   let instRam = $state(4096);
   let instTemplateId = $state('');
@@ -80,9 +82,20 @@
   });
 
   $effect(() => {
-    if (mode === 'instance') {
-      loadLoaderVers(instLoader, instMc);
-    }
+    if (mode !== 'instance') return;
+    const loader = instLoader, mc = instMc;
+    loaderVersions = [];
+    instLoaderVer = '';
+    loadingLoaders = loader !== 'vanilla';
+    if (loader === 'vanilla') return;
+    let current = true;
+    api.listLoaderVersions(loader, mc).then((list) => {
+      if (current) {
+        loaderVersions = list;
+        instLoaderVer = list[0]?.version ?? '';
+      }
+    }).catch(() => {}).finally(() => { if (current) loadingLoaders = false; });
+    return () => { current = false; };
   });
 
   // Every release of the manifest (newest first) - nothing is cut off.
@@ -138,23 +151,9 @@
     }
   }
 
-  async function loadLoaderVers(loader: LoaderKind, mc: string) {
-    if (loader === 'vanilla') {
-      loaderVersions = [];
-      instLoaderVer = '';
-      return;
-    }
-    try {
-      loaderVersions = await api.listLoaderVersions(loader, mc);
-      instLoaderVer = loaderVersions[0]?.version ?? '';
-    } catch {
-      loaderVersions = [];
-      instLoaderVer = '';
-    }
-  }
-
   async function submitInstance(e: SubmitEvent) {
     e.preventDefault();
+    if (busy || loadingMc || loadingLoaders) return;
     busy = true;
     try {
       const created = await api.createInstance({
@@ -177,6 +176,7 @@
 
   async function submitServer(e: SubmitEvent) {
     e.preventDefault();
+    if (busy || loadingSrvVersions) return;
     busy = true;
     try {
       const created = await api.createServer(
@@ -198,8 +198,8 @@
 </script>
 
 {#if mode === 'instance'}
-  <div class="overlay" role="dialog" aria-modal="true">
-    <form class="modal" onsubmit={submitInstance}>
+  <Modal label="Новый профиль Minecraft" onClose={() => !busy && onClose()}>
+    <form onsubmit={submitInstance}>
       <h2>Новый профиль Minecraft</h2>
       <div class="sub">Выберите версию игры и загрузчик модов</div>
 
@@ -221,13 +221,18 @@
 
       <div class="row2">
         <div class="field">
-          <label for="newInstMc">
-            <span>Версия Minecraft</span>
+          <div style="display:flex;justify-content:space-between;gap:6px">
+            <label for="newInstMc">Версия Minecraft</label>
             <label style="display:inline-flex;gap:4px;font-weight:600;cursor:pointer">
-              <input type="checkbox" bind:checked={showSnapshots} />
+              <input type="checkbox" bind:checked={showSnapshots}
+                onchange={(e) => {
+                  if (!e.currentTarget.checked && !mcVersions.some((v) => v.id === instMc && v.kind === 'release')) {
+                    instMc = mcVersions.find((v) => v.kind === 'release')?.id ?? '1.21.4';
+                  }
+                }} />
               <span>снапшоты</span>
             </label>
-          </label>
+          </div>
           <select id="newInstMc" class="inp mono" bind:value={instMc}>
             {#if loadingMc}
               <option value={instMc}>{instMc} (загрузка...)</option>
@@ -250,9 +255,11 @@
 
         <div class="field">
           <label for="newInstLver">Версия {instLoader}</label>
-          <select id="newInstLver" class="inp mono" disabled={instLoader === 'vanilla'} bind:value={instLoaderVer}>
+          <select id="newInstLver" class="inp mono" disabled={instLoader === 'vanilla' || loadingLoaders} bind:value={instLoaderVer}>
             {#if instLoader === 'vanilla'}
               <option value="">Vanilla</option>
+            {:else if loadingLoaders}
+              <option value="">Загрузка...</option>
             {:else if loaderVersions.length === 0}
               <option value="">Авто (последняя)</option>
             {:else}
@@ -285,16 +292,16 @@
       {/if}
 
       <div class="modal-actions">
-        <button type="button" class="btn-secondary" onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy}>
+        <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
+        <button type="submit" class="btn-primary" disabled={busy || loadingMc || loadingLoaders}>
           {busy ? 'Создание...' : 'Создать профиль'}
         </button>
       </div>
     </form>
-  </div>
+  </Modal>
 {:else if mode === 'server'}
-  <div class="overlay" role="dialog" aria-modal="true">
-    <form class="modal" onsubmit={submitServer}>
+  <Modal label="Новый встроенный сервер" onClose={() => !busy && onClose()}>
+    <form onsubmit={submitServer}>
       <h2>Новый встроенный сервер</h2>
       <div class="sub">Сервер запустится локально с управлением CPU Job Object и консолью</div>
 
@@ -354,11 +361,11 @@
       </div>
 
       <div class="modal-actions">
-        <button type="button" class="btn-secondary" onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy}>
+        <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
+        <button type="submit" class="btn-primary" disabled={busy || loadingSrvVersions}>
           {busy ? 'Создание...' : 'Создать сервер'}
         </button>
       </div>
     </form>
-  </div>
+  </Modal>
 {/if}

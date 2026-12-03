@@ -7,3 +7,7 @@ Thumbs.db
 .env
 .env.local
 src-tauri/.env
+
+# Playwright UI regression output
+test-results/
+playwright-report/

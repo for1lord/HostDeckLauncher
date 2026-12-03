@@ -38,7 +38,7 @@ export function isTauriEnv(): boolean {
 
 function previewBootstrap(): BootstrapData {
   return {
-    appVersion: '0.1.5',
+    appVersion: '0.3.5',
     dataDir: 'C:\\Users\\player\\AppData\\Roaming\\HostDeckLauncher',
     accounts: [
       {
@@ -416,7 +416,7 @@ export const api = {
         gameMode: 'Выживание',
         hardcore: false,
         versionName: '1.21.4',
-        seed: 849102938412,
+        seed: '849102938412',
         sizeMb: 42.6,
         sourceKind: 'server',
         sourceId: '1',

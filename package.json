@@ -8,13 +8,15 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:ui": "playwright test"
   },
   "dependencies": {
     "@fontsource-variable/nunito-sans": "^5.2.5",
     "@tauri-apps/api": "^2.2.0"
   },
   "devDependencies": {
+    "@playwright/test": "~1.60.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "@tauri-apps/cli": "^2.2.0",
     "svelte": "^5.19.0",

@@ -227,10 +227,10 @@ fn inspect_world_dir(
             }
             if let Some(NbtVal::Compound(wgs)) = data.get("WorldGenSettings") {
                 if let Some(NbtVal::Long(sd)) = wgs.get("seed") {
-                    seed = Some(*sd);
+                    seed = Some(sd.to_string());
                 }
             } else if let Some(NbtVal::Long(sd)) = data.get("RandomSeed") {
-                seed = Some(*sd);
+                seed = Some(sd.to_string());
             }
         }
     }

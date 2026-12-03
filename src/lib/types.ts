@@ -84,7 +84,7 @@ export interface WorldInfo {
   gameMode: string;
   hardcore: boolean;
   versionName?: string | null;
-  seed?: string | number | null;
+  seed?: string | null;
   lastPlayed?: number | null;
   sizeMb: number;
   iconBase64?: string | null;

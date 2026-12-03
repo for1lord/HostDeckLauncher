@@ -111,6 +111,7 @@
   let acceptEula = $state(true);
   let installingCore = $state(false);
   let saving = $state(false);
+  let toggling = $state(false);
   let restarting = $state(false);
   let backingUp = $state(false);
   let confirmDelete = $state(false);
@@ -125,6 +126,7 @@
   let coreSig = '';
   let modsSig = '';
   let modsLoadedAt = 0;
+  let modsRequest = 0;
   let coreVerReq = 0;
 
   let serverContentKind = $derived(
@@ -157,6 +159,8 @@
         draft = { ...srv, jvmArgs: srv.jvmArgs ?? '', sw: { ...srv.sw } };
         srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         draftDirty = false;
+        confirmDelete = false;
+        cpuHistory = [];
         coreChoice = savedCore;
         coreMc = srv.mcVersion;
       });
@@ -183,6 +187,7 @@
     const mSig = `${sid}|${savedCore}`;
     const now = Date.now();
     if (mSig !== modsSig || now - modsLoadedAt > 20000) {
+      if (mSig !== modsSig) serverMods = [];
       modsSig = mSig;
       modsLoadedAt = now;
       untrack(() => loadServerMods(sid, ['paper', 'purpur'].includes(savedCore) ? 'plugin' : 'mod'));
@@ -238,10 +243,12 @@
   });
 
   async function loadServerMods(serverId: number, kind = serverContentKind) {
+    const request = ++modsRequest;
     try {
-      serverMods = await api.listInstalledContent('server', String(serverId), kind);
+      const list = await api.listInstalledContent('server', String(serverId), kind);
+      if (request === modsRequest && server?.id === serverId && kind === serverContentKind) serverMods = list;
     } catch {
-      serverMods = [];
+      if (request === modsRequest) serverMods = [];
     }
   }
 
@@ -275,10 +282,12 @@
   }
 
   async function toggleRun() {
-    if (!server) return;
+    const srv = server;
+    if (!srv || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
+    toggling = true;
     try {
-      if (server.status === 'running') {
-        await api.stopServer(server.id);
+      if (srv.status === 'running') {
+        await api.stopServer(srv.id);
         onToast('Отправлена команда остановки сервера', 'info');
       } else {
         if (draftDirty) {
@@ -288,22 +297,25 @@
         if (autoUpdateMods) {
           await autoUpdateModsBeforeLaunch({
             targetKind: 'server',
-            targetId: String(server.id),
-            mcVersion: server.mcVersion,
-            loader: server.core.toLowerCase(),
+            targetId: String(srv.id),
+            mcVersion: srv.mcVersion,
+            loader: srv.core.toLowerCase(),
             onToast,
           });
         }
-        await api.startServer(server.id);
-        onToast(`Сервер ${server.name} запускается`, 'ok');
+        await api.startServer(srv.id);
+        onToast(`Сервер ${srv.name} запускается`, 'ok');
       }
     } catch (e) {
       onToast(String(e), 'err');
+    } finally {
+      toggling = false;
     }
   }
 
   async function restartServer(beforeStart?: () => Promise<boolean>) {
-    if (!server || restarting) return;
+    const srv = server;
+    if (!srv || restarting || toggling || srv.status !== 'running') return;
     restarting = true;
     try {
       if (beforeStart) {
@@ -313,21 +325,18 @@
         const ok = await saveServer(true);
         if (!ok) return;
       }
-      if (server.status === 'running') {
-        await api.stopServer(server.id);
-        await new Promise((r) => setTimeout(r, 700));
-      }
+      await api.stopServer(srv.id);
       if (autoUpdateMods) {
         await autoUpdateModsBeforeLaunch({
           targetKind: 'server',
-          targetId: String(server.id),
-          mcVersion: server.mcVersion,
-          loader: server.core.toLowerCase(),
+          targetId: String(srv.id),
+          mcVersion: srv.mcVersion,
+          loader: srv.core.toLowerCase(),
           onToast,
         });
       }
-      await api.startServer(server.id);
-      onToast(`Сервер ${server.name} перезапущен`, 'ok');
+      await api.startServer(srv.id);
+      onToast(`Сервер ${srv.name} перезапущен`, 'ok');
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -351,8 +360,10 @@
         sw: { ...draft.sw },
       };
       const updated = await api.updateServer(payload);
-      draft = { ...updated, sw: { ...updated.sw } };
-      draftDirty = false;
+      if (server?.id === updated.id) {
+        draft = { ...updated, sw: { ...updated.sw } };
+        draftDirty = false;
+      }
       onRefreshServer(updated);
       if (!silent) {
         onToast('Ресурсы сервера и лимиты CPU/RAM применены', 'ok');
@@ -406,9 +417,10 @@
       return;
     }
     confirmDelete = false;
+    const id = server.id;
     try {
-      await api.deleteServer(server.id);
-      onDeleted(server.id);
+      await api.deleteServer(id);
+      onDeleted(id);
       onToast('Сервер удалён', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
@@ -465,9 +477,11 @@
   </div>
 
   {#if activeTab === 'network'}
-    <NetworkView {lanIp} {wanIp} {onNetworkUpdated} {onProbeUpdated} servers={allServers} {settings} {onToast} />
+    <NetworkView selectedServerId={server.id} selectedPort={server.port} {lanIp} {wanIp} {onNetworkUpdated} {onProbeUpdated} servers={allServers} {settings} {onToast} />
   {:else if activeTab === 'console'}
+    {#key server.id}
     <ServerConsolePanel
+      busy={toggling || restarting}
       {server}
       {logs}
       {onClearLogs}
@@ -475,6 +489,7 @@
       onRestartServer={() => restartServer()}
       {onToast}
     />
+    {/key}
   {:else if activeTab === 'properties'}
     <ServerPropertiesPanel
       {server}
@@ -614,7 +629,7 @@
               class:warn={server.status === 'starting' || server.status === 'stopping'}
               class:off={server.status === 'stopped'}
             >
-              {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : 'Остановлен'}
+              {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : server.status === 'stopping' ? 'Остановка' : 'Остановлен'}
             </span>
           </div>
         </div>
@@ -649,6 +664,7 @@
           <button
             type="button"
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
+            disabled={toggling || restarting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
           >
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
@@ -847,7 +863,7 @@
             <button
               type="button"
               class="btn-secondary"
-              disabled={installingCore || server.status !== 'stopped'}
+              disabled={installingCore || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
               data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Скачивает выбранное ядро и обновляет команду запуска'}
               onclick={installCore}
             >

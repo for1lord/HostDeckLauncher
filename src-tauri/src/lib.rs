@@ -1269,18 +1269,20 @@ fn resolve_content_root(st: &AppState, target_kind: &str, target_id: &str) -> Re
 }
 
 #[tauri::command]
-fn list_installed_content_cmd(
-    st: State<AppState>,
+async fn list_installed_content_cmd(
+    st: State<'_, AppState>,
     target_kind: String,
     target_id: String,
     project_type: String,
 ) -> Result<Vec<InstalledMod>, String> {
     let root = resolve_content_root(&st, &target_kind, &target_id)?;
-    Ok(list_installed_content_with_cache(
-        &root,
-        Some(&st.dirs.cache),
-        &project_type,
-    ))
+    let cache = st.dirs.cache.clone();
+    // Hashing mods and extracting icons from jars must not block the window event loop.
+    tauri::async_runtime::spawn_blocking(move || {
+        list_installed_content_with_cache(&root, Some(&cache), &project_type)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1397,7 +1399,7 @@ fn list_server_worlds_cmd(st: State<AppState>, server_id: u32) -> Vec<WorldInfo>
 }
 
 #[tauri::command]
-fn list_all_worlds_cmd(st: State<AppState>) -> Vec<WorldInfo> {
+async fn list_all_worlds_cmd(st: State<'_, AppState>) -> Result<Vec<WorldInfo>, String> {
     let inst_pairs: Vec<(String, String)> = st
         .instances
         .lock()
@@ -1414,14 +1416,19 @@ fn list_all_worlds_cmd(st: State<AppState>) -> Vec<WorldInfo> {
         .map(|s| (s.id, s.name.clone()))
         .collect();
 
-    let mut out = Vec::new();
-    for (id, name) in inst_pairs {
-        out.extend(list_instance_worlds(&st.dirs.instance_mc_dir(&id), &id, &name));
-    }
-    for (sid, sname) in srv_pairs {
-        out.extend(list_server_worlds(&st.dirs.server_dir(sid), sid, &sname));
-    }
-    out
+    let dirs = st.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for (id, name) in inst_pairs {
+            out.extend(list_instance_worlds(&dirs.instance_mc_dir(&id), &id, &name));
+        }
+        for (sid, name) in srv_pairs {
+            out.extend(list_server_worlds(&dirs.server_dir(sid), sid, &name));
+        }
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

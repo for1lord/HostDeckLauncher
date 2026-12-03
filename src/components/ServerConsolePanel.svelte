@@ -7,6 +7,7 @@
 
   interface Props {
     server: ServerEntry;
+    busy: boolean;
     logs: string;
     onClearLogs: () => void;
     onToggleRun: () => void;
@@ -14,7 +15,7 @@
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { server, logs, onClearLogs, onToggleRun, onRestartServer, onToast }: Props = $props();
+  let { server, busy, logs, onClearLogs, onToggleRun, onRestartServer, onToast }: Props = $props();
 
   let cmdInput = $state('');
   let searchQuery = $state('');
@@ -74,7 +75,7 @@
 
   async function sendCmd(raw?: string) {
     const text = (raw ?? cmdInput).trim();
-    if (!text) return;
+    if (!text || server.status !== 'running') return;
     try {
       await api.sendServerCommand(server.id, text);
       if (!raw) {
@@ -114,7 +115,7 @@
 
   async function copyLogs() {
     const text = filteredLines.join('\n');
-    if (!text) return;
+    if (!text || server.status !== 'running') return;
     try {
       await navigator.clipboard.writeText(text);
       onToast('Лог консоли скопирован в буфер обмена', 'ok');
@@ -133,7 +134,7 @@
         class:warn={server.status === 'starting' || server.status === 'stopping'}
         class:off={server.status === 'stopped'}
       >
-        {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : 'Остановлен'}
+        {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : server.status === 'stopping' ? 'Остановка' : 'Остановлен'}
       </span>
       <span class="hint mono">
         CPU {server.cpu.toFixed(1)}% • RAM {server.ramUseGb.toFixed(2)}/{server.ramGb} GB • строк: {filteredLines.length}
@@ -169,7 +170,7 @@
       <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
 
       {#if server.status === 'running'}
-        <button type="button" class="btn-secondary mini" onclick={onRestartServer}>
+        <button type="button" class="btn-secondary mini" disabled={busy} onclick={onRestartServer}>
           {@html ICONS.sync}
           <span>Перезапуск</span>
         </button>
@@ -178,6 +179,7 @@
         type="button"
         class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
         style="height:30px;padding:0 11px;font-size:11.5px"
+        disabled={busy || !['stopped', 'running'].includes(server.status)}
         onclick={onToggleRun}
       >
         {@html server.status === 'running' ? ICONS.stop : ICONS.play}
@@ -221,6 +223,7 @@
         class="btn-secondary mini"
         style="height:26px;padding:0 8px;font-size:11px;border-style:dashed"
         data-tip={ptip}
+        disabled={server.status !== 'running'}
         onclick={() => prefillCmd(pref)}
       >
         {pref.trim()} …
@@ -255,6 +258,7 @@
   >
     <span>&gt;</span>
     <input
+      disabled={server.status !== 'running'}
       bind:this={inputEl}
       placeholder={server.status === 'running'
         ? 'Введите команду сервера (без слэша /: op Ник, gamemode creative Ник, gamerule ...) • ↑/↓ история'
@@ -263,11 +267,10 @@
       onkeydown={handleKeydown}
     />
     <button
-      type="button"
+      type="submit"
       class="btn-primary"
       style="height:30px;margin:4px 6px;padding:0 12px;font-size:11.5px"
       disabled={server.status !== 'running' || !cmdInput.trim()}
-      onclick={() => sendCmd()}
     >
       Отправить
     </button>

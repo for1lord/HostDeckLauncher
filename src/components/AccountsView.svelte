@@ -71,6 +71,7 @@
     };
     img.onerror = drawPlaceholder;
     img.src = acc.skinUrl.replace(/^http:\/\//i, 'https://');
+    return () => { img.onload = null; img.onerror = null; };
   });
 
   async function addOffline(e: SubmitEvent) {
@@ -146,12 +147,13 @@
   function onSkinFile(ev: Event) {
     const input = ev.currentTarget as HTMLInputElement;
     const f = input.files?.[0];
-    if (!f || !activeAcc) return;
+    if (!f || activeAcc?.kind !== 'microsoft') return;
+    const id = activeAcc.id, variant = skinVariant;
     const reader = new FileReader();
     reader.onload = async () => {
       try {
         const res = String(reader.result || '');
-        const list = await api.uploadSkinBase64(activeAcc.id, res, skinVariant);
+        const list = await api.uploadSkinBase64(id, res, variant);
         onUpdateAccounts(list);
         onToast('Скин загружен в Mojang Profile API', 'ok');
       } catch (e) {
@@ -215,7 +217,7 @@
       <form onsubmit={addOffline} style="display:flex;gap:8px;align-items:end">
         <div class="field" style="flex:1;margin-bottom:0" data-tip="Локальный ник с постоянным UUIDv3 для LAN-игры и серверов без online-mode">
           <label for="offNick">Оффлайн-профиль (без лицензии / локальный LAN)</label>
-          <input id="offNick" class="inp" placeholder="StevePlayer" maxlength="16" bind:value={offlineNick} />
+          <input id="offNick" class="inp" placeholder="StevePlayer" required maxlength="16" pattern="[A-Za-z0-9_]+" title="1–16 латинских букв, цифр или _" bind:value={offlineNick} />
         </div>
         <button type="submit" class="btn-secondary">Создать</button>
       </form>

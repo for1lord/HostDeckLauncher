@@ -15,6 +15,8 @@
 
   let allWorlds = $state<WorldInfo[]>([]);
   let loading = $state(false);
+  let loadError = $state('');
+  let loadRequest = 0;
   let sourceFilter = $state<'all' | 'instance' | 'server'>('all');
   let targetServerId = $state<number>(0);
   let targetInstanceId = $state<string>('');
@@ -23,8 +25,8 @@
     const srvs = servers;
     const compId = activeInstance?.companionServerId;
     untrack(() => {
-      if (srvs.length > 0 && (!targetServerId || !srvs.some((s) => s.id === targetServerId))) {
-        targetServerId = compId || srvs[0].id;
+      if (!srvs.some((s) => s.id === targetServerId)) {
+        targetServerId = srvs.find((s) => s.id === compId)?.id ?? srvs[0]?.id ?? 0;
       }
     });
   });
@@ -33,26 +35,30 @@
     const insts = instances;
     const curId = activeInstance?.id;
     untrack(() => {
-      if (insts.length > 0 && (!targetInstanceId || !insts.some((i) => i.id === targetInstanceId))) {
-        targetInstanceId = curId || insts[0].id;
+      if (!insts.some((i) => i.id === targetInstanceId)) {
+        targetInstanceId = curId || insts[0]?.id || '';
       }
     });
   });
 
+  // World enumeration walks saves on disk. Metrics-only server ticks are not changes of source.
+  let sourceList = $derived(JSON.stringify([...instances, ...servers].map((s) => [s.id, s.name])));
   $effect(() => {
-    void instances.length;
-    void servers.length;
+    void sourceList;
     untrack(() => reload());
   });
 
   async function reload() {
+    const request = ++loadRequest;
     loading = true;
+    loadError = '';
     try {
-      allWorlds = await api.listAllWorlds();
-    } catch {
-      allWorlds = [];
+      const list = await api.listAllWorlds();
+      if (request === loadRequest) allWorlds = list;
+    } catch (err) {
+      if (request === loadRequest) loadError = String(err);
     } finally {
-      loading = false;
+      if (request === loadRequest) loading = false;
     }
   }
 
@@ -116,8 +122,7 @@
     }
   }
 
-  async function copySeed(seed: string | number) {
-    const text = String(seed);
+  async function copySeed(text: string) {
     try {
       await navigator.clipboard.writeText(text);
       onToast(`Сид скопирован: ${text}`, 'ok');
@@ -180,6 +185,8 @@
 
   {#if loading}
     <div class="empty">Сканирование папок миров (saves/ и миры серверов)...</div>
+  {:else if loadError}
+    <div class="empty" role="alert">Не удалось прочитать список миров: {loadError}</div>
   {:else if visibleWorlds.length === 0}
     <div class="empty">
       {#if sourceFilter === 'instance'}
