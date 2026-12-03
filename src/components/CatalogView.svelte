@@ -2,6 +2,8 @@
   import { onMount, untrack } from 'svelte';
   import { api, isTauriEnv } from '../lib/api';
   import Modal from './Modal.svelte';
+  import CatalogDownloadList from './CatalogDownloadList.svelte';
+  import type { CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import { ICONS } from '../lib/icons';
   import type {
     CatalogHit,
@@ -22,7 +24,7 @@
     settings: LauncherSettings;
     hasEmbeddedCfKey?: boolean;
     pendingRefreshTick: number;
-    installingVer: string | null;
+    downloads: CatalogDownloads;
     onContentInstalled: () => void;
     onSaveSettings: (s: LauncherSettings) => Promise<void>;
     initialProjectType?: string;
@@ -39,7 +41,7 @@
     settings,
     hasEmbeddedCfKey = false,
     pendingRefreshTick,
-    installingVer = $bindable(),
+    downloads,
     onContentInstalled,
     onSaveSettings,
     initialProjectType = 'mod',
@@ -301,64 +303,42 @@
     return () => { current = false; };
   });
 
-  // A modpack is not installed into an existing profile: it is downloaded (.mrpack / CurseForge .zip)
-  // and becomes a new profile with its own Minecraft version, loader, mods and configs.
-  async function installModpack(hit: CatalogHit, versionId?: string) {
-    installingVer = versionId || hit.projectId;
-    try {
-      const rep = await api.installModpack({
-        source,
-        projectId: hit.projectId,
-        versionId: versionId ?? null,
-        loader,
-        mcVersion: mcFilter.trim() || null,
-        iconUrl: hit.iconUrl ?? null,
-      });
-      pickedProject = null;
-      onCreatedInstance(rep.instance);
-      const warn =
-        rep.skippedWarnings.length > 0 ? ` Предупреждений: ${rep.skippedWarnings.length}.` : '';
-      onToast(
-        `Сборка «${rep.instance.name}» скачана (${rep.downloadedFiles} файлов) и добавлена в профили.${warn}`,
-        rep.skippedWarnings.length > 0 ? 'info' : 'ok'
-      );
-    } catch (e) {
-      onToast(`Ошибка загрузки сборки: ${e}`, 'err');
-    } finally {
-      installingVer = null;
-    }
-  }
+  let targetKey = $derived(projectType === 'modpack' ? 'new-profile' : `${targetKind}:${targetId}:${projectType}`);
+  let installing = $derived(Boolean(downloads.active));
+  let installingProject = $derived(downloads.active?.source === source && downloads.active?.targetKey === targetKey
+    ? downloads.active.projectId : null);
 
-  async function quickInstall(hit: CatalogHit, versionId?: string) {
-    if (installingVer !== null || installHint || (!versionId && (loadingInstalled || isHitInstalled(hit)))) return;
-    // Modrinth v2 reports plugins and datapacks as 'mod'; use the searched category.
-    const pt = projectType;
-    if (pt === 'modpack') {
-      await installModpack(hit, versionId);
-      return;
-    }
-    installingVer = versionId || hit.projectId;
+  async function quickInstall(hit: CatalogHit, version?: CatalogVersion) {
+    if (downloads.active || installHint || (!version && (loadingInstalled || isHitInstalled(hit)))) return;
+    const isPack = projectType === 'modpack';
+    const id = downloads.begin({
+      title: hit.title, projectId: hit.projectId, source, targetKey, version: version?.versionNumber ?? null,
+      destination: isPack ? 'Новый профиль' : `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target?.name}`,
+    });
+    if (id === undefined) return;
+    pickedProject = null; // Reveal progress in the sidebar for explicitly selected versions too.
+    const params = { source, projectId: hit.projectId, versionId: version?.id, loader, mcVersion: mcFilter.trim() || null };
+    const onProgress = downloads.progressHandler(id);
     try {
-      const installedFiles = await api.installCatalogItem({
-        source,
-        targetKind,
-        targetId,
-        projectId: hit.projectId,
-        projectType: pt,
-        versionId: versionId ?? null,
-        loader,
-        mcVersion: mcFilter.trim() || null,
-      });
-      onToast(
-        `Установлено (${installedFiles.length} файл(ов)): ${installedFiles.join(', ')}`,
-        'ok'
-      );
-      pickedProject = null;
-      onContentInstalled();
+      if (isPack) {
+        const rep = await api.installModpack({ ...params, iconUrl: hit.iconUrl }, onProgress);
+        const detail = `Профиль «${rep.instance.name}» создан. Скачано файлов: ${rep.downloadedFiles}.`;
+        downloads.complete(id, detail, rep.skippedWarnings);
+        onCreatedInstance(rep.instance);
+        onToast(detail + (rep.skippedWarnings.length ? ` Предупреждений: ${rep.skippedWarnings.length}.` : ''),
+          rep.skippedWarnings.length ? 'info' : 'ok');
+      } else {
+        // Modrinth v2 reports plugins and datapacks as 'mod'; install the searched category.
+        const rep = await api.installCatalogItem({ ...params, targetKind, targetId, projectType }, onProgress);
+        const detail = rep.installedFiles.length === 1 ? rep.installedFiles[0] : `Установлено файлов: ${rep.installedFiles.length}.`;
+        downloads.complete(id, detail, rep.skippedWarnings);
+        onContentInstalled();
+        onToast(rep.skippedWarnings.length ? `«${hit.title}»: предупреждений — ${rep.skippedWarnings.length}. См. загрузки.`
+          : `Установлено: ${rep.installedFiles.join(', ')}`, rep.skippedWarnings.length ? 'info' : 'ok');
+      }
     } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      installingVer = null;
+      downloads.fail(id, String(e));
+      onToast(`Не удалось установить «${hit.title}»: ${e}`, 'err');
     }
   }
 
@@ -573,13 +553,13 @@
                 style={installed
                   ? 'height:32px;font-size:11.5px;flex:1;border-color:rgba(74,222,128,0.4);color:var(--semantic-success)'
                   : 'height:32px;font-size:11.5px;flex:1'}
-                disabled={installingVer !== null || loadingInstalled || installed || Boolean(installHint)}
+                disabled={installing || loadingInstalled || installed || Boolean(installHint)}
                 title={installHint || undefined}
                 onclick={() => quickInstall(hit)}
               >
                 {@html ICONS.download}
                 <span>
-                  {installingVer === hit.projectId
+                  {installingProject === hit.projectId
                     ? 'Загрузка...'
                     : projectType === 'modpack'
                       ? 'Скачать сборку'
@@ -588,7 +568,7 @@
                         : 'Установить'}
                 </span>
               </button>
-              <button type="button" class="btn-secondary mini" disabled={installingVer !== null} onclick={() => (pickedProject = hit)}>
+              <button type="button" class="btn-secondary mini" disabled={installing} onclick={() => (pickedProject = hit)}>
                 Версии
               </button>
             </div>
@@ -674,17 +654,7 @@
         </div>
       {/if}
 
-      <div class="kv">
-        <span>Найдено в {source === 'curseforge' ? 'CurseForge' : 'Modrinth'}</span>
-        <span class="tnum">{!desktop || needsCfKey || searching || searchError ? '—' : totalHits}</span>
-      </div>
-      <div class="kv" data-tip="Обязательные зависимости скачиваются и проверяются по SHA-1 автоматически">
-        <span>Зависимости</span>
-        <span>Автоустановка</span>
-      </div>
-      <p class="hint">
-        При установке мода HostDeck автоматически докачивает обязательные зависимости (например Fabric API или библиотечные моды) с проверкой SHA-1.
-      </p>
+      <CatalogDownloadList {downloads} />
     </aside>
   </div>
 </div>
@@ -714,11 +684,11 @@
                 type="button"
                 class="btn-primary"
                 style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
-                disabled={installingVer !== null || Boolean(installHint)}
+                disabled={installing || Boolean(installHint)}
                 title={installHint || undefined}
-                onclick={() => pickedProject && quickInstall(pickedProject, v.id)}
+                onclick={() => pickedProject && quickInstall(pickedProject, v)}
               >
-                {installingVer === v.id ? '...' : 'Выбрать'}
+                Выбрать
               </button>
             </div>
           {/each}

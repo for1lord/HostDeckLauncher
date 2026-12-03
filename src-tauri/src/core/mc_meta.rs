@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
+use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,13 +168,32 @@ pub fn maven_coords_to_relpath(coords: &str) -> Option<String> {
     Some(format!("{group_path}/{artifact}/{version}/{file}"))
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "stage", rename_all = "camelCase")]
+pub enum FileProgress {
+    Checking,
+    Downloading { received: u64, total: Option<u64> },
+    Saving,
+}
+
 pub async fn download_file_verified(
     client: &reqwest::Client,
     url: &str,
     dest: &Path,
     expected_sha1: Option<&str>,
 ) -> Result<(), String> {
+    download_file_with_progress(client, url, dest, expected_sha1, |_| {}).await
+}
+
+pub async fn download_file_with_progress(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    mut progress: impl FnMut(FileProgress),
+) -> Result<(), String> {
     if dest.is_file() {
+        progress(FileProgress::Checking);
         if let Some(want) = expected_sha1 {
             if let Ok(got) = sha1_file(dest) {
                 if got.eq_ignore_ascii_case(want) {
@@ -184,33 +205,49 @@ pub async fn download_file_verified(
         }
     }
 
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-    }
-    let bytes = client
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    progress(FileProgress::Downloading { received: 0, total: None });
+    let mut response = client
         .get(url)
         .send()
         .await
         .map_err(|e| format!("download {url}: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("HTTP {url}: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("read {url}: {e}"))?;
+        .map_err(|e| format!("HTTP {url}: {e}"))?;
+    let total = response.content_length();
+    let mut received = 0;
+    progress(FileProgress::Downloading { received, total });
 
-    let tmp = dest.with_extension("part");
+    // Stream to a private sibling of the destination. An interrupted transfer or
+    // a failed verification drops the temporary file, never a previously installed file.
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| format!("create {}: {e}", dest.display()))?;
     {
-        let mut f = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        f.write_all(&bytes).map_err(|e| format!("write: {e}"))?;
+        let mut out = BufWriter::new(tmp.as_file_mut());
+        let mut last_update = Instant::now();
+        while let Some(chunk) = response.chunk().await.map_err(|e| format!("read {url}: {e}"))? {
+            out.write_all(&chunk).map_err(|e| format!("write: {e}"))?;
+            let first_chunk = received == 0;
+            received += chunk.len() as u64;
+            if first_chunk || last_update.elapsed() >= Duration::from_millis(150) {
+                progress(FileProgress::Downloading { received, total });
+                last_update = Instant::now();
+            }
+        }
+        out.flush().map_err(|e| format!("write: {e}"))?;
     }
+    // Close the writing handle before reopening/verifying and replacing on Windows.
+    let tmp = tmp.into_temp_path();
+    progress(FileProgress::Downloading { received, total });
     if let Some(want) = expected_sha1 {
+        progress(FileProgress::Checking);
         let got = sha1_file(&tmp)?;
         if !got.eq_ignore_ascii_case(want) {
-            let _ = fs::remove_file(&tmp);
             return Err(format!("SHA1 mismatch for {url}: got {got}, expected {want}"));
         }
     }
-    fs::rename(&tmp, dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
+    progress(FileProgress::Saving);
+    tmp.persist(dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
     Ok(())
 }
 
@@ -617,4 +654,67 @@ pub fn merge_dedup_classpath(paths: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    const TEST_SHA1: &str = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
+
+    // One deterministic response, no external service or catalog key.
+    async fn serve(reply: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut conn, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut conn).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() { break; }
+            }
+            drop(lines);
+            conn.write_all(reply.as_bytes()).await.unwrap();
+        });
+        format!("http://{addr}/mod.jar")
+    }
+
+    #[tokio::test]
+    async fn reports_body_bytes_and_only_known_totals_and_skips_cached_files() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for (reply, expected) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest", Some(4)),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("mod.jar");
+            let url = serve(reply).await;
+            let mut events = Vec::new();
+            download_file_with_progress(&client, &url, &dest, Some(TEST_SHA1), |e| events.push(e))
+                .await.unwrap();
+            assert_eq!(fs::read(&dest).unwrap().as_slice(), b"test");
+            assert!(events.iter().any(|e| matches!(e, FileProgress::Downloading { received: 4, total } if *total == expected)));
+            assert!(matches!(events.last(), Some(FileProgress::Saving)));
+
+            events.clear();
+            download_file_with_progress(&client, "not a URL", &dest, Some(TEST_SHA1), |e| events.push(e))
+                .await.unwrap();
+            assert!(matches!(events.as_slice(), [FileProgress::Checking]));
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_verification_or_interrupted_read_preserves_the_destination() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mod.jar");
+        fs::write(&dest, b"previous").unwrap();
+        for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\noops", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ntest"] {
+            let url = serve(reply).await;
+            assert!(download_file_verified(&client, &url, &dest, Some(TEST_SHA1)).await.is_err());
+            assert_eq!(fs::read(&dest).unwrap().as_slice(), b"previous");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
 }

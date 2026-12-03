@@ -13,6 +13,7 @@
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
+  import { CatalogDownloads } from './lib/catalogDownloads.svelte';
   import type {
     Account,
     Instance,
@@ -36,7 +37,7 @@
   let activeView = $state<NavView>('instances');
   let serverSubTab = $state<ServerTab>('overview');
   let catalogProjectType = $state('mod');
-  let catalogInstallingId = $state<string | null>(null);
+  const catalogDownloads = new CatalogDownloads();
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state('0.3.5');
@@ -627,7 +628,7 @@
         {settings}
         {hasEmbeddedCfKey}
         {pendingRefreshTick}
-        bind:installingVer={catalogInstallingId}
+        downloads={catalogDownloads}
         onContentInstalled={() => pendingRefreshTick++}
         onSaveSettings={saveSettings}
         initialProjectType={catalogProjectType}

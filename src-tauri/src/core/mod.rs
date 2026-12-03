@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod catalog;
+pub mod catalog_progress;
 pub mod diagnostics;
 pub mod dirs;
 pub mod fs_ops;
