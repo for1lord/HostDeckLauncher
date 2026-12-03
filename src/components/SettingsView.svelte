@@ -32,17 +32,15 @@
   let showCfKey = $state(false);
   let portChanged = $derived(draft.companionIpcPort !== settings.companionIpcPort);
 
-  $effect(() => {
-    const extKey = settings.curseforgeApiKey ?? '';
-    if (extKey !== draft.curseforgeApiKey && !saving) {
-      draft.curseforgeApiKey = extKey;
-    }
-  });
-
   async function save() {
+    if (!Number.isInteger(draft.companionIpcPort) || draft.companionIpcPort < 1024 || draft.companionIpcPort > 65535) {
+      onToast('IPC-порт должен быть целым числом от 1024 до 65535', 'err');
+      return;
+    }
     saving = true;
     try {
       const prevPort = settings.companionIpcPort;
+      draft.curseforgeApiKey = draft.curseforgeApiKey.trim();
       await onSaveSettings({ ...draft });
       if (draft.companionIpcPort !== prevPort) {
         onToast('Настройки сохранены (новый IPC-порт применится после перезапуска)', 'info');

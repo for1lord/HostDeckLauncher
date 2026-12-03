@@ -103,7 +103,8 @@ pub struct WorldInfo {
     pub game_mode: String,
     pub hardcore: bool,
     pub version_name: Option<String>,
-    pub seed: Option<i64>,
+    // A 64-bit Minecraft seed must cross the WebView JSON boundary losslessly.
+    pub seed: Option<String>,
     pub last_played: Option<i64>,
     pub size_mb: f64,
     pub icon_base64: Option<String>,

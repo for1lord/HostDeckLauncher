@@ -14,6 +14,7 @@
     ServerEntry,
     TunnelInfo,
   } from '../lib/types';
+  import Modal from './Modal.svelte';
   import CrashBanner from './CrashBanner.svelte';
 
   interface Props {
@@ -70,6 +71,7 @@
   let draft = $state<Instance | null>(null);
   let jvmPreset = $state('default');
   let saving = $state(false);
+  let launching = $state(false);
   let syncing = $state(false);
   let exporting = $state(false);
   let cloning = $state(false);
@@ -113,30 +115,33 @@
   let shortcutModalOpen = $state(false);
   let shortcutQuickPlay = $state(true);
 
-  let prevInstId = '';
+  let contentRequest = 0;
+  let pendingRequest = 0;
+  let instanceId = $derived(instance?.id);
 
   $effect(() => {
-    const inst = instance;
-    draft = inst ? { ...inst } : null;
-    jvmPreset = detectJvmPresetId(inst?.jvmArgs, CLIENT_JVM_PRESETS);
-    if ((inst?.id ?? '') !== prevInstId) {
-      prevInstId = inst?.id ?? '';
-      untrack(() => {
-        moreMenuOpen = false;
-        selectedFiles = [];
-        bisectActive = false;
-        bisectCulprit = null;
-        queueActive = false;
-        queueCurrentFileId = null;
-        confirmDelete = false;
-        const other = allInstances.find((x) => x.id !== prevInstId);
-        if (other && !tplSourceId) tplSourceId = other.id;
-      });
-    }
+    const id = instanceId;
+    untrack(() => {
+      draft = instance ? { ...instance } : null;
+      jvmPreset = detectJvmPresetId(instance?.jvmArgs, CLIENT_JVM_PRESETS);
+      moreMenuOpen = false;
+      pendingCf = [];
+      installed = [];
+      bisectActive = false;
+      bisectCulprit = null;
+      queueActive = false;
+      queueCurrentFileId = null;
+      confirmDelete = false;
+      if (!allInstances.some((x) => x.id !== id && x.id === tplSourceId)) {
+        tplSourceId = allInstances.find((x) => x.id !== id)?.id ?? '';
+      }
+      friendModalOpen = false;
+      shortcutModalOpen = false;
+    });
   });
 
   $effect(() => {
-    const id = instance?.id;
+    const id = instanceId;
     const pt = contentTab;
     void pendingRefreshTick;
     if (!id) {
@@ -144,8 +149,10 @@
       pendingCf = [];
       return;
     }
-    loadPendingCf(id);
-    loadContent(id, pt);
+    untrack(() => {
+      loadPendingCf(id);
+      loadContent(id, pt);
+    });
   });
 
   $effect(() => {
@@ -203,31 +210,47 @@
   }
 
   async function loadPendingCf(instId: string) {
+    const request = ++pendingRequest;
     try {
-      pendingCf = await api.getPendingCfFiles(instId);
+      const items = await api.getPendingCfFiles(instId);
+      if (request === pendingRequest && instanceId === instId) pendingCf = items;
     } catch {
-      pendingCf = [];
+      if (request === pendingRequest && instanceId === instId) pendingCf = [];
     }
   }
 
   async function loadContent(instId: string, pt: string) {
+    const request = ++contentRequest;
+    const current = () => request === contentRequest && instId === instanceId && pt === contentTab;
     loadingContent = true;
     try {
-      installed = await api.listInstalledContent('instance', instId, pt);
-      selectedFiles = selectedFiles.filter((f) => installed.some((i) => i.file === f));
+      const list = await api.listInstalledContent('instance', instId, pt);
+      if (!current()) return;
+      installed = list;
+      selectedFiles = selectedFiles.filter((f) => list.some((i) => i.file === f));
     } catch {
-      installed = [];
+      if (current()) installed = [];
     } finally {
-      loadingContent = false;
+      if (current()) loadingContent = false;
     }
   }
+
+  // A batch action must never include invisible files left over from another filter/folder.
+  $effect(() => {
+    void contentTab;
+    void contentSearch;
+    void instanceId;
+    selectedFiles = [];
+  });
 
   async function collectFromDownloads(silent = false) {
     if (!instance || autoScanBusy) return;
     autoScanBusy = true;
     if (!silent) collectingPending = true;
+    const id = instance.id;
     try {
-      const res = await api.collectPendingCfFromDownloads(instance.id, silent);
+      const res = await api.collectPendingCfFromDownloads(id, silent);
+      if (id !== instanceId) return;
       pendingCf = res.remaining;
       if (res.collected > 0) {
         onToast(`Автоперенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
@@ -280,36 +303,45 @@
     if (!instance) return;
     queueActive = false;
     queueCurrentFileId = null;
-    await api.dismissPendingCfFiles(instance.id);
-    pendingCf = [];
+    const id = instance.id;
+    try {
+      await api.dismissPendingCfFiles(id);
+      if (instanceId === id) pendingCf = [];
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
   }
 
   async function launch(quickServerId?: number | null) {
-    if (!instance) return;
+    const inst = instance;
+    if (!inst || inst.status !== 'stopped' || launching) return;
+    launching = true;
     try {
       if (autoUpdateMods) {
         await autoUpdateModsBeforeLaunch({
           targetKind: 'instance',
-          targetId: instance.id,
-          mcVersion: instance.mcVersion,
-          loader: instance.loader,
+          targetId: inst.id,
+          mcVersion: inst.mcVersion,
+          loader: inst.loader,
           onToast,
         });
       }
-      await api.launchInstance(instance.id, quickServerId ?? null);
-      onRefreshInstance({ ...instance, status: 'running' });
+      await api.launchInstance(inst.id, quickServerId ?? null);
       onToast(quickServerId ? 'Запуск с входом на сервер...' : 'Minecraft запущен', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
+    } finally {
+      launching = false;
     }
   }
 
   async function syncCompanion() {
     if (!instance) return;
     syncing = true;
+    const id = instance.id;
     try {
-      const resp = await api.syncCompanionServer(instance.id);
-      onSyncedCompanion(instance.id, resp.server, resp.syncedMods, resp.skippedClientMods);
+      const resp = await api.syncCompanionServer(id);
+      onSyncedCompanion(id, resp.server, resp.syncedMods, resp.skippedClientMods);
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -404,9 +436,10 @@
     }
     confirmDelete = false;
     moreMenuOpen = false;
+    const id = instance.id;
     try {
-      await api.deleteInstance(instance.id);
-      onDeleted(instance.id);
+      await api.deleteInstance(id);
+      onDeleted(id);
       onToast('Профиль удалён', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
@@ -414,10 +447,12 @@
   }
 
   async function saveSettings() {
-    if (!draft) return;
+    if (!instance || !draft) return;
     saving = true;
     try {
-      const updated = await api.updateInstance(draft);
+      // Don't roll back a status, icon, linked server or play time that changed while editing.
+      const { name, ramMb, cpuLimit, width, height, javaPath, jvmArgs, companionModEnabled } = draft;
+      const updated = await api.updateInstance({ ...instance, name, ramMb, cpuLimit, width, height, javaPath, jvmArgs, companionModEnabled });
       onRefreshInstance(updated);
       onToast('Настройки профиля сохранены', 'ok');
     } catch (e) {
@@ -521,7 +556,7 @@
   }
 
   async function runBatch(action: 'enable' | 'disable' | 'delete') {
-    if (!instance || selectedFiles.length === 0) return;
+    if (!instance || batchBusy || loadingContent || selectedFiles.length === 0) return;
     batchBusy = true;
     try {
       if (action === 'delete') {
@@ -670,7 +705,7 @@
             <button
               type="button"
               class="btn-primary"
-              disabled={instance.status !== 'stopped'}
+              disabled={launching || instance.status !== 'stopped'}
               onclick={() => launch(null)}
             >
               {@html ICONS.play}
@@ -766,7 +801,7 @@
               <button
                 type="button"
                 class="btn-primary mini"
-                disabled={instance.status !== 'stopped'}
+                disabled={launching || instance.status !== 'stopped'}
                 onclick={() => launch(companionServer.id)}
                 data-tip="Запускает игру и сразу подключает к этому серверу (QuickPlay)"
               >
@@ -889,7 +924,7 @@
           <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>Датапаки</button>
         </div>
 
-        {#if bisectActive}
+        {#if bisectActive && contentTab === 'mod'}
           <div class="bisect-box">
             {#if bisectCulprit}
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
@@ -953,6 +988,7 @@
             <div class="inst-item" class:off={!item.enabled}>
               <input
                 type="checkbox"
+                aria-label={`Выбрать ${item.file}`}
                 checked={selectedFiles.includes(item.file)}
                 onchange={() => toggleSelectFile(item.file)}
               />
@@ -1175,8 +1211,7 @@
 {/if}
 
 {#if friendModalOpen && instance}
-  <div class="overlay" role="dialog" aria-modal="true">
-    <div class="modal">
+  <Modal label="Пакет для друга" onClose={() => (friendModalOpen = false)}>
       <h2>Экспорт «Пакет для друга» (.mrpack)</h2>
       <div class="sub">Собирает моды, конфиги, ресурспаки и шейдеры профиля «{instance.name}» в архив .mrpack</div>
       {#if companionServer}
@@ -1203,13 +1238,11 @@
           {exporting ? 'Упаковка...' : 'Сохранить .mrpack'}
         </button>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}
 
 {#if shortcutModalOpen && instance}
-  <div class="overlay" role="dialog" aria-modal="true">
-    <div class="modal">
+  <Modal label="Ярлык на рабочий стол" onClose={() => (shortcutModalOpen = false)}>
       <h2>Ярлык на рабочий стол (.lnk)</h2>
       <div class="sub">Создаёт ярлык запуска «{instance.name}» одним кликом</div>
       {#if companionServer}
@@ -1222,6 +1255,5 @@
         <button type="button" class="btn-secondary" onclick={() => (shortcutModalOpen = false)}>Отмена</button>
         <button type="button" class="btn-primary" onclick={createShortcut}>Создать ярлык</button>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}

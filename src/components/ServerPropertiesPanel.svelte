@@ -528,6 +528,8 @@
   let propsMap = $state<Record<string, string>>({});
   let loading = $state(false);
   let saving = $state(false);
+  let loadError = $state('');
+  let loadRequest = 0;
   let dirty = $state(false);
   let activeCat = $state<CatId>('all');
   let query = $state('');
@@ -544,23 +546,27 @@
       loadedServerId = sid;
       untrack(() => {
         dirty = false;
+        propsMap = {};
+        rawText = '';
         loadProps(sid);
       });
     }
   });
 
   async function loadProps(sid: number) {
+    const request = ++loadRequest;
     loading = true;
+    loadError = '';
     try {
       const data = await api.getServerProperties(sid);
-      if (sid !== loadedServerId) return;
+      if (request !== loadRequest) return;
       propsMap = { ...data };
       syncRawFromMap(propsMap);
       dirty = false;
     } catch (e) {
-      onToast(`Не удалось прочитать server.properties: ${e}`, 'err');
+      if (request === loadRequest) loadError = String(e);
     } finally {
-      if (sid === loadedServerId) loading = false;
+      if (request === loadRequest) loading = false;
     }
   }
 
@@ -605,14 +611,18 @@
   }
 
   async function saveAll(silent = false): Promise<boolean> {
+    if (saving || loading || loadError) return false;
     saving = true;
     try {
       if (rawMode) {
         applyRawToMap();
       }
-      const updated = await api.saveServerProperties(server.id, propsMap);
-      dirty = false;
-      syncRawFromMap(propsMap);
+      const submitted = propsMap, raw = rawText;
+      const updated = await api.saveServerProperties(server.id, submitted);
+      if (server.id === updated.id && submitted === propsMap && raw === rawText) {
+        dirty = false;
+        syncRawFromMap(submitted);
+      }
       onRefreshServer(updated);
       if (!silent) {
         onToast(
@@ -675,7 +685,7 @@
         {rawMode ? 'Визуальная форма' : 'Текст файла (raw)'}
       </button>
 
-      <button type="button" class="btn-secondary mini" disabled={loading} onclick={() => loadProps(server.id)}>
+      <button type="button" class="btn-secondary mini" disabled={loading || saving} onclick={() => loadProps(server.id)}>
         {@html ICONS.sync}
         <span>Перечитать</span>
       </button>
@@ -686,7 +696,7 @@
         <button
           type="button"
           class="btn-secondary"
-          disabled={saving}
+          disabled={saving || loading || Boolean(loadError)}
           data-tip="Сохраняет server.properties и сразу перезапускает сервер, чтобы применить новую дальность чанков и правила"
           onclick={() => onRestartWithSave(() => saveAll(true))}
         >
@@ -695,7 +705,7 @@
         </button>
       {/if}
 
-      <button type="button" class="btn-primary" disabled={saving || loading} onclick={() => saveAll(false)}>
+      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={() => saveAll(false)}>
         <span>{saving ? 'Сохранение...' : dirty ? 'Сохранить настройки*' : 'Сохранить настройки'}</span>
       </button>
     </div>
@@ -713,15 +723,17 @@
 
   {#if loading}
     <div class="empty">Загрузка server.properties...</div>
+  {:else if loadError}
+    <div class="empty" role="alert">Не удалось прочитать server.properties: {loadError}. Нажмите «Перечитать», чтобы повторить.</div>
   {:else if rawMode}
-    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:8px;min-height:360px">
+    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:8px;min-height:0">
       <h3>
         <span>Прямое редактирование server.properties</span>
         <span class="hint mono">Формат: ключ=значение</span>
       </h3>
       <textarea
         class="inp mono"
-        style="flex:1;min-height:320px;resize:vertical;line-height:1.5"
+        style="flex:1;min-height:0;resize:none;line-height:1.5"
         bind:value={rawText}
         oninput={() => (dirty = true)}
       ></textarea>

@@ -72,7 +72,7 @@ pub async fn search_modrinth(
     let mut facets: Vec<Vec<String>> = Vec::new();
     facets.push(vec![format!("project_type:{project_type}")]);
 
-    if project_type == "mod" || project_type == "plugin" {
+    if matches!(project_type, "mod" | "plugin" | "modpack") {
         if let Some(l) = loader.filter(|s| !s.trim().is_empty() && *s != "vanilla") {
             facets.push(vec![format!("categories:{}", l.to_lowercase())]);
         }
@@ -889,7 +889,8 @@ fn cf_loader_type(loader: Option<&str>) -> Option<u32> {
 fn cf_sort_field(sort: &str) -> &'static str {
     match sort {
         "downloads" => "6",
-        "updated" | "newest" => "3",
+        "updated" => "3",
+        "newest" => "11",
         _ => "2",
     }
 }

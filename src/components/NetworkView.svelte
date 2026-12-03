@@ -10,11 +10,13 @@
     onNetworkUpdated?: (info: NetworkInfo) => void;
     onProbeUpdated?: (res: PortProbeResult) => void;
     servers: ServerEntry[];
+    selectedServerId: number;
+    selectedPort: number;
     settings: LauncherSettings;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { lanIp, wanIp = null, onNetworkUpdated, onProbeUpdated, servers, settings, onToast }: Props = $props();
+  let { lanIp, wanIp = null, onNetworkUpdated, onProbeUpdated, servers, selectedServerId, selectedPort, settings, onToast }: Props = $props();
 
   let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let probePort = $state(25565);
@@ -35,13 +37,13 @@
     });
   });
 
+  let probeTarget = '';
   $effect(() => {
-    const srvs = servers;
-    untrack(() => {
-      if (srvs.length > 0 && probePort === 25565) {
-        probePort = srvs[0].port;
-      }
-    });
+    const target = `${selectedServerId}:${selectedPort}`;
+    if (target === probeTarget) return;
+    probeTarget = target;
+    probePort = selectedPort;
+    probeRes = null;
   });
 
   onMount(() => {
@@ -80,9 +82,13 @@
   }
 
   async function runProbe() {
+    if (probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535) return;
+    const port = probePort, sid = selectedServerId;
     probing = true;
     try {
-      probeRes = await api.probeServerPort(probePort, true);
+      const res = await api.probeServerPort(port, true);
+      if (selectedServerId !== sid || port !== probePort) return;
+      probeRes = res;
       if (probeRes.wanIp) {
         net = { ...net, wanIp: probeRes.wanIp };
         onNetworkUpdated?.(net);
@@ -179,7 +185,7 @@
           <label for="prPort">Порт Minecraft для проверки</label>
           <input id="prPort" class="inp mono" type="number" min="1024" max="65535" bind:value={probePort} />
         </div>
-        <button type="button" class="btn-primary" disabled={probing} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe}>
+        <button type="button" class="btn-primary" disabled={probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe}>
           {probing ? 'Проверка...' : 'Проверить порт'}
         </button>
       </div>

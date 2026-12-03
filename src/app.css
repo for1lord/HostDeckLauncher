@@ -417,7 +417,12 @@ textarea:focus-visible {
   color: var(--semantic-info);
 }
 
+.mode-badge span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .mode-badge {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1000,21 +1005,29 @@ input[type='range']::-webkit-slider-thumb {
 /* Catalog Grid */
 .catalog-layout {
   display: grid;
-  grid-template-columns: 1fr 290px;
+  grid-template-columns: minmax(0, 1fr) clamp(210px, 23%, 290px);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   flex: 1;
   min-height: 0;
 }
+.catalog-layout > aside {
+  overflow-y: auto;
+}
 .catalog-grid {
+  min-width: 0;
+  min-height: 0;
   flex: 1;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
   gap: 10px;
   align-content: start;
   padding-right: 2px;
 }
 .mod-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
@@ -1055,6 +1068,8 @@ input[type='range']::-webkit-slider-thumb {
   font-size: 16px;
   flex-shrink: 0;
 }
+.mod-ico-letter .mod-ico { width: 100%; height: 100%; border: 0; }
+.mod-ico-letter img:not([hidden]) + span { display: none; }
 .mod-title {
   font-weight: 800;
   color: var(--text-primary);
@@ -1097,6 +1112,7 @@ input[type='range']::-webkit-slider-thumb {
   word-break: break-all;
 }
 .inst-item .sz {
+  overflow-wrap: anywhere;
   font-size: 10px;
   color: var(--text-muted);
   font-family: var(--mono);
@@ -1124,18 +1140,13 @@ input[type='range']::-webkit-slider-thumb {
 }
 
 /* Modal + Toast */
-.overlay {
-  position: fixed;
-  inset: 0;
+.modal::backdrop {
   background: rgba(10, 11, 12, 0.76);
-  display: grid;
-  place-items: center;
-  z-index: 60;
-  padding: 16px;
 }
 .modal {
-  width: 100%;
-  max-width: 520px;
+  margin: auto;
+  width: min(520px, calc(100% - 32px));
+  color: var(--text-body);
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -1162,6 +1173,12 @@ input[type='range']::-webkit-slider-thumb {
 }
 
 .toast-wrap {
+  inset: auto;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  max-width: calc(100% - 32px);
   position: fixed;
   bottom: 16px;
   right: 16px;
@@ -1171,6 +1188,7 @@ input[type='range']::-webkit-slider-thumb {
   gap: 8px;
 }
 .toast {
+  overflow-wrap: anywhere;
   background: var(--bg-card2);
   border: 1px solid var(--border-strong);
   border-left: 3px solid var(--accent-primary);
@@ -1359,9 +1377,7 @@ input[type='range']::-webkit-slider-thumb {
   .grid3 {
     grid-template-columns: 1fr 1fr;
   }
-  .catalog-layout {
-    grid-template-columns: 1fr;
-  }
+
 }
 
 @media (max-width: 960px) {
@@ -1382,6 +1398,16 @@ input[type='range']::-webkit-slider-thumb {
   .mode-badge {
     display: none;
   }
+}
+
+/* At high UI scale, let the whole catalog scroll instead of squeezing the
+   results between the filter form and the installation target. */
+@media (max-width: 760px), (max-height: 480px) {
+  .catalog-view, .console-full-card, .props-wrap { overflow-y: auto; }
+  .console-full-card > .console-body, .props-scroll { min-height: 100px; }
+  .catalog-layout { display: flex; flex-direction: column; flex: none; }
+  .catalog-layout > aside { order: -1; overflow: visible; }
+  .catalog-layout > .catalog-grid { flex: none; overflow: visible; }
 }
 
 /* v0.3.0 UI Redesign: More Menu, Companion Strip, Mod Icons, Bisect & Crash Diagnosis */
