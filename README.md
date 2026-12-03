@@ -2,7 +2,7 @@
 
 Открытый Minecraft-лаунчер со встроенным выделенным сервером на **Tauri v2**, **Rust** и **Svelte 5**.
 
-**Версия:** 0.3.5 · **Лицензия:** [MIT](LICENSE)
+**Версия:** 0.3.6 · **Лицензия:** [MIT](LICENSE)
 
 ![Меню HostDeck Launcher](docs/menu.png)
 
@@ -38,10 +38,10 @@ npm run test:ui
 
 ## Скачать (Windows x64)
 
-Готовые сборки в разделе [**Releases v0.3.5**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.3.5):
+Готовые сборки в разделе [**Releases v0.3.6**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.3.6):
 
 | Формат | Файл | Примечание |
 |---|---|---|
-| Установщик (NSIS) | `HostDeck-Launcher-0.3.5-windows-x64-setup.exe` | Рекомендуемый вариант |
-| Установщик (MSI) | `HostDeck-Launcher-0.3.5-windows-x64.msi` | Пакет Windows Installer |
-| Портативная сборка | `HostDeck-Launcher-0.3.5-windows-x64-portable.zip` | Распаковать и запускать без установки |
+| Установщик (NSIS) | `HostDeck-Launcher-0.3.6-windows-x64-setup.exe` | Рекомендуемый вариант |
+| Установщик (MSI) | `HostDeck-Launcher-0.3.6-windows-x64.msi` | Пакет Windows Installer |
+| Портативная сборка | `HostDeck-Launcher-0.3.6-windows-x64-portable.zip` | Распаковать и запускать без установки |
