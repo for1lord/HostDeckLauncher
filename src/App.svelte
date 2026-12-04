@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPluginCore } from './lib/catalogBrowse';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
   import AccountsView from './components/AccountsView.svelte';
@@ -180,7 +181,7 @@
     configuringCatalogKey = false;
     if (v === 'catalog' && !returningToSearch) {
       catalogTargetKind = activeView === 'servers' ? 'server' : 'instance';
-      catalogProjectType = catalogTargetKind === 'server' && ['paper', 'purpur'].includes(activeServer?.core.toLowerCase() ?? '') ? 'plugin' : 'mod';
+      catalogProjectType = catalogTargetKind === 'server' && isPluginCore(activeServer?.core ?? '') ? 'plugin' : 'mod';
     }
     activeView = v;
   }

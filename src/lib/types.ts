@@ -232,6 +232,12 @@ export interface LoaderVersionItem {
   stable: boolean;
 }
 
+export interface CatalogCategory {
+  id: string;
+  name: string;
+  group?: string | null;
+}
+
 export interface CatalogHit {
   projectId: string;
   slug: string;

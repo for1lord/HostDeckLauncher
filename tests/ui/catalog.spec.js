@@ -50,6 +50,7 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
   await button(page, 'Найти').click();
   await button(page, 'CurseForge').click();
   await expect(button(page, 'Найти')).toBeDisabled();
+  expect((await calls(page, 'list_catalog_categories')).some(c => c.source === 'curseforge')).toBe(false);
   await page.evaluate(() => window.fixture.pending.search_catalog[0].resolve({ hits: [window.fixture.hit('wrong source')], totalHits: 99 }));
   await expect(cards(page)).toHaveCount(0);
   await expect(page.getByText('wrong source')).toHaveCount(0);
@@ -72,6 +73,7 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
   await expect.poll(async () => (await calls(page, 'search_catalog')).at(-1)?.source).toBe('curseforge');
   await page.evaluate(() => window.fixture.pending.search_catalog[1].resolve({ hits: [window.fixture.hit('CF only')], totalHits: 1 }));
   await expect(cards(page)).toContainText('CF only');
+  expect((await calls(page, 'list_catalog_categories')).at(-1)).toMatchObject({ source: 'curseforge', projectType: 'mod' });
   expect((await calls(page, 'search_catalog')).at(-1)).toMatchObject({ source: 'curseforge', query: 'iris shaders', loader: 'quilt', mcVersion: '1.20.1' });
 });
 

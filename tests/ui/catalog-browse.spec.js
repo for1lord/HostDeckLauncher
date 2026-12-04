@@ -1,0 +1,194 @@
+import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+
+const open = async (page) => { await start(page); await nav(page, 'Каталог'); };
+const cards = (page) => page.locator('.catalog-grid article');
+const picker = (page) => page.getByRole('region', { name: 'Категории каталога' });
+const lastSearch = async (page) => (await calls(page, 'search_catalog')).at(-1);
+const size = (page) => page.getByLabel('Проектов на странице');
+
+for (const [source, provider] of [['modrinth', 'Modrinth'], ['curseforge', 'CurseForge']]) {
+  test(`${provider}: all six types use their provider topics, not tags from the results`, async ({ page }) => {
+    await page.addInitScript(() => { window.configureFixture = ({ boot, handlers }) => {
+      boot.hasEmbeddedCfKey = true;
+      handlers.list_catalog_categories = ({ source, projectType }) => [{
+        id: source === 'modrinth' ? `topic-${projectType}` : String(1000 + ['mod','plugin','modpack','shader','resourcepack','datapack'].indexOf(projectType)),
+        name: `${source} ${projectType} topic`, group: 'New group',
+      }];
+    }; });
+    await open(page);
+    await button(page, provider).click();
+    for (const [i, [type, tab]] of [['mod', 'Моды'], ['plugin', 'Плагины'], ['modpack', 'Сборки'],
+      ['shader', 'Шейдеры'], ['resourcepack', 'Ресурспаки'], ['datapack', 'Датапаки']].entries()) {
+      await button(page, tab).click();
+      const topics = picker(page);
+      await expect(button(topics, 'Все категории')).toHaveAttribute('aria-pressed', 'true');
+      await expect(topics.getByRole('heading', { name: 'New group' })).toBeVisible();
+      expect(await lastSearch(page)).toMatchObject({ source, projectType: type, category: null });
+      await button(topics, `${source} ${type} topic`).click();
+      expect(await lastSearch(page)).toMatchObject({ source, projectType: type, category: source === 'modrinth' ? `topic-${type}` : String(1000 + i) });
+      await expect(cards(page)).toHaveCount(24); // these hits have no category tags
+    }
+    expect((await calls(page, 'list_catalog_categories')).filter(c => c.source === source)).toHaveLength(6);
+  });
+}
+
+test('selecting a theme replaces only that filter; count and page numbers describe the entire filtered search', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ defaults, handlers, hit }) => {
+    defaults.list_catalog_categories = ['magic', 'adventure'].map(name => ({ id: name, name }));
+    handlers.search_catalog = ({ query, category, offset, limit }) => {
+      const totalHits = category === 'magic' ? 55 : category === 'adventure' ? 37 : 101;
+      return { totalHits, hits: Array.from({ length: Math.min(limit, totalHits - offset) }, (_, i) => hit(`${query} ${offset + i + 1}`)) };
+    };
+  }; });
+  await open(page);
+  const q = page.getByLabel('Поиск в каталоге'), topics = picker(page);
+  await q.fill('forest'); await q.press('Enter');
+  await page.getByLabel('Сортировка').selectOption('updated');
+  await button(page, 'Только серверные').click();
+  await size(page).selectOption('12');
+  const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
+  await button(topics, 'Магия').click();
+  await expect(page.getByText('Найдено проектов: 55')).toBeVisible();
+  await button(page, 'Страница 5').click();
+  await expect(cards(page)).toHaveCount(7);
+  await expect(cards(page).first()).toContainText('forest 49');
+  expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'magic', offset: 48 });
+  await expect(button(page, 'Страница 5')).toHaveAttribute('aria-current', 'page');
+  await button(topics, 'Приключения').click();
+  await expect(button(topics, 'Магия')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByText('Найдено проектов: 37')).toBeVisible();
+  expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'adventure', offset: 0 });
+  await button(page, 'Категории: Приключения').click();
+  await expect(topics).toHaveCount(0);
+  await button(page, 'Категории: Приключения').click();
+  await button(topics, 'Все категории').click();
+  expect(await lastSearch(page)).toMatchObject({ ...filters, category: null, offset: 0 });
+  await expect(page.getByText('Найдено проектов: 101')).toBeVisible();
+  expect(await calls(page, 'list_catalog_categories')).toHaveLength(1);
+});
+
+test('typing waits for a pause; Enter flushes once, and clearing the text searches again', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-01-01T00:00Z') });
+  await open(page);
+  await expect(cards(page)).toHaveCount(24);
+  await page.clock.pauseAt(new Date('2026-01-01T00:05Z'));
+  const q = page.getByLabel('Поиск в каталоге');
+  const initial = (await calls(page, 'search_catalog')).length;
+  await button(page, 'Страница 2').click();
+  await q.fill('fa'); await page.clock.runFor(150);
+  await q.fill(' fabric '); await page.clock.runFor(150);
+  expect(await calls(page, 'search_catalog')).toHaveLength(initial + 1);
+  await page.clock.runFor(200);
+  expect(await lastSearch(page)).toMatchObject({ query: 'fabric', offset: 0 });
+  await q.fill('fabric api'); await q.press('Enter');
+  expect(await lastSearch(page)).toMatchObject({ query: 'fabric api' });
+  await page.clock.runFor(500);
+  expect(await calls(page, 'search_catalog')).toHaveLength(initial + 3);
+  await q.fill(''); await page.clock.runFor(400);
+  expect(await lastSearch(page)).toMatchObject({ query: '', offset: 0 });
+});
+
+test('changing page size resets to page one; last CurseForge page is truncated without losing the actual total', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ boot, handlers, hit }) => {
+    boot.hasEmbeddedCfKey = true;
+    handlers.search_catalog = ({ offset, limit }) => ({ totalHits: 12_345, hits: Array.from({ length: limit }, (_, i) => hit(`Project ${offset + i + 1}`)) });
+  }; });
+  await open(page); await button(page, 'CurseForge').click();
+  await expect(page.getByText(/Найдено проектов: 12\s?345/)).toBeVisible();
+  await expect(size(page)).toHaveValue('24');
+  await button(page, 'Страница 417').click();
+  await expect(cards(page)).toHaveCount(16);
+  expect(await lastSearch(page)).toMatchObject({ offset: 9984, limit: 16 });
+  await size(page).selectOption('48');
+  await expect(cards(page)).toHaveCount(48);
+  expect(await lastSearch(page)).toMatchObject({ offset: 0, limit: 48 });
+  await expect(button(page, 'Страница 1')).toHaveAttribute('aria-current', 'page');
+  await button(page, 'Страница 209').click();
+  await expect(cards(page).last()).toContainText('Project 10000');
+  await expect(button(page, 'Вперёд')).toBeDisabled();
+  await expect(page.getByText(/CurseForge показывает первые/)).toBeVisible();
+  await size(page).selectOption('12');
+  expect(await lastSearch(page)).toMatchObject({ offset: 0, limit: 12 });
+  // The provider removes projects between page requests; return to the real last page.
+  await page.evaluate(() => { window.fixture.handlers.search_catalog = ({ offset }) => ({ totalHits: 13, hits: offset === 12 ? [window.fixture.hit('Remaining project')] : [] }); });
+  await button(page, 'Страница 834').click();
+  await expect(cards(page)).toHaveText(/Remaining project/);
+  await expect(button(page, 'Страница 2')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText('Найдено проектов: 13')).toBeVisible();
+});
+
+test('late topics and category errors do not contaminate other sources or block browsing and retry', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ boot, hold }) => { boot.hasEmbeddedCfKey = true; hold('list_catalog_categories'); }; });
+  await open(page); await button(page, 'CurseForge').click();
+  await page.evaluate(() => {
+    const [mr, cf] = window.fixture.pending.list_catalog_categories;
+    cf.reject('categories offline'); mr.resolve([{ id: 'magic', name: 'wrong source' }]);
+  });
+  await expect(picker(page).getByRole('alert')).toContainText('categories offline');
+  await expect(cards(page)).toHaveCount(24);
+  await expect(button(page, 'wrong source')).toHaveCount(0);
+  await button(picker(page), 'Повторить загрузку категорий').click();
+  await page.evaluate(() => window.fixture.pending.list_catalog_categories[2].resolve([{ id: '123', name: 'CF topic' }]));
+  await button(picker(page), 'CF topic').click();
+  await button(page, 'Modrinth').click();
+  await expect(cards(page)).toHaveCount(24);
+  expect(await lastSearch(page)).toMatchObject({ source: 'modrinth', category: null });
+  await expect(button(page, 'Категории')).toHaveAttribute('aria-expanded', 'true');
+  expect((await calls(page, 'search_catalog')).filter(c => c.source === 'modrinth' && c.category !== null)).toEqual([]);
+});
+
+test('rail search uses the selected server; packs start unrestricted and manual pack filters reach file selection', async ({ page }) => {
+  await start(page); await nav(page, 'Серверы');
+  await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
+  await nav(page, 'Каталог');
+  expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
+  const loader = page.getByLabel('Загрузчик', { exact: true }), mc = page.getByLabel('Версия Minecraft');
+  await loader.selectOption(''); await mc.selectOption('');
+  await tickServers(page);
+  await expect(mc).toHaveValue('');
+  await button(page, 'Сборки').click();
+  expect(await lastSearch(page)).toMatchObject({ projectType: 'modpack', mcVersion: null, loader: null });
+  await loader.selectOption('quilt'); await mc.selectOption('1.20.1');
+  await button(cards(page).first(), 'Версии').click();
+  expect((await calls(page, 'get_catalog_versions')).at(-1)).toMatchObject({ projectType: 'modpack', loader: 'quilt', mcVersion: '1.20.1' });
+  await page.keyboard.press('Escape');
+  await button(page, 'Плагины').click();
+  expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
+  await button(page, 'Сборки').click();
+  await expect(mc).toHaveValue(''); await expect(loader).toHaveValue('');
+});
+
+test('narrow picker is searchable, restores focus and shows the chosen topic; both layouts keep project info and install actions', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 427 });
+  await page.addInitScript(() => { window.configureFixture = ({ defaults, handlers, hit }) => {
+    defaults.list_catalog_categories = Array.from({ length: 90 }, (_, i) => ({ id: `topic-${i}`, name: `Extra theme ${i}` }));
+    handlers.search_catalog = () => ({ totalHits: 1, hits: [{ ...hit('Test project'), categories: ['technology', 'fabric'] }] });
+    handlers.install_catalog_item = () => ({ installedFiles: ['versioned.jar'], skippedWarnings: [] });
+  }; });
+  await open(page);
+  const dialog = page.getByRole('dialog'), trigger = button(page, /^Категории/);
+  await expect(button(page, 'Список')).toHaveAttribute('aria-pressed', 'true');
+  await trigger.click();
+  await expect(dialog).toHaveAccessibleName('Категории каталога');
+  await dialog.getByLabel('Найти категорию').fill('89');
+  await button(dialog, 'Extra theme 89').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toHaveAccessibleName('Категории: Extra theme 89');
+  await expect(trigger).toBeFocused();
+  expect(await lastSearch(page)).toMatchObject({ category: 'topic-89' });
+  const before = (await calls(page, 'search_catalog')).length;
+  for (const mode of ['Список', 'Плитки']) {
+    await button(page, mode).click();
+    const card = cards(page).first();
+    await expect(card.getByRole('heading', { name: 'Test project' })).toBeVisible();
+    for (const text of ['QA', 'Fixture', 'Технологии', 'Fabric']) await expect(card.getByText(text, { exact: true })).toBeVisible();
+    await expect(button(card, 'Установить')).toBeEnabled();
+    await button(card, 'Версии').click();
+    if (mode === 'Список') await page.keyboard.press('Escape');
+    else await button(dialog, 'Выбрать').click();
+  }
+  expect(await calls(page, 'search_catalog')).toHaveLength(before);
+  expect((await calls(page, 'install_catalog_item')).at(-1)).toMatchObject({ targetKind: 'instance', versionId: 'v-Test project' });
+  await expect(page.getByRole('region', { name: 'Загрузки' })).toContainText('versioned.jar');
+  expect(await page.locator('.catalog-view').evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+});

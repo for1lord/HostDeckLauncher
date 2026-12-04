@@ -1,11 +1,17 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { MediaQuery } from 'svelte/reactivity';
   import { api, isTauriEnv } from '../lib/api';
   import Modal from './Modal.svelte';
+  import CatalogCategories from './CatalogCategories.svelte';
+  import CatalogResult from './CatalogResult.svelte';
+  import CatalogResultsBar from './CatalogResultsBar.svelte';
+  import { categoryTitle, isPluginCore, readCatalogLayout, saveCatalogLayout, type CatalogLayout } from '../lib/catalogBrowse';
   import CatalogDownloadList from './CatalogDownloadList.svelte';
   import type { CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import { ICONS } from '../lib/icons';
   import type {
+    CatalogCategory,
     CatalogHit,
     CatalogSource,
     CatalogVersion,
@@ -80,7 +86,6 @@
   let targetId = $derived(target ? String(target.id) : '');
   let targetLoader = $derived(target ? ('core' in target ? target.core.toLowerCase() : target.loader) : '');
   let targetMc = $derived(target?.mcVersion ?? '');
-  const isPluginCore = (core: string) => ['paper', 'purpur', 'spigot', 'folia'].includes(core);
   const isModLoader = (loader: string) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(loader);
   let hasLoaderFilter = $derived(projectType === 'mod' || projectType === 'modpack' ||
     (projectType === 'plugin' && source === 'modrinth'));
@@ -96,18 +101,22 @@
     if (projectType === 'mod' && !isModLoader(targetLoader)) return 'Для установки модов нужна цель с загрузчиком модов.';
     return '';
   });
-  const PAGE_SIZE = 24;
+  let pageSize = $state(24);
+  let layout = $state<CatalogLayout>(readCatalogLayout());
   const CF_RESULT_LIMIT = 10_000;
   let hits = $state<CatalogHit[]>([]);
-  let totalHits = $state(0);
   let page = $state(1);
   let searchRevision = $state(0);
+  // Keep the pager (and keyboard focus) during navigation, but never show a
+  // count from a different set of filters.
+  let resultCount = $state<{ revision: number; count: number } | null>(null);
+  let totalHits = $derived(resultCount?.revision === searchRevision ? resultCount.count : null);
   let searchError = $state('');
   function pagesFor(count: number) {
     const accessible = source === 'curseforge' ? Math.min(count, CF_RESULT_LIMIT) : count;
-    return Math.max(1, Math.ceil(accessible / PAGE_SIZE));
+    return Math.max(1, Math.ceil(accessible / pageSize));
   }
-  let totalPages = $derived(pagesFor(totalHits));
+  let totalPages = $derived(pagesFor(totalHits ?? 0));
   let gridEl = $state<HTMLDivElement | null>(null);
   let searching = $state(false);
   let mcVersions = $state<McVersionItem[]>([]);
@@ -161,6 +170,47 @@
 
   let needsCfKey = $derived(source === 'curseforge' && !hasCfKey);
 
+  let selectedCategory = $state<CatalogCategory | null>(null);
+  let categories = $state<CatalogCategory[]>([]);
+  let categoryError = $state('');
+  let loadingCategories = $state(false);
+  let categoryRevision = $state(0);
+  const categoryCache = new Map<string, CatalogCategory[]>();
+  const wide = new MediaQuery('(min-width: 1120px) and (min-height: 481px)');
+  let panelExpanded = $state(true);
+  let categoryDialog = $state(false);
+  let showPanel = $derived(desktop && !needsCfKey && wide.current && panelExpanded);
+  $effect(() => { if (wide.current) categoryDialog = false; });
+
+  $effect(() => {
+    const provider = source, type = projectType;
+    const key = `${provider}:${type}`;
+    void categoryRevision;
+    categoryError = '';
+    categories = [];
+    loadingCategories = false;
+    if (suspended || !desktop || needsCfKey) return;
+    const saved = categoryCache.get(key);
+    if (saved) { categories = saved; return; }
+    let current = true;
+    loadingCategories = true;
+    api.listCatalogCategories(provider, type).then((topics) => {
+      if (current) {
+        categoryCache.set(key, topics);
+        categories = topics;
+      }
+    }).catch((e) => { if (current) categoryError = String(e); })
+      .finally(() => { if (current) loadingCategories = false; });
+    return () => { current = false; };
+  });
+
+  function selectCategory(topic: CatalogCategory | null) {
+    categoryDialog = false;
+    if (selectedCategory?.id === topic?.id) return;
+    selectedCategory = topic;
+    submitSearch();
+  }
+
   // Version modal
   let pickedProject = $state<CatalogHit | null>(null);
   let versions = $state<CatalogVersion[]>([]);
@@ -170,61 +220,74 @@
 
   function defaultLoader(pt: string, core: string) {
     if (pt === 'plugin') return isPluginCore(core) ? core : '';
-    return isModLoader(core) ? core : '';
+    return pt === 'mod' && isModLoader(core) ? core : '';
   }
 
   function submitSearch() {
     submittedQuery = query.trim();
     page = 1;
     searchRevision++;
+    gridEl?.scrollTo({ top: 0 });
   }
 
   $effect(() => {
-    void targetKind;
-    void targetId;
-    const core = targetLoader, mc = targetMc;
+    if (suspended || !desktop || needsCfKey || query.trim() === submittedQuery) return;
+    const timer = setTimeout(submitSearch, 300);
+    return () => clearTimeout(timer); // Enter or a filter change flushes the draft immediately.
+  });
+
+  $effect(() => {
+    const type = projectType, isPack = type === 'modpack';
+    // Packs create a new profile. Neither the selected target nor its ticks
+    // should narrow a pack search or overwrite manual pack filters.
+    if (!isPack) { void targetKind; void targetId; }
+    const core = isPack ? '' : targetLoader, mc = isPack ? '' : targetMc;
     untrack(() => {
-      loaderFilter = defaultLoader(projectType, core);
+      loaderFilter = defaultLoader(type, core);
       mcFilter = mc;
       pickedProject = null;
       submitSearch();
     });
   });
 
+  function changeType(pt: string) {
+    if (projectType !== pt) {
+      selectedCategory = null;
+      projectType = pt;
+    }
+  }
+
   function selectTarget(kind: TargetKind, id = '') {
     requestedId = id;
     targetKind = kind;
-    if (kind === 'instance' && projectType === 'plugin') projectType = 'mod';
+    if (kind === 'instance' && projectType === 'plugin') changeType('mod');
     if (kind === 'server' && ['mod', 'plugin', 'shader', 'resourcepack'].includes(projectType)) {
-      projectType = isPluginCore(targetLoader) ? 'plugin' : 'mod';
+      changeType(isPluginCore(targetLoader) ? 'plugin' : 'mod');
     }
   }
 
   function setProjectType(pt: string) {
     if (pt === projectType) return;
     if (pt === 'plugin' && (targetKind !== 'server' || !isPluginCore(targetLoader))) {
-      selectTarget('server', String(servers.find((s) => isPluginCore(s.core.toLowerCase()))?.id ?? ''));
+      const preferred = activeServer && isPluginCore(activeServer.core) ? activeServer : servers.find(s => isPluginCore(s.core));
+      selectTarget('server', String(preferred?.id ?? ''));
     } else if ((pt === 'shader' || pt === 'resourcepack') && targetKind !== 'instance') {
       selectTarget('instance');
     }
-    projectType = pt;
-    if (pt === 'plugin' ? !isPluginCore(loaderFilter) : !isModLoader(loaderFilter)) {
-      loaderFilter = defaultLoader(pt, targetLoader);
-    }
-    submitSearch();
+    changeType(pt);
   }
 
   $effect(() => {
     const requestedPage = page;
-    const offset = (requestedPage - 1) * PAGE_SIZE;
+    const offset = (requestedPage - 1) * pageSize;
     const params = {
       source, query: submittedQuery, projectType, loader, mcVersion: mcFilter || null, sort,
+      category: selectedCategory?.id ?? null,
       serverOnly: source === 'modrinth' && projectType === 'mod' && serverOnly,
-      offset, limit: source === 'curseforge' ? Math.min(PAGE_SIZE, CF_RESULT_LIMIT - offset) : PAGE_SIZE,
+      offset, limit: source === 'curseforge' ? Math.min(pageSize, CF_RESULT_LIMIT - offset) : pageSize,
     };
-    void searchRevision;
+    const revision = searchRevision;
     hits = [];
-    totalHits = 0;
     searchError = '';
     if (suspended || !desktop || needsCfKey) {
       searching = false;
@@ -234,13 +297,13 @@
     let current = true;
     api.searchCatalog(params).then((resp) => {
       if (!current) return;
+      resultCount = { revision, count: resp.totalHits };
       const lastPage = pagesFor(resp.totalHits);
       if (requestedPage > lastPage) {
         page = lastPage;
         return;
       }
       hits = resp.hits;
-      totalHits = resp.totalHits;
     }).catch((err) => {
       if (current) searchError = String(err);
     }).finally(() => {
@@ -257,6 +320,7 @@
 
   function setSource(next: CatalogSource) {
     if (next === source) return;
+    selectedCategory = null;
     source = next;
     submitSearch();
   }
@@ -313,13 +377,14 @@
       onToast(`Не удалось установить «${hit.title}»: ${e}`, 'err');
     }
   }
-
-  function formatCount(n: number): string {
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`;
-    return String(n);
-  }
 </script>
+
+{#snippet categoryPicker()}
+  {#key `${source}:${projectType}`}
+    <CatalogCategories {categories} selected={selectedCategory} loading={loadingCategories} error={categoryError}
+      onSelect={selectCategory} onRetry={() => categoryRevision++} />
+  {/key}
+{/snippet}
 
 {#if !suspended}
 <div class="view-host catalog-view">
@@ -353,80 +418,79 @@
       </div>
     </div>
 
-    <form
-      style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
-      onsubmit={(e) => {
-        e.preventDefault();
-        submitSearch();
-      }}
-    >
-      <input
-        class="inp"
-        style="flex:1;min-width:200px"
-        aria-label="Поиск в каталоге"
-        placeholder={source === 'curseforge'
-          ? 'Поиск в CurseForge (JEI, Create, Biomes O Plenty, All the Mods...)'
-          : 'Поиск в Modrinth (Sodium, Iris, Create, Fabric API...)'}
-        bind:value={query}
-      />
-
-      {#if projectType === 'mod' || projectType === 'modpack'}
-        <select class="inp" aria-label="Загрузчик" style="width:auto" bind:value={loaderFilter} onchange={submitSearch}>
-          <option value="fabric">Fabric</option>
-          <option value="neoforge">NeoForge</option>
-          <option value="forge">Forge</option>
-          <option value="quilt">Quilt</option>
-          <option value="">Любой</option>
-        </select>
-      {:else if projectType === 'plugin' && hasLoaderFilter}
-        <select class="inp" aria-label="Загрузчик" style="width:auto" bind:value={loaderFilter} onchange={submitSearch}>
-          <option value="paper">Paper</option>
-          <option value="purpur">Purpur</option>
-          <option value="folia">Folia</option>
-          <option value="spigot">Spigot</option>
-          <option value="">Любой</option>
-        </select>
-      {/if}
-
-      <select class="inp mono" aria-label="Версия Minecraft" style="width:auto" bind:value={mcFilter} onchange={submitSearch}>
-        <option value="">Любая</option>
-        {#each mcVersionOptions as ver (ver)}
-          <option value={ver}>{ver}</option>
-        {/each}
-      </select>
-
-      <select class="inp" aria-label="Сортировка" style="width:auto" bind:value={sort} onchange={submitSearch}>
-        <option value="downloads">По загрузкам</option>
-        <option value="relevance">{source === 'curseforge' ? 'По популярности' : 'По релевантности'}</option>
-        <option value="updated">Недавно обновлены</option>
-        <option value="newest">Новые</option>
-      </select>
-
-      {#if source === 'modrinth' && projectType === 'mod'}
-        <button
-          type="button"
-          class="btn-secondary"
-          aria-pressed={serverOnly}
-          style={serverOnly ? 'border-color:var(--semantic-success);color:var(--semantic-success)' : ''}
-          data-tip="Скрывает чисто клиентскую графику/HUD и оставляет моды, подходящие для сервера"
-          onclick={() => {
-            serverOnly = !serverOnly;
-            submitSearch();
-          }}
-        >
-          Только серверные
+    <form class="catalog-search" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
+      <div class="query-row">
+        <input class="inp" type="search" aria-label="Поиск в каталоге" bind:value={query}
+          placeholder={`Поиск ${source === 'curseforge' ? 'в CurseForge' : 'в Modrinth'} по названию или описанию…`} />
+        <button type="submit" class="btn-primary" disabled={!desktop || needsCfKey}>
+          {@html ICONS.search} <span>{searching ? 'Поиск...' : 'Найти'}</span>
         </button>
-      {/if}
+      </div>
+      <div class="search-filters">
+        {#if projectType === 'mod' || projectType === 'modpack'}
+          <select class="inp" aria-label="Загрузчик" bind:value={loaderFilter} onchange={submitSearch}>
+            <option value="fabric">Fabric</option>
+            <option value="neoforge">NeoForge</option>
+            <option value="forge">Forge</option>
+            <option value="quilt">Quilt</option>
+            <option value="">Любой загрузчик</option>
+          </select>
+        {:else if projectType === 'plugin' && hasLoaderFilter}
+          <select class="inp" aria-label="Загрузчик" bind:value={loaderFilter} onchange={submitSearch}>
+            <option value="paper">Paper</option>
+            <option value="purpur">Purpur</option>
+            <option value="folia">Folia</option>
+            <option value="spigot">Spigot</option>
+            <option value="">Любой загрузчик</option>
+          </select>
+        {/if}
 
-      <button type="submit" class="btn-primary" disabled={!desktop || needsCfKey}>
-        {@html ICONS.search}
-        <span>{searching ? 'Поиск...' : 'Найти'}</span>
-      </button>
+        <select class="inp mono" aria-label="Версия Minecraft" bind:value={mcFilter} onchange={submitSearch}>
+          <option value="">Любая версия</option>
+          {#each mcVersionOptions as ver (ver)}
+            <option value={ver}>{ver}</option>
+          {/each}
+        </select>
+
+        <select class="inp" aria-label="Сортировка" bind:value={sort} onchange={submitSearch}>
+          <option value="downloads">По загрузкам</option>
+          <option value="relevance">{source === 'curseforge' ? 'По популярности' : 'По релевантности'}</option>
+          <option value="updated">Недавно обновлены</option>
+          <option value="newest">Новые</option>
+        </select>
+
+        {#if source === 'modrinth' && projectType === 'mod'}
+          <button
+            type="button"
+            class="btn-secondary"
+            aria-pressed={serverOnly}
+            style={serverOnly ? 'border-color:var(--semantic-success);color:var(--semantic-success)' : ''}
+            data-tip="Скрывает чисто клиентскую графику/HUD и оставляет моды, подходящие для сервера"
+            onclick={() => {
+              serverOnly = !serverOnly;
+              submitSearch();
+            }}
+          >
+            Только серверные
+          </button>
+        {/if}
+      </div>
     </form>
   </div>
 
-  <div class="catalog-layout">
-    <div class="catalog-grid" bind:this={gridEl} aria-busy={searching}>
+  <div class="catalog-layout" class:with-toolbar={desktop && !needsCfKey} class:with-categories={showPanel}>
+    {#if desktop && !needsCfKey}
+      <CatalogResultsBar theme={selectedCategory ? categoryTitle(selectedCategory.name) : ''}
+        expanded={showPanel || categoryDialog} inlinePicker={wide.current}
+        onCategories={() => { if (wide.current) panelExpanded = !panelExpanded; else categoryDialog = true; }}
+        total={totalHits} limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
+        {page} pages={totalPages} {pageSize} {layout} onPage={goToPage}
+        onSize={(size) => { pageSize = size; submitSearch(); }} onLayout={(next) => { layout = next; saveCatalogLayout(next); }} />
+    {/if}
+    {#if showPanel}
+      <section class="card topic-panel" aria-label="Категории каталога">{@render categoryPicker()}</section>
+    {/if}
+    <div class="catalog-grid" class:rows={layout === 'list'} bind:this={gridEl} aria-busy={searching}>
       {#if !desktop}
         <div class="empty" style="grid-column:1/-1">Поиск и установка из каталога доступны в настольном приложении HostDeck.</div>
       {:else if needsCfKey}
@@ -446,108 +510,19 @@
         </div>
       {:else if hits.length === 0}
         <div class="empty" style="grid-column:1/-1">
-          Ничего не найдено по заданным фильтрам ({source === 'curseforge' ? 'CurseForge' : 'Modrinth'} • {projectType} • {mcFilter || 'все версии'}). Нажмите «Найти» или ослабьте фильтр версии.
+          Ничего не найдено. Попробуйте другой запрос, категорию или версию Minecraft.
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
-          {@const installed = isHitInstalled(hit)}
-          <div class="mod-card">
-            <div class="mod-top">
-              <div class="mod-ico-letter" aria-hidden="true">
-                {#if hit.iconUrl}
-                  {#key hit.iconUrl}
-                    <img class="mod-ico" src={hit.iconUrl} alt="" loading="lazy" onerror={(e) => e.currentTarget.setAttribute('hidden', '')} />
-                  {/key}
-                {/if}
-                <span>{hit.title.slice(0, 1).toUpperCase()}</span>
-              </div>
-              <div style="min-width:0;flex:1">
-                <div style="display:flex;align-items:center;gap:6px;justify-content:space-between">
-                  <div class="mod-title" style="min-width:0">{hit.title}</div>
-                  {#if installed}
-                    <span
-                      style="font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(74,222,128,0.14);color:var(--semantic-success);border:1px solid rgba(74,222,128,0.35);white-space:nowrap"
-                    >
-                      Установлен
-                    </span>
-                  {/if}
-                </div>
-                <div class="mod-meta">
-                  <span>{hit.author}</span>
-                  <span class="tnum">{formatCount(hit.downloads)} dl</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="mod-desc">{hit.description}</div>
-
-            <div class="mod-meta">
-              {#if source === 'curseforge'}
-                <span>CurseForge #{hit.projectId}</span>
-                <span>{hit.categories.slice(0, 2).join(' • ') || hit.projectType}</span>
-              {:else}
-                <span>server: {hit.serverSide}</span>
-                <span>client: {hit.clientSide}</span>
-              {/if}
-            </div>
-
-            <div style="display:flex;gap:7px;margin-top:auto">
-              <button
-                type="button"
-                class={installed ? 'btn-secondary' : 'btn-primary'}
-                style={installed
-                  ? 'height:32px;font-size:11.5px;flex:1;border-color:rgba(74,222,128,0.4);color:var(--semantic-success)'
-                  : 'height:32px;font-size:11.5px;flex:1'}
-                disabled={installing || loadingInstalled || installed || Boolean(installHint)}
-                title={installHint || undefined}
-                onclick={() => quickInstall(hit)}
-              >
-                {@html ICONS.download}
-                <span>
-                  {installingProject === hit.projectId
-                    ? 'Загрузка...'
-                    : projectType === 'modpack'
-                      ? 'Скачать сборку'
-                      : installed
-                        ? 'Установлен'
-                        : 'Установить'}
-                </span>
-              </button>
-              <button type="button" class="btn-secondary mini" disabled={installing} onclick={() => (pickedProject = hit)}>
-                Версии
-              </button>
-            </div>
-          </div>
+          <CatalogResult {hit} {layout} isPack={projectType === 'modpack'} installed={isHitInstalled(hit)}
+            {installing} downloading={installingProject === hit.projectId} {loadingInstalled} {installHint}
+            onInstall={() => quickInstall(hit)} onVersions={() => pickedProject = hit} />
         {/each}
-
-        {#if totalPages > 1}
-          <div style="grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:10px;padding:8px 0">
-            <button
-              type="button"
-              class="btn-secondary mini"
-              disabled={searching || page <= 1}
-              onclick={() => goToPage(page - 1)}
-            >
-              ← Назад
-            </button>
-            <span class="tnum" style="font-size:12px;color:var(--text-secondary)">
-              Страница {page} из {totalPages}
-            </span>
-            <button
-              type="button"
-              class="btn-secondary mini"
-              disabled={searching || page >= totalPages}
-              onclick={() => goToPage(page + 1)}
-            >
-              Вперёд →
-            </button>
-          </div>
-        {/if}
       {/if}
     </div>
 
     <aside class="card" style="display:flex;flex-direction:column;gap:10px">
-      <h3>{projectType === 'modpack' ? 'Сборки (modpacks)' : 'Куда устанавливать'}</h3>
+      <h3>{projectType === 'modpack' ? 'Установка сборки' : 'Куда устанавливать'}</h3>
 
       {#if projectType === 'modpack'}
         <p class="hint">
@@ -604,6 +579,13 @@
   </div>
 </div>
 
+{#if categoryDialog && !wide.current}
+  <Modal label="Категории каталога" onClose={() => categoryDialog = false}>
+    <div class="topic-dialog">{@render categoryPicker()}</div>
+    <div class="modal-actions"><button type="button" class="btn-secondary" onclick={() => categoryDialog = false}>Закрыть</button></div>
+  </Modal>
+{/if}
+
 {#if pickedProject}
   <Modal label={pickedProject.title} onClose={() => (pickedProject = null)}>
       <h2>{pickedProject.title}</h2>
@@ -649,3 +631,20 @@
   </Modal>
 {/if}
 {/if}
+
+<style>
+  .catalog-search, .query-row, .search-filters { display: flex; align-items: center; gap: 8px; }
+  .catalog-search, .search-filters { flex-wrap: wrap; }
+  .search-filters select { width: auto; max-width: 100%; }
+  .query-row { flex: 1 1 250px; min-width: 0; }
+  .query-row input { flex: 1; min-width: 0; }
+  @media (max-width: 1060px) { .query-row { flex-basis: 100%; } }
+  .catalog-layout.with-toolbar { grid-template-rows: auto minmax(0, 1fr); }
+  .with-toolbar > aside { grid-column: -2 / -1; grid-row: 1 / 3; }
+  .catalog-layout.with-categories { grid-template-columns: clamp(165px, 16%, 225px) minmax(0, 1fr) clamp(210px, 20%, 280px); }
+  .with-categories > :global(.results-bar) { grid-column: span 2; }
+  .topic-panel { min-height: 0; padding: 12px; }
+  .topic-dialog { max-height: 65vh; display: flex; flex-direction: column; }
+  .catalog-grid { container-type: inline-size; }
+  .catalog-grid.rows { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+</style>

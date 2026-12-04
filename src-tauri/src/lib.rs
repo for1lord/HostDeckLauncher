@@ -10,9 +10,10 @@ use crate::core::catalog::{
     collect_pending_cf_from_downloads, delete_content_batch, delete_installed_file,
     get_curseforge_file, get_curseforge_versions, get_modrinth_version, get_modrinth_versions,
     import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
-    list_installed_content_with_cache, load_pending_cf, sanitize_filename, save_pending_cf,
-    search_curseforge, search_modrinth, set_content_enabled_batch, set_mod_side_override,
-    toggle_installed_file, CatalogHit, CatalogInstallReport, CatalogVersion, CollectPendingResp, PendingCfFile,
+    list_catalog_topics, list_installed_content_with_cache, load_pending_cf, sanitize_filename,
+    save_pending_cf, search_curseforge, search_modrinth, set_content_enabled_batch,
+    set_mod_side_override, toggle_installed_file, CatalogCategory, CatalogHit, CatalogInstallReport,
+    CatalogQuery, CatalogVersion, CollectPendingResp, PendingCfFile,
 };
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
@@ -958,6 +959,20 @@ pub struct CatalogSearchResp {
 }
 
 #[tauri::command]
+async fn list_catalog_categories(
+    st: State<'_, AppState>,
+    source: String,
+    project_type: String,
+) -> Result<Vec<CatalogCategory>, String> {
+    let key = if source == "curseforge" {
+        resolve_cf_key(&st)
+    } else {
+        String::new()
+    };
+    list_catalog_topics(&source, &project_type, &key).await
+}
+
+#[tauri::command]
 async fn search_catalog(
     st: State<'_, AppState>,
     source: Option<String>,
@@ -971,32 +986,21 @@ async fn search_catalog(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<CatalogSearchResp, String> {
+    let q = CatalogQuery {
+        text: &query,
+        project_type: &project_type,
+        loader: loader.as_deref(),
+        mc_version: mc_version.as_deref(),
+        category: category.as_deref(),
+        sort: &sort,
+        server_only,
+        limit: limit.unwrap_or(24),
+        offset: offset.unwrap_or(0),
+    };
     let (hits, total_hits) = if source.as_deref() == Some("curseforge") {
-        let cf_key = resolve_cf_key(&st);
-        search_curseforge(
-            &cf_key,
-            &query,
-            &project_type,
-            loader.as_deref(),
-            mc_version.as_deref(),
-            &sort,
-            limit.unwrap_or(24),
-            offset.unwrap_or(0),
-        )
-        .await?
+        search_curseforge(&resolve_cf_key(&st), &q).await?
     } else {
-        search_modrinth(
-            &query,
-            &project_type,
-            loader.as_deref(),
-            mc_version.as_deref(),
-            category.as_deref(),
-            &sort,
-            server_only,
-            limit.unwrap_or(24),
-            offset.unwrap_or(0),
-        )
-        .await?
+        search_modrinth(&q).await?
     };
     Ok(CatalogSearchResp { hits, total_hits })
 }
@@ -1999,6 +2003,7 @@ pub fn run() {
             import_modpack_cmd,
             install_modpack_from_catalog,
             export_modpack_cmd,
+            list_catalog_categories,
             search_catalog,
             get_catalog_versions,
             install_catalog_item,
