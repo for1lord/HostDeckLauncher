@@ -1461,16 +1461,19 @@ fn backup_world_cmd(st: State<AppState>, instance_id: String, world_folder: Stri
 }
 
 #[tauri::command]
-fn backup_server_world_cmd(
-    st: State<AppState>,
+async fn backup_server_world_cmd(
+    st: State<'_, AppState>,
     server_id: u32,
     world_folder: String,
+    dimension_folder: Option<String>,
 ) -> Result<String, String> {
-    backup_server_world(
-        &st.dirs.server_dir(server_id),
-        &world_folder,
-        &st.dirs.backups.join("worlds"),
-    )
+    let dir = st.dirs.server_dir(server_id);
+    let out = st.dirs.backups.join("worlds");
+    tauri::async_runtime::spawn_blocking(move || {
+        backup_server_world(&dir, &world_folder, dimension_folder.as_deref(), &out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1494,17 +1497,29 @@ fn transfer_world_to_server_cmd(
 }
 
 #[tauri::command]
-fn transfer_server_world_to_instance_cmd(
-    st: State<AppState>,
+async fn transfer_server_world_to_instance_cmd(
+    st: State<'_, AppState>,
     server_id: u32,
     world_folder: String,
     instance_id: String,
+    dimension_folder: Option<String>,
 ) -> Result<String, String> {
-    transfer_server_world_to_instance(
-        &st.dirs.server_dir(server_id),
-        &world_folder,
-        &st.dirs.instance_mc_dir(&instance_id),
-    )
+    if !st
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|i| i.id == instance_id)
+    {
+        return Err("Профиль для копирования не найден".to_owned());
+    }
+    let dir = st.dirs.server_dir(server_id);
+    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer_server_world_to_instance(&dir, &world_folder, dimension_folder.as_deref(), &mc_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------- Built-in Servers

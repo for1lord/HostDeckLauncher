@@ -52,8 +52,9 @@ test('core overview owns lifecycle and resources, properties owns game settings,
   await expect(page.getByText('test-server.zip', { exact: true })).toBeVisible();
   expect(await calls(page, 'backup_server_cmd')).toEqual([{ serverId: 1 }]);
   await nav(page, 'Миры');
-  await button(page, 'Бэкап мира').click();
-  expect(await calls(page, 'backup_server_world_cmd')).toEqual([{ serverId: 1, worldFolder: 'world' }]);
+  await button(page, 'Подробнее').click();
+  await button(page.getByRole('dialog'), 'Бэкап измерения').click();
+  expect(await calls(page, 'backup_server_world_cmd')).toEqual([{ serverId: 1, worldFolder: 'world', dimensionFolder: 'world' }]);
   expect(await calls(page, 'backup_server_cmd')).toHaveLength(1);
   await expect(button(page, 'Создать бэкап сервера')).toHaveCount(0);
 });

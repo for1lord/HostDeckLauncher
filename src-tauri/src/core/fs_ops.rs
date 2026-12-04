@@ -49,13 +49,29 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+// Exclusions are physical paths derived from this traversal's root, not names:
+// a nested directory with the same name is still included.
+fn tree_entries<'a>(
+    root: &Path,
+    exclude: &'a [PathBuf],
+) -> impl Iterator<Item = Result<walkdir::DirEntry, walkdir::Error>> + 'a {
+    WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(move |entry| {
+            !entry.file_type().is_dir() || !exclude.iter().any(|p| p == entry.path())
+        })
+}
+
 pub fn dir_size_bytes(path: &Path) -> u64 {
+    dir_size_except(path, &[])
+}
+
+pub(super) fn dir_size_except(path: &Path, exclude: &[PathBuf]) -> u64 {
     if !path.is_dir() {
         return 0;
     }
-    WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
+    tree_entries(path, exclude)
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
         .map(|e| e.metadata().map(|m| m.len()).unwrap_or(0))
@@ -101,32 +117,30 @@ pub struct BackupStats {
     pub zip_bytes: u64,
 }
 
-pub fn backup_zip(src_dir: &Path, exclude_dir: Option<&Path>, dst_zip: &Path) -> Result<BackupStats, String> {
+pub fn backup_zip(
+    src_dir: &Path,
+    exclude_dir: Option<&Path>,
+    dst_zip: &Path,
+) -> Result<BackupStats, String> {
+    let exclude: Vec<_> = exclude_dir.into_iter().map(Path::to_owned).collect();
+    backup_zip_except(src_dir, &exclude, dst_zip)
+}
+
+pub(super) fn backup_zip_except(
+    src_dir: &Path,
+    exclude: &[PathBuf],
+    dst_zip: &Path,
+) -> Result<BackupStats, String> {
     if let Some(parent) = dst_zip.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create backup dir failed: {e}"))?;
     }
-    let excl_name = exclude_dir.and_then(|p| p.file_name().map(|s| s.to_os_string()));
-    let canon_excl = exclude_dir.and_then(|p| fs::canonicalize(p).ok());
 
     let mut small_files = Vec::new();
     let mut large_files = Vec::new();
     let mut small_total = 0u64;
 
-    let mut it = WalkDir::new(src_dir).follow_links(false).into_iter();
-    while let Some(Ok(entry)) = it.next() {
-        if entry.file_type().is_dir() {
-            if let (Some(ref excl), Some(ref want)) = (&canon_excl, &excl_name) {
-                if entry.file_name() == want.as_os_str() {
-                    if let Ok(c) = fs::canonicalize(entry.path()) {
-                        if &c == excl {
-                            it.skip_current_dir();
-                            continue;
-                        }
-                    }
-                }
-            }
-            continue;
-        }
+    for entry in tree_entries(src_dir, exclude) {
+        let entry = entry.map_err(|e| format!("read backup source: {e}"))?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -198,8 +212,13 @@ pub fn backup_zip(src_dir: &Path, exclude_dir: Option<&Path>, dst_zip: &Path) ->
 }
 
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_except(src, dst, &[])
+}
+
+pub(super) fn copy_dir_except(src: &Path, dst: &Path, exclude: &[PathBuf]) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("mkdir failed: {e}"))?;
-    for entry in WalkDir::new(src).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+    for entry in tree_entries(src, exclude) {
+        let entry = entry.map_err(|e| format!("read copy source: {e}"))?;
         let Ok(rel) = entry.path().strip_prefix(src) else { continue; };
         if rel.as_os_str().is_empty() {
             continue;

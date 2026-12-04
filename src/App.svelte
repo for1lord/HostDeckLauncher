@@ -467,12 +467,10 @@
     }
   }
 
-  async function selectServer(id: number) {
+  async function selectServer(id: number, tab?: ServerTab) {
+    if (!servers.some((s) => s.id === id)) return;
     selectedServerId = id;
-    if (!isServerSection) {
-      activeView = 'servers';
-      serverSubTab = 'overview';
-    }
+    if (tab || !isServerSection) selectServerTab(tab ?? 'overview');
     if (!(id in serverLogs)) {
       const log = await api.getServerLogs(id);
       if (log) serverLogs = { ...serverLogs, [id]: log };
@@ -655,7 +653,7 @@
         onToast={addToast}
       />
     {:else if activeView === 'worlds'}
-      <WorldsView {instances} {activeInstance} {servers} onToast={addToast} />
+      <WorldsView {instances} {activeInstance} {servers} onOpenServerSettings={(id) => selectServer(id, 'properties')} onToast={addToast} />
     {:else if activeView === 'accounts'}
       <AccountsView
         {accounts}
