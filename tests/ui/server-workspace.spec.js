@@ -40,7 +40,10 @@ test('server identity has one visible home and follows selection with the sideba
 });
 
 test('All properties presents eight unique essentials first; filters and raw share the same values', async ({ page }) => {
-  const basicKeys = ['max-players', 'gamemode', 'difficulty', 'pvp', 'white-list', 'server-port', 'view-distance', 'simulation-distance'];
+  const basicLabels = [
+    'Максимум игроков (слоты)', 'Режим игры по умолчанию', 'Сложность мира', 'PvP (урон между игроками)',
+    'Белый список игроков (white-list)', 'Порт сервера (TCP / UDP)', 'Макс. дальность прорисовки чанков', 'Дальность симуляции (прогрузки) чанков',
+  ];
   const stored = { 'max-players': '37', gamemode: 'survival', difficulty: 'hard', pvp: 'true', 'white-list': 'true',
     'server-port': '25572', 'view-distance': '12', 'simulation-distance': '6', 'custom.flag': 'keep=me' };
   await page.addInitScript((stored) => { window.configureFixture = (f) => {
@@ -48,33 +51,37 @@ test('All properties presents eight unique essentials first; filters and raw sha
     f.handlers.save_server_properties_cmd = ({ serverId }) => f.boot.servers.find(s => s.id === serverId);
   }; }, stored);
   await openServers(page); await button(page, 'Настройки (properties)').click();
-  const fields = page.locator('.props-scroll'), keys = fields.locator('.prop-key');
-  const basic = fields.locator('.card').first();
+  const fields = page.locator('.props-scroll');
+  const builtInGroups = fields.locator('.card').filter({ hasNot: page.getByRole('heading', { name: /^Дополнительные и нестандартные параметры/ }) });
+  const labels = builtInGroups.locator('.prop-label'), basic = builtInGroups.first();
   await expect(button(page, 'Все разделы')).toHaveAttribute('aria-pressed', 'true');
   await expect(basic.getByRole('heading')).toContainText('Основные');
-  await expect(basic.locator('.prop-key')).toHaveText(basicKeys);
-  const all = await keys.allTextContents();
-  expect(all.length).toBeGreaterThan(basicKeys.length);
+  await expect(basic.locator('.prop-label')).toHaveText(basicLabels);
+  // No extra key caption on any kind of built-in editor. A custom key is still its field's name.
+  await expect(fields.getByText(/^(?:max-players|gamemode|difficulty|pvp|white-list|server-port|view-distance|simulation-distance|motd)$/)).toHaveCount(0);
+  await expect(fields.getByText('custom.flag', { exact: true })).toBeVisible();
+  const all = await labels.allTextContents();
+  expect(all.length).toBeGreaterThan(basicLabels.length);
   expect(new Set(all).size).toBe(all.length);
   const mode = page.getByRole('combobox', { name: 'Режим игры по умолчанию' });
   await mode.selectOption('creative');
   await button(page, 'Геймплей и правила').click();
   await expect(fields.getByRole('heading', { name: /Основные/ })).toHaveCount(0);
   await expect(mode).toHaveValue('creative');
-  await expect(keys).toContainText(['gamemode', 'difficulty', 'pvp']);
+  await expect(labels).toContainText(basicLabels.slice(1, 4));
   await button(page, 'Сеть и безопасность').click();
   await expect(page.getByRole('spinbutton', { name: 'Порт сервера (TCP / UDP)' })).toHaveValue('25572');
   await expect(page.getByRole('button', { name: /^Белый список игроков/ })).toHaveAttribute('aria-pressed', 'true');
   await button(page, 'Чанки и нагрузка').click();
-  await expect(keys).toContainText(['view-distance', 'simulation-distance']);
+  await expect(labels).toContainText(basicLabels.slice(6));
   await expect(page.getByRole('slider', { name: /^Дальность симуляции/ })).toHaveValue('6');
   await fields.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await button(page, 'Все разделы').click();
   await expect(basic.getByRole('heading')).toBeInViewport({ ratio: 1 });
   const search = page.getByPlaceholder(/^Поиск настройки/);
-  await search.fill('VIEW-DISTANCE'); await expect(keys).toHaveText(['view-distance']);
-  await search.fill('Watchdog'); await expect(keys).toHaveText(['max-tick-time']);
-  await search.fill(''); await expect(basic.locator('.prop-key')).toHaveText(basicKeys);
+  await search.fill('VIEW-DISTANCE'); await expect(labels).toHaveText([basicLabels[6]]);
+  await search.fill('Watchdog'); await expect(labels).toHaveText(['Таймаут зависшего тика Watchdog (мс)']);
+  await search.fill(''); await expect(basic.locator('.prop-label')).toHaveText(basicLabels);
   await button(page, 'Текст файла (raw)').click();
   await expect(page.locator('textarea')).toHaveValue(/gamemode=creative/);
   await expect(page.locator('textarea')).toHaveValue(/custom.flag=keep=me/);

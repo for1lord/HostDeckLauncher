@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { version as packageVersion } from '../../package.json';
 import type {
   Account,
   BackupResp,
@@ -47,7 +48,7 @@ export function isTauriEnv(): boolean {
 
 function previewBootstrap(): BootstrapData {
   return {
-    appVersion: '0.3.5',
+    appVersion: packageVersion,
     dataDir: 'C:\\Users\\player\\AppData\\Roaming\\HostDeckLauncher',
     accounts: [
       {

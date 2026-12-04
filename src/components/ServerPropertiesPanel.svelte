@@ -755,7 +755,6 @@
                     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
                       <div style="min-width:0">
                         <div class="prop-label">{f.label}</div>
-                        <div class="prop-key mono">{f.key}</div>
                         <div class="prop-hint">{f.hint}</div>
                       </div>
                       <button
@@ -771,10 +770,7 @@
                   {:else if f.kind === 'range'}
                     {@const numVal = Number(propsMap[f.key] ?? f.min ?? 10)}
                     <div class="prop-head">
-                      <div>
-                        <div class="prop-label">{f.label}</div>
-                        <div class="prop-key mono">{f.key}</div>
-                      </div>
+                      <div class="prop-label">{f.label}</div>
                       <div style="display:flex;align-items:center;gap:6px">
                         <input
                           type="number"
@@ -807,7 +803,6 @@
                   {:else if f.kind === 'select' && f.options}
                     {@const curVal = propsMap[f.key] ?? f.options[0][0]}
                     <div class="prop-label">{f.label}</div>
-                    <div class="prop-key mono" style="margin-bottom:6px">{f.key}</div>
                     <select
                       aria-label={f.label}
                       class="inp"
@@ -824,7 +819,6 @@
                     <div class="prop-hint" style="margin-top:5px">{f.hint}</div>
                   {:else if f.kind === 'number'}
                     <div class="prop-label">{f.label}</div>
-                    <div class="prop-key mono" style="margin-bottom:6px">{f.key}</div>
                     <input
                       aria-label={f.label}
                       type="number"
@@ -837,9 +831,9 @@
                     <div class="prop-hint" style="margin-top:5px">{f.hint}</div>
                   {:else}
                     <div class="prop-label">{f.label}</div>
-                    <div class="prop-key mono" style="margin-bottom:6px">{f.key}</div>
                     <input
                       type="text"
+                      aria-label={f.label}
                       class="inp"
                       placeholder={f.placeholder ?? ''}
                       value={propsMap[f.key] ?? ''}
@@ -868,8 +862,8 @@
                   <div class="prop-label mono">{ek}</div>
                   <input
                     type="text"
+                    aria-label={ek}
                     class="inp mono"
-                    style="margin-top:6px"
                     value={propsMap[ek] ?? ''}
                     oninput={(e) => setProp(ek, (e.currentTarget as HTMLInputElement).value)}
                   />
