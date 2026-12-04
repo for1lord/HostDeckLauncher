@@ -20,7 +20,7 @@ const defaults = {
   list_all_worlds_cmd: await api.listAllWorlds(),
   get_network_info: { lanIp: boot.lanIp, tunnels: [] },
   list_installed_content_cmd: [], get_pending_cf_files: [], collect_all_pending_cf_from_downloads_cmd: [],
-  detect_tunnels_cmd: [], get_instance_logs: '', get_server_logs_cmd: '', preview_ui_scale: null, report_ui_health: null,
+  detect_tunnels_cmd: [], get_instance_logs: '', get_server_logs_cmd: '', report_ui_health: null,
 };
 const handlers = {
   search_catalog: ({ offset, limit, query, projectType }) => ({
