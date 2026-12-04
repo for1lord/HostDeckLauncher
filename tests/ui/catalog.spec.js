@@ -43,6 +43,9 @@ test('filter, page, search and retry; ignore late results and errors from supers
 
 test('CurseForge without a key invalidates Modrinth search; saving the key resumes the correct source', async ({ page }) => {
   await open(page);
+  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Загрузчик', { exact: true }).selectOption('quilt');
+  await page.getByLabel('Поиск в каталоге').fill('iris');
   await page.evaluate(() => window.fixture.hold('search_catalog'));
   await button(page, 'Найти').click();
   await button(page, 'CurseForge').click();
@@ -50,11 +53,41 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
   await page.evaluate(() => window.fixture.pending.search_catalog[0].resolve({ hits: [window.fixture.hit('wrong source')], totalHits: 99 }));
   await expect(cards(page)).toHaveCount(0);
   await expect(page.getByText('wrong source')).toHaveCount(0);
-  await page.locator('.catalog-grid input').fill('fixture-key');
-  await button(page, 'Сохранить ключ и загрузить').click();
+  await expect(page.locator('.catalog-grid input')).toHaveCount(0);
+  await page.getByLabel('Поиск в каталоге').fill('iris shaders'); // typed while the source is locked
+  await button(page, 'Настроить CurseForge').click();
+  const key = page.getByLabel(/API-ключ CurseForge/);
+  await expect(key).toBeFocused();
+  await key.fill('fixture-key');
+  await page.evaluate(() => {
+    const f = window.fixture, save = f.handlers.update_settings;
+    f.handlers.update_settings = () => { f.handlers.update_settings = save; throw Error('read-only settings'); };
+  });
+  await button(page, 'Сохранить и вернуться в каталог').click();
+  await expect(page.locator('.toast.err')).toContainText('read-only settings');
+  await expect(key).toHaveValue('fixture-key');
+  await key.press('Enter');
+  await expect(page.getByLabel('Выбранная цель')).toHaveValue('forge');
+  await expect(page.getByLabel('Поиск в каталоге')).toHaveValue('iris shaders');
   await expect.poll(async () => (await calls(page, 'search_catalog')).at(-1)?.source).toBe('curseforge');
   await page.evaluate(() => window.fixture.pending.search_catalog[1].resolve({ hits: [window.fixture.hit('CF only')], totalHits: 1 }));
   await expect(cards(page)).toContainText('CF only');
+  expect((await calls(page, 'search_catalog')).at(-1)).toMatchObject({ source: 'curseforge', query: 'iris shaders', loader: 'quilt', mcVersion: '1.20.1' });
+});
+
+test('returning from key settings without saving keeps the server and project category', async ({ page }) => {
+  await open(page);
+  await button(page, 'Плагины').click();
+  await page.getByLabel('Сортировка').selectOption('updated');
+  await button(page, 'CurseForge').click();
+  await button(page, 'Настроить CurseForge').click();
+  await nav(page, 'Каталог'); // no key saved: no request and no switch back to the client
+  await expect(page.getByLabel('Выбранная цель')).toHaveValue('2');
+  await expect(button(page, 'Плагины')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
+  await expect(button(page, 'Настроить CurseForge')).toBeVisible();
+  expect(await calls(page, 'update_settings')).toHaveLength(0);
+  expect((await calls(page, 'search_catalog')).some((c) => c.source === 'curseforge')).toBe(false);
 });
 
 test('contextual server target, manual filters and category survive server ticks; install uses the shown destination', async ({ page }) => {

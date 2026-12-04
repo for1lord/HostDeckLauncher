@@ -11,7 +11,6 @@
     CatalogVersion,
     InstalledMod,
     Instance,
-    LauncherSettings,
     McVersionItem,
     ServerEntry,
   } from '../lib/types';
@@ -21,12 +20,12 @@
     servers: ServerEntry[];
     activeInstance: Instance | null;
     activeServer?: ServerEntry | null;
-    settings: LauncherSettings;
-    hasEmbeddedCfKey?: boolean;
+    hasCfKey: boolean;
+    suspended: boolean;
+    onConfigureCurseForge: () => void;
     pendingRefreshTick: number;
     downloads: CatalogDownloads;
     onContentInstalled: () => void;
-    onSaveSettings: (s: LauncherSettings) => Promise<void>;
     initialProjectType?: string;
     initialTargetKind?: 'instance' | 'server';
     onCreatedInstance: (inst: Instance) => void;
@@ -38,12 +37,12 @@
     servers,
     activeInstance,
     activeServer = null,
-    settings,
-    hasEmbeddedCfKey = false,
+    hasCfKey,
+    suspended,
+    onConfigureCurseForge,
     pendingRefreshTick,
     downloads,
     onContentInstalled,
-    onSaveSettings,
     initialProjectType = 'mod',
     initialTargetKind = 'instance',
     onCreatedInstance,
@@ -135,7 +134,7 @@
     void pendingRefreshTick;
     let current = true;
     installedItems = [];
-    if (!desktop || !id || type === 'modpack') {
+    if (suspended || !desktop || !id || type === 'modpack') {
       loadingInstalled = false;
       return;
     }
@@ -159,12 +158,6 @@
       return false;
     });
   }
-
-  // Inline CurseForge API key prompt when switching to CurseForge without a saved key
-  let cfKeyDraft = $state('');
-  let showInlineCfKey = $state(false);
-  let savingCfKey = $state(false);
-  let hasCfKey = $derived(hasEmbeddedCfKey || Boolean((settings.curseforgeApiKey || '').trim()));
 
   let needsCfKey = $derived(source === 'curseforge' && !hasCfKey);
 
@@ -233,7 +226,7 @@
     hits = [];
     totalHits = 0;
     searchError = '';
-    if (!desktop || needsCfKey) {
+    if (suspended || !desktop || needsCfKey) {
       searching = false;
       return;
     }
@@ -266,27 +259,6 @@
     if (next === source) return;
     source = next;
     submitSearch();
-  }
-
-  async function saveInlineCfKey() {
-    if (savingCfKey) return;
-    const trimmed = cfKeyDraft.trim();
-    if (!trimmed) {
-      onToast('Вставьте API-ключ CurseForge ($2a$10$...)', 'err');
-      return;
-    }
-    savingCfKey = true;
-    submitSearch();
-    try {
-      await onSaveSettings({ ...settings, curseforgeApiKey: trimmed });
-      cfKeyDraft = '';
-      onToast('API-ключ CurseForge сохранён', 'ok');
-      // The search effect resumes when the saved key arrives via settings.
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      savingCfKey = false;
-    }
   }
 
   $effect(() => {
@@ -349,6 +321,7 @@
   }
 </script>
 
+{#if !suspended}
 <div class="view-host catalog-view">
   <div class="card" style="padding:12px">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
@@ -458,39 +431,11 @@
         <div class="empty" style="grid-column:1/-1">Поиск и установка из каталога доступны в настольном приложении HostDeck.</div>
       {:else if needsCfKey}
         <div class="card" style="grid-column:1/-1;max-width:620px;margin:12px auto;width:100%">
-          <h3>Подключение API-ключа CurseForge</h3>
+          <h3>Для CurseForge нужен API-ключ</h3>
           <p class="hint" style="margin-bottom:12px">
-            Для поиска и скачивания модов, шейдеров, ресурспаков и сборок из CurseForge вставьте ваш
-            <b>Organization API Key</b> с портала <b>console.curseforge.com</b> (начинается с <code>$2a$10$...</code>).
-            Ключ сохраняется только локально на вашем ПК (можно изменить в разделе «Настройки»).
+            Укажите ключ в настройках лаунчера. После сохранения вы вернётесь к этому поиску с выбранной целью и фильтрами.
           </p>
-          <form
-            style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"
-            onsubmit={(e) => {
-              e.preventDefault();
-              saveInlineCfKey();
-            }}
-          >
-            <input
-              class="inp mono"
-              style="flex:1;min-width:240px"
-              type={showInlineCfKey ? 'text' : 'password'}
-              placeholder="$2a$10$..."
-              autocomplete="off"
-              spellcheck="false"
-              bind:value={cfKeyDraft}
-            />
-            <button
-              type="button"
-              class="btn-secondary"
-              onclick={() => (showInlineCfKey = !showInlineCfKey)}
-            >
-              {showInlineCfKey ? 'Скрыть' : 'Показать'}
-            </button>
-            <button type="submit" class="btn-primary" disabled={savingCfKey}>
-              {savingCfKey ? 'Сохранение...' : 'Сохранить ключ и загрузить'}
-            </button>
-          </form>
+          <button type="button" class="btn-primary" onclick={() => { submitSearch(); onConfigureCurseForge(); }}>Настроить CurseForge</button>
         </div>
       {:else if searching}
         <div class="empty" role="status" style="grid-column:1/-1">Загрузка каталога...</div>
@@ -702,4 +647,5 @@
         </button>
       </div>
   </Modal>
+{/if}
 {/if}

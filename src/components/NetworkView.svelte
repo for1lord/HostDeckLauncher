@@ -1,103 +1,49 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
-  import type { LauncherSettings, NetworkInfo, PortProbeResult, ServerEntry, TunnelInfo } from '../lib/types';
+  import { serverInvites } from '../lib/serverInvites';
+  import type { NetworkInfo, PortProbeResult, ServerEntry } from '../lib/types';
 
   interface Props {
-    lanIp: string;
-    wanIp?: string | null;
-    onNetworkUpdated?: (info: NetworkInfo) => void;
-    onProbeUpdated?: (res: PortProbeResult) => void;
-    servers: ServerEntry[];
-    selectedServerId: number;
-    selectedPort: number;
-    settings: LauncherSettings;
+    server: ServerEntry;
+    network: NetworkInfo;
+    wanOpen: boolean | null;
+    refreshingNetwork: boolean;
+    onRefreshNetwork: () => void;
+    onProbeUpdated: (serverId: number, res: PortProbeResult) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { lanIp, wanIp = null, onNetworkUpdated, onProbeUpdated, servers, selectedServerId, selectedPort, settings, onToast }: Props = $props();
-
-  let net = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
+  let { server, network, wanOpen, refreshingNetwork, onRefreshNetwork, onProbeUpdated, onToast }: Props = $props();
+  let invites = $derived(serverInvites(server.port, network, wanOpen));
   let probePort = $state(25565);
   let probeRes = $state<PortProbeResult | null>(null);
   let probing = $state(false);
-  let fetchingWan = $state(false);
-  let refreshingTunnels = $state(false);
 
+  let probeRevision = 0;
+  let serverId = $derived(server.id);
+  let serverPort = $derived(server.port);
   $effect(() => {
-    const ip = lanIp;
-    const wip = wanIp;
-    untrack(() => {
-      net = {
-        ...net,
-        lanIp: ip && net.lanIp === '127.0.0.1' ? ip : net.lanIp,
-        wanIp: net.wanIp ?? wip,
-      };
-    });
-  });
-
-  let probeTarget = '';
-  $effect(() => {
-    const target = `${selectedServerId}:${selectedPort}`;
-    if (target === probeTarget) return;
-    probeTarget = target;
-    probePort = selectedPort;
+    void serverId;
+    probePort = serverPort;
     probeRes = null;
+    probing = false;
+    return () => { probeRevision++; };
   });
-
-  onMount(() => {
-    refreshTunnelsOnly();
-    refreshNet();
-    const onFocus = () => {
-      refreshTunnelsOnly();
-    };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  });
-
-  async function refreshTunnelsOnly() {
-    refreshingTunnels = true;
-    try {
-      const tunnels: TunnelInfo[] = await api.detectTunnels();
-      net = { ...net, tunnels };
-      onNetworkUpdated?.(net);
-    } catch {
-      /* ignore */
-    } finally {
-      refreshingTunnels = false;
-    }
-  }
-
-  async function refreshNet() {
-    fetchingWan = true;
-    try {
-      net = await api.getNetworkInfo();
-      onNetworkUpdated?.(net);
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      fetchingWan = false;
-    }
-  }
 
   async function runProbe() {
     if (probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535) return;
-    const port = probePort, sid = selectedServerId;
+    const port = probePort, sid = server.id, revision = probeRevision;
     probing = true;
     try {
       const res = await api.probeServerPort(port, true);
-      if (selectedServerId !== sid || port !== probePort) return;
+      if (revision !== probeRevision || port !== probePort) return;
       probeRes = res;
-      if (probeRes.wanIp) {
-        net = { ...net, wanIp: probeRes.wanIp };
-        onNetworkUpdated?.(net);
-      }
-      onProbeUpdated?.(probeRes);
+      onProbeUpdated(sid, res);
     } catch (e) {
-      onToast(String(e), 'err');
+      if (revision === probeRevision) onToast(String(e), 'err');
     } finally {
-      probing = false;
+      if (revision === probeRevision) probing = false;
     }
   }
 
@@ -123,63 +69,28 @@
   <div class="grid2">
     <div class="card">
       <h3>
-        <span>Сетевые адреса и приглашение друзей</span>
-        <button type="button" class="btn-secondary mini" disabled={fetchingWan} onclick={refreshNet}>
-          {fetchingWan ? 'Опрос...' : 'Определить WAN IP'}
+        <span>Приглашение на «{server.name}»</span>
+        <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork}>
+          {refreshingNetwork ? 'Обновление...' : 'Обновить сеть'}
         </button>
       </h3>
-
-      <div class="kv">
-        <span>Локальный IP (LAN)</span>
-        <span>{net.lanIp || lanIp}</span>
-      </div>
-      <div class="kv">
-        <span>Внешний IP (WAN)</span>
-        <span>{net.wanIp || 'Нажмите «Определить WAN IP»'}</span>
-      </div>
-      <div class="kv" data-tip="Локальный HTTP-порт (127.0.0.1) для диагностики и связи с модом мониторинга">
-        <span>Локальный IPC-порт мода</span>
-        <span class="tnum">127.0.0.1:{settings.companionIpcPort}</span>
-      </div>
-
-      <h3 style="margin-top:16px">Адреса встроенных серверов</h3>
-      {#if servers.length === 0}
-        <div class="hint">Создайте сервер, чтобы получить готовые адреса для приглашения.</div>
-      {:else}
-        {#each servers as s (s.id)}
-          <div class="inst-item">
-            <div style="min-width:0">
-              <div class="nm">{s.name} ({s.core} {s.mcVersion})</div>
-              <div class="sz">
-                LAN: {net.lanIp || lanIp}:{s.port}
-                {#if net.wanIp}
-                  • WAN: {net.wanIp}:{s.port}
-                {/if}
-              </div>
-            </div>
-            <div class="inst-actions">
-              <button type="button" onclick={() => copyInvite(`${net.lanIp || lanIp}:${s.port}`)}>
-                {@html ICONS.copy} LAN
-              </button>
-              {#if net.wanIp}
-                <button type="button" onclick={() => copyInvite(`${net.wanIp}:${s.port}`)}>
-                  {@html ICONS.copy} WAN
-                </button>
-              {/if}
-            </div>
+      <p class="hint">Адреса выбранного сервера. LAN подходит для локальной сети; для VPN друзьям понадобится тот же туннель.</p>
+      {#each invites as item, index (item.address)}
+        <div class="inst-item">
+          <div style="min-width:0;flex:1">
+            <div class="nm">{item.label}{index === 0 ? ' · рекомендуемый' : ''}</div>
+            <div class="sz mono">{item.address}</div>
+            {#if item.note}<div class="hint">{item.note}</div>{/if}
           </div>
-        {/each}
-      {/if}
+          <button type="button" class="btn-secondary mini" aria-label={`Скопировать адрес ${item.label}`} onclick={() => copyInvite(item.address)}>
+            {@html ICONS.copy} Копировать
+          </button>
+        </div>
+      {/each}
     </div>
 
     <div class="card">
-      <h3>
-        <span>Проверка порта и туннели</span>
-        <button type="button" class="btn-secondary mini" disabled={refreshingTunnels} onclick={refreshTunnelsOnly}>
-          {refreshingTunnels ? 'Поиск...' : 'Обновить'}
-        </button>
-      </h3>
-
+      <h3>Проверка порта и туннели</h3>
       <div style="display:flex;gap:8px;align-items:end;margin-bottom:12px">
         <div class="field" style="flex:1;margin-bottom:0">
           <label for="prPort">Порт Minecraft для проверки</label>
@@ -190,7 +101,7 @@
         </button>
       </div>
 
-      {#if probeRes}
+      {#if probeRes && probeRes.port === probePort}
         <div class="card" style="background:var(--bg-input);margin-bottom:14px">
           <div class="kv">
             <span>Локальный порт {probeRes.port}</span>
@@ -225,10 +136,10 @@
         </div>
       {/if}
 
-      {#if (net.tunnels ?? []).length === 0}
-        <div class="hint">Нажмите «Определить WAN IP», чтобы просканировать локальные туннели.</div>
+      {#if (network.tunnels ?? []).length === 0}
+        <div class="hint">Туннели не найдены. После запуска VPN нажмите «Обновить сеть».</div>
       {:else}
-        {#each net.tunnels ?? [] as t (t.id)}
+        {#each network.tunnels ?? [] as t (t.id)}
           <div class="inst-item">
             <div style="min-width:0">
               <div class="nm" style="display:flex;align-items:center;gap:6px">
@@ -242,11 +153,6 @@
               </div>
             </div>
             <div class="inst-actions">
-              {#if t.address}
-                <button type="button" onclick={() => copyInvite(`${t.address}:${probePort}`)}>
-                  {@html ICONS.copy} IP
-                </button>
-              {/if}
               {#if t.execPath}
                 <button type="button" onclick={() => t.execPath && openTunnelTarget(t.execPath)}>
                   Открыть

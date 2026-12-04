@@ -1,21 +1,17 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { api } from '../lib/api';
-  import { ICONS } from '../lib/icons';
   import type { ServerEntry } from '../lib/types';
   import CrashBanner from './CrashBanner.svelte';
 
   interface Props {
     server: ServerEntry;
-    busy: boolean;
     logs: string;
     onClearLogs: () => void;
-    onToggleRun: () => void;
-    onRestartServer: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { server, busy, logs, onClearLogs, onToggleRun, onRestartServer, onToast }: Props = $props();
+  let { server, logs, onClearLogs, onToast }: Props = $props();
 
   let cmdInput = $state('');
   let searchQuery = $state('');
@@ -115,7 +111,7 @@
 
   async function copyLogs() {
     const text = filteredLines.join('\n');
-    if (!text || server.status !== 'running') return;
+    if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       onToast('Лог консоли скопирован в буфер обмена', 'ok');
@@ -168,23 +164,6 @@
 
       <button type="button" class="btn-secondary mini" onclick={copyLogs}>Копировать</button>
       <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
-
-      {#if server.status === 'running'}
-        <button type="button" class="btn-secondary mini" disabled={busy} onclick={onRestartServer}>
-          {@html ICONS.sync}
-          <span>Перезапуск</span>
-        </button>
-      {/if}
-      <button
-        type="button"
-        class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
-        style="height:30px;padding:0 11px;font-size:11.5px"
-        disabled={busy || !['stopped', 'running'].includes(server.status)}
-        onclick={onToggleRun}
-      >
-        {@html server.status === 'running' ? ICONS.stop : ICONS.play}
-        <span>{server.status === 'running' ? 'Стоп' : 'Старт'}</span>
-      </button>
     </div>
   </div>
 

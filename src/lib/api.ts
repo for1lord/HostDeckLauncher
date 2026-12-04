@@ -28,7 +28,9 @@ import type {
   PendingInstanceUpdate,
   PortProbeResult,
   ProgressEvent,
+  ServerCoreStatus,
   ServerEntry,
+  ServerResources,
   ServerNetProbeEvent,
   TunnelInfo,
   WorldInfo,
@@ -159,7 +161,7 @@ export const api = {
       }
     }),
 
-  openDataDir: () => call<void>('open_data_dir', undefined, () => undefined),
+  openDataDir: (instanceId?: string) => call<void>('open_data_dir', { instanceId: instanceId ?? null }, () => undefined),
   openExternalTarget: (target: string) =>
     call<void>('open_external_target', { target }, () => undefined),
 
@@ -444,6 +446,8 @@ export const api = {
   // Built-in Dedicated Servers
   createServer: (name: string, core: string, mcVersion: string, port?: number | null, ramGb = 4) =>
     call<ServerEntry>('create_server_cmd', { name, core, mcVersion, port: port ?? null, ramGb }),
+  inspectServerCore: (serverId: number) =>
+    call<ServerCoreStatus>('inspect_server_core_cmd', { serverId }, () => ({ state: 'unknown' })),
   listServerVersions: (core: string) =>
     call<string[]>('list_server_versions_cmd', { core }, () => []),
   getServerProperties: (serverId: number) =>
@@ -475,7 +479,7 @@ export const api = {
     })),
   saveServerProperties: (serverId: number, props: Record<string, string>) =>
     call<ServerEntry>('save_server_properties_cmd', { serverId, props }),
-  updateServer: (server: ServerEntry) => call<ServerEntry>('update_server_cmd', { server }),
+  updateServerResources: (server: ServerResources) => call<ServerEntry>('update_server_cmd', { server }),
   deleteServer: (serverId: number) => call<void>('delete_server_cmd', { serverId }),
   installServerCore: (
     serverId: number,

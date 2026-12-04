@@ -184,6 +184,19 @@ pub struct ServerEntry {
     pub jvm_args: String,
 }
 
+/// Fields edited on the Overview tab. Neither the installed core nor Minecraft
+/// properties may be overwritten by an old launcher resource draft.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerResources {
+    pub id: u32,
+    pub name: String,
+    pub ram_gb: f64,
+    pub cpu_limit: u32,
+    #[serde(default)]
+    pub jvm_args: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JavaRuntime {

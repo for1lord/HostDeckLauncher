@@ -26,13 +26,13 @@ use crate::core::sys_win::create_desktop_shortcut;
 use crate::core::java::{discover_javas, install_temurin_java};
 use crate::core::launch::{launch_instance, read_instance_log, RunningInstance};
 use crate::core::loaders::{
-    install_server_core, list_loader_versions, list_server_versions, LoaderVersionItem,
+    list_loader_versions, list_server_versions, LoaderVersionItem,
 };
 use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
 use crate::core::server_mgr::{
     detect_tunnels, lan_ip, open_external_path_or_url, probe_port_with_wan, read_server_log,
     read_server_properties_map, save_server_properties_map, spawn_companion_ipc_server, wan_ip,
-    write_server_properties, DiagContext, ServerManager, UiHealthReport,
+    DiagContext, ServerManager, UiHealthReport,
 };
 use crate::core::worlds::{
     backup_server_world, backup_world, list_instance_worlds, list_server_worlds,
@@ -40,7 +40,7 @@ use crate::core::worlds::{
 };
 use crate::models::{
     Account, AccountKind, BackupItem, InstalledMod, Instance, JavaRuntime, LauncherSettings,
-    LoaderKind, ServerEntry, WorldInfo,
+    LoaderKind, ServerEntry, ServerResources, WorldInfo,
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -139,9 +139,16 @@ fn preview_ui_scale(app: AppHandle, scale: u32) {
 }
 
 #[tauri::command]
-fn open_data_dir(st: State<AppState>) -> Result<(), String> {
-    let path = st.dirs.root.to_string_lossy().into_owned();
-    open_external_path_or_url(&path)
+fn open_data_dir(st: State<AppState>, instance_id: Option<String>) -> Result<(), String> {
+    let path = if let Some(id) = instance_id {
+        if !st.instances.lock().unwrap().iter().any(|i| i.id == id) {
+            return Err("Профиль не найден".into());
+        }
+        st.dirs.instance_mc_dir(&id)
+    } else {
+        st.dirs.root.clone()
+    };
+    open_external_path_or_url(&path.to_string_lossy())
 }
 
 #[tauri::command]
@@ -1507,6 +1514,26 @@ async fn list_server_versions_cmd(st: State<'_, AppState>, core: String) -> Resu
 }
 
 #[tauri::command]
+async fn inspect_server_core_cmd(
+    st: State<'_, AppState>,
+    server_id: u32,
+) -> Result<crate::core::server_core::CoreStatus, String> {
+    let dir = st.dirs.server_dir(server_id);
+    let srv = st
+        .server_mgr
+        .servers
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.id == server_id)
+        .cloned()
+        .ok_or("Сервер не найден")?;
+    tauri::async_runtime::spawn_blocking(move || crate::core::server_core::inspect(&dir, &srv))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_server_properties_cmd(
     st: State<AppState>,
     server_id: u32,
@@ -1591,52 +1618,13 @@ fn create_server_cmd(
 }
 
 #[tauri::command]
-fn update_server_cmd(st: State<AppState>, server: ServerEntry) -> Result<ServerEntry, String> {
-    let old_limit;
-    {
-        let mut list = st.server_mgr.servers.lock().unwrap();
-        let slot = list
-            .iter_mut()
-            .find(|s| s.id == server.id)
-            .ok_or("Сервер не найден")?;
-        old_limit = slot.cpu_limit;
-        let keep_status = slot.status.clone();
-        let keep_applied = slot.cpu_limit_applied.clone();
-        let keep_check = slot.cpu_limit_check.clone();
-        *slot = server.clone();
-        slot.status = keep_status;
-        slot.cpu_limit_applied = keep_applied;
-        slot.cpu_limit_check = keep_check;
-    }
-    if old_limit != server.cpu_limit {
-        st.server_mgr
-            .update_cpu_limit_live(&st.dirs, server.id, server.cpu_limit)?;
-    } else {
-        st.server_mgr.save(&st.dirs);
-    }
-    let updated = st
-        .server_mgr
-        .servers
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|s| s.id == server.id)
-        .cloned()
-        .ok_or("Сервер не найден")?;
-    write_server_properties(&st.dirs.server_dir(updated.id), &updated);
-    Ok(updated)
+fn update_server_cmd(st: State<AppState>, server: ServerResources) -> Result<ServerEntry, String> {
+    st.server_mgr.update_resources(&st.dirs, server)
 }
 
 #[tauri::command]
 fn delete_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
-    let _ = st.server_mgr.stop_server(&st.dirs, server_id);
-    {
-        let mut list = st.server_mgr.servers.lock().unwrap();
-        list.retain(|s| s.id != server_id);
-    }
-    st.server_mgr.save(&st.dirs);
-    let _ = std::fs::remove_dir_all(st.dirs.server_dir(server_id));
-    Ok(())
+    st.server_mgr.delete_server(&st.dirs, server_id)
 }
 
 #[tauri::command]
@@ -1649,36 +1637,17 @@ async fn install_server_core_cmd(
     loader_version: Option<String>,
     eula: bool,
 ) -> Result<ServerEntry, String> {
-    {
-        let run = st.server_mgr.running.lock().unwrap();
-        if run.contains_key(&server_id) {
-            return Err("Остановите сервер перед сменой ядра".to_owned());
-        }
-    }
-    let cmd = install_server_core(
-        Some(&app),
-        &st.dirs,
-        &st.dirs.server_dir(server_id),
-        &core,
-        &mc_version,
-        loader_version.as_deref(),
-        eula,
-    )
-    .await?;
-
-    let mut list = st.server_mgr.servers.lock().unwrap();
-    let slot = list
-        .iter_mut()
-        .find(|s| s.id == server_id)
-        .ok_or("Сервер не найден")?;
-    slot.core = core;
-    slot.mc_version = mc_version;
-    slot.loader_version = loader_version;
-    slot.command = cmd;
-    let cloned = slot.clone();
-    drop(list);
-    st.server_mgr.save(&st.dirs);
-    Ok(cloned)
+    st.server_mgr
+        .install_core(
+            Some(&app),
+            &st.dirs,
+            server_id,
+            &core,
+            &mc_version,
+            loader_version.as_deref(),
+            eula,
+        )
+        .await
 }
 
 #[derive(Serialize)]
@@ -2010,6 +1979,7 @@ pub fn run() {
             transfer_server_world_to_instance_cmd,
             create_server_cmd,
             list_server_versions_cmd,
+            inspect_server_core_cmd,
             get_server_properties_cmd,
             save_server_properties_cmd,
             update_server_cmd,
@@ -2115,6 +2085,51 @@ mod tests {
             Some(NbtVal::Long(n)) => assert_eq!(*n, 42),
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn resource_edits_preserve_game_properties_and_installed_core() {
+        use crate::core::{dirs::AppDirs, server_mgr::ServerManager};
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let manager = ServerManager::default();
+        let srv = manager.create_server(
+            &dirs,
+            "SMP".into(),
+            "fabric".into(),
+            "1.20.1".into(),
+            Some(25577),
+            3.0,
+            80,
+            None,
+        );
+        let properties = dirs.server_dir(srv.id).join("server.properties");
+        let custom =
+            "# edited outside the launcher\nserver-port=25578\nmax-players=32\nview-distance=9\n";
+        fs::write(&properties, custom).unwrap();
+
+        // Even legacy clients sending the whole entry do not get to write fields
+        // belonging to the properties editor, installation or metrics.
+        let request = serde_json::json!({
+            "id": srv.id, "name": "Updated", "ramGb": 5.5, "cpuLimit": 65, "jvmArgs": "-XX:+UseG1GC",
+            "port": 25565, "maxPlayers": 100, "core": "paper", "command": [], "sw": {}, "status": "running"
+        });
+        let updated = manager
+            .update_resources(&dirs, serde_json::from_value(request).unwrap())
+            .unwrap();
+        let mut expected = srv;
+        expected.name = "Updated".into();
+        expected.ram_gb = 5.5;
+        expected.cpu_limit = 65;
+        expected.jvm_args = "-XX:+UseG1GC".into();
+        let expected = serde_json::to_value(expected).unwrap();
+        assert_eq!(serde_json::to_value(updated).unwrap(), expected);
+        let saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dirs.servers_file).unwrap()).unwrap();
+        assert_eq!(saved, vec![expected]);
+        assert_eq!(fs::read_to_string(properties).unwrap(), custom);
     }
 
     #[test]
