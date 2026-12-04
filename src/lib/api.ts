@@ -34,6 +34,9 @@ import type {
   ServerNetProbeEvent,
   TunnelInfo,
   WorldInfo,
+  WorldTransferPreview,
+  WorldTransferResult,
+  WorldTransferTarget,
 } from './types';
 
 type ServerWorldSelection = { serverId: number; worldFolder: string; dimensionFolder: string };
@@ -447,8 +450,13 @@ export const api = {
     call<string>('backup_world_cmd', { instanceId, worldFolder }),
   backupServerWorld: (selection: ServerWorldSelection) =>
     call<string>('backup_server_world_cmd', selection),
-  transferWorldToServer: (instanceId: string, worldFolder: string, serverId: number) =>
-    call<void>('transfer_world_to_server_cmd', { instanceId, worldFolder, serverId }),
+  previewWorldTransfer: (serverId: number) =>
+    call<WorldTransferPreview>('preview_world_transfer_cmd', { serverId }, () => ({
+      target: { levelFolder: 'world', replaceFolders: ['world'] }, serverPath: `HostDeckData/servers/${serverId}`,
+      historyPath: `HostDeckData/backups/srv-${serverId}/worlds-before-transfer`, hasHistory: false, legacyFolders: [],
+    })),
+  transferWorldToServer: (instanceId: string, worldFolder: string, serverId: number, expected: WorldTransferTarget) =>
+    call<WorldTransferResult>('transfer_world_to_server_cmd', { instanceId, worldFolder, serverId, expected }),
   transferServerWorldToInstance: (selection: ServerWorldSelection, instanceId: string) =>
     call<string>('transfer_server_world_to_instance_cmd', { ...selection, instanceId }),
 

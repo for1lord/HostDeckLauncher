@@ -1,6 +1,7 @@
 use super::*;
 use crate::models::DimensionKind::{End, Nether, Overworld};
 use std::collections::BTreeSet;
+use std::fs::File;
 use tempfile::tempdir;
 use zip::ZipArchive;
 
@@ -29,7 +30,11 @@ fn names(files: &[&str]) -> BTreeSet<String> {
 fn groups_split_folders_per_map_and_server_not_by_seed_or_name() {
     let temp = tempdir().unwrap();
     let a = temp.path().join("1");
-    put(&a, "server.properties", b"# level-name=ignore\nlevel-name=old\nlevel-name = island\r\n");
+    put(
+        &a,
+        "server.properties",
+        b"# level-name=ignore\nlevel-name=old\nlevel-name = island\r\n",
+    );
     for root in ["island", "duel", "duel_nether", "plugins"] {
         put(&a, &format!("{root}/level.dat"), LEVEL);
     }
@@ -256,4 +261,180 @@ fn stale_or_invalid_selection_does_not_fall_back_and_failed_copy_is_removed() {
             .contains("level.dat")
     );
     assert_eq!(fs::read_dir(mc.join("saves")).unwrap().count(), 0);
+}
+
+#[test]
+fn client_preview_and_first_install_then_identical_retry_create_no_backups() {
+    let tmp = tempdir().unwrap();
+    let (mc, srv, history) = (
+        tmp.path().join("mc"),
+        tmp.path().join("2"),
+        tmp.path().join("backups/2"),
+    );
+    put(&mc, "saves/New World/level.dat", LEVEL);
+    put(&mc, "saves/New World/region/r.mca", b"first");
+    put(&mc, "saves/New World/session.lock", b"client lock");
+    put(&srv, "server.properties", b"level-name = island\n");
+    let preview = preview_world_transfer(&srv, &history).unwrap();
+    assert_eq!(preview.target.level_folder, "island");
+    assert!(
+        preview.target.replace_folders.is_empty() && !history.exists() && !srv.join("island").exists()
+    );
+    let copy = |target: &TransferTarget| {
+        transfer_world_to_server(&mc, "New World", &srv, &history, target).unwrap()
+    };
+    let first = copy(&preview.target);
+    assert!(!first.unchanged && first.previous_path.is_none());
+    assert!(!srv.join("world").exists() && !srv.join("island/session.lock").exists());
+    assert!(mc.join("saves/New World/session.lock").is_file());
+    let preview = preview_world_transfer(&srv, &history).unwrap();
+    assert_eq!(preview.target.replace_folders, ["island"]);
+    put(&srv, "island/session.lock", b"old lock");
+    assert!(copy(&preview.target).unchanged && !history.exists());
+    // Same NBT, seed, file name and length. A changed region must still be installed.
+    put(&mc, "saves/New World/region/r.mca", b"other");
+    let backup = PathBuf::from(copy(&preview.target).previous_path.unwrap());
+    assert_eq!(
+        fs::read(backup.join("island/region/r.mca")).unwrap(),
+        b"first"
+    );
+    assert_eq!(fs::read(srv.join("island/region/r.mca")).unwrap(), b"other");
+    assert!(copy(&preview.target).unchanged);
+    assert_eq!(fs::read_dir(&history).unwrap().count(), 1);
+    assert_eq!(list_server_worlds(&srv, 2, "srv").len(), 1);
+}
+
+#[test]
+fn previous_versions_and_displaced_split_dimensions_do_not_become_world_cards() {
+    let tmp = tempdir().unwrap();
+    let (mc, srv, history) = (
+        tmp.path().join("mc"),
+        tmp.path().join("srv"),
+        tmp.path().join("history"),
+    );
+    put(&mc, "saves/New World/level.dat", LEVEL);
+    put(&mc, "saves/New World/DIM1/region/end", b"new end");
+    put(&mc, "saves/New World/DIM-1/region/nether", b"new nether");
+    for path in [
+        "world/level.dat",
+        "world/DIM-1/region/in",
+        "world/DIM1/region/in",
+        "world_nether/DIM-1/region/n",
+        "world_the_end/DIM1/region/e",
+        "world-old-1796364280/level.dat",
+        "world-old-town/level.dat",
+        "arena-old-1796364280/level.dat",
+    ] {
+        put(&srv, path, b"old");
+    }
+    let preview = preview_world_transfer(&srv, &history).unwrap();
+    assert_eq!(preview.legacy_folders, ["world-old-1796364280"]);
+    assert_eq!(
+        preview.target.replace_folders,
+        ["world", "world_nether", "world_the_end"]
+    );
+    let result = transfer_world_to_server(&mc, "New World", &srv, &history, &preview.target).unwrap();
+    let old = PathBuf::from(result.previous_path.unwrap());
+    for rel in [
+        "world/DIM-1/region/in",
+        "world_nether/DIM-1/region/n",
+        "world_the_end/DIM1/region/e",
+    ] {
+        assert_eq!(fs::read(old.join(rel)).unwrap(), b"old");
+        assert!(!srv.join(rel).exists());
+    }
+    let listed = list_server_worlds(&srv, 1, "srv");
+    assert_eq!(listed[0].dimensions.len(), 3);
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|w| w.folder)
+            .collect::<BTreeSet<_>>(),
+        names(&["world", "world-old-town", "arena-old-1796364280"])
+    );
+    assert_eq!(
+        fs::read(srv.join("world-old-1796364280/level.dat")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        fs::read(srv.join("world/DIM1/region/end")).unwrap(),
+        b"new end"
+    );
+    assert!(preview_world_transfer(&srv, &history).unwrap().has_history);
+    // A deliberately configured active map wins even if it uses the old naming convention.
+    put(
+        &srv,
+        "server.properties",
+        b"level-name=world-old-1796364280\n",
+    );
+    assert_eq!(
+        list_server_worlds(&srv, 1, "srv")[0].folder,
+        "world-old-1796364280"
+    );
+}
+
+#[test]
+fn stale_or_unsafe_destination_and_failed_archive_leave_originals_in_place() {
+    let tmp = tempdir().unwrap();
+    let (mc, srv, history) = (
+        tmp.path().join("mc"),
+        tmp.path().join("srv"),
+        tmp.path().join("history"),
+    );
+    put(&mc, "saves/solo/level.dat", LEVEL);
+    put(&srv, "world/level.dat", b"server");
+    // A suffix isn't enough to replace an independent map.
+    put(&srv, "world_nether/region/surface", b"independent");
+    let expected = preview_world_transfer(&srv, &history).unwrap().target;
+    assert_eq!(expected.replace_folders, ["world"]);
+    let transfer = |source: &str| transfer_world_to_server(&mc, source, &srv, &history, &expected);
+    assert!(transfer("missing").is_err() && transfer("../solo").is_err());
+    put(
+        &srv,
+        "world_the_end/DIM1/region/end",
+        b"appeared after review",
+    );
+    assert!(transfer("solo").is_err());
+    fs::remove_dir_all(srv.join("world_the_end")).unwrap();
+    for value in ["custom", "../outside", "plugins"] {
+        put(
+            &srv,
+            "server.properties",
+            format!("level-name={value}").as_bytes(),
+        );
+        assert!(transfer("solo").is_err());
+    }
+    assert!(!history.exists());
+    put(&srv, "server.properties", b"level-name=world\n");
+    fs::write(&history, b"not a directory").unwrap();
+    assert!(transfer("solo").is_err());
+    assert_eq!(fs::read(srv.join("world/level.dat")).unwrap(), b"server");
+    assert_eq!(
+        fs::read(srv.join("world_nether/region/surface")).unwrap(),
+        b"independent"
+    );
+    assert!(fs::read_dir(srv).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".hostdeck-import-")));
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_source_terrain_fails_before_replacing_a_live_folder() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempdir().unwrap();
+    let (mc, srv, history) = (
+        tmp.path().join("mc"),
+        tmp.path().join("srv"),
+        tmp.path().join("history"),
+    );
+    put(&mc, "saves/solo/level.dat", LEVEL);
+    put(&srv, "world/level.dat", b"existing");
+    symlink("elsewhere", mc.join("saves/solo/region")).unwrap();
+    let target = preview_world_transfer(&srv, &history).unwrap().target;
+    assert!(transfer_world_to_server(&mc, "solo", &srv, &history, &target).is_err());
+    assert_eq!(fs::read(srv.join("world/level.dat")).unwrap(), b"existing");
+    assert!(!history.exists());
 }

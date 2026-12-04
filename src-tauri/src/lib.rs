@@ -35,8 +35,8 @@ use crate::core::server_mgr::{
     DiagContext, ServerManager, UiHealthReport,
 };
 use crate::core::worlds::{
-    backup_server_world, backup_world, list_instance_worlds, list_server_worlds,
-    transfer_server_world_to_instance, transfer_world_to_server,
+    backup_server_world, backup_world, list_instance_worlds, list_server_worlds, preview_world_transfer,
+    transfer_server_world_to_instance, transfer_world_to_server, TransferPreview, TransferResult, TransferTarget,
 };
 use crate::models::{
     Account, AccountKind, BackupItem, InstalledMod, Instance, JavaRuntime, LauncherSettings,
@@ -1477,23 +1477,54 @@ async fn backup_server_world_cmd(
 }
 
 #[tauri::command]
-fn transfer_world_to_server_cmd(
-    st: State<AppState>,
+async fn preview_world_transfer_cmd(
+    st: State<'_, AppState>,
+    server_id: u32,
+) -> Result<TransferPreview, String> {
+    st.server_mgr.server(server_id)?;
+    let server = st.dirs.server_dir(server_id);
+    let history = st.dirs.world_history_dir(server_id);
+    tauri::async_runtime::spawn_blocking(move || preview_world_transfer(&server, &history))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn transfer_world_to_server_cmd(
+    st: State<'_, AppState>,
     instance_id: String,
     world_folder: String,
     server_id: u32,
-) -> Result<(), String> {
+    expected: TransferTarget,
+) -> Result<TransferResult, String> {
+    if !st
+        .instances
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|i| i.id == instance_id)
     {
-        let run = st.server_mgr.running.lock().unwrap();
-        if run.contains_key(&server_id) {
-            return Err("Остановите сервер перед переносом мира".to_owned());
-        }
+        return Err("Профиль не найден".into());
     }
-    transfer_world_to_server(
-        &st.dirs.instance_mc_dir(&instance_id),
-        &world_folder,
-        &st.dirs.server_dir(server_id),
-    )
+    if st
+        .running_instances
+        .lock()
+        .unwrap()
+        .contains_key(&instance_id)
+    {
+        return Err("Закройте игру в исходном профиле".into());
+    }
+    let manager = Arc::clone(&st.server_mgr);
+    let mc = st.dirs.instance_mc_dir(&instance_id);
+    let server = st.dirs.server_dir(server_id);
+    let history = st.dirs.world_history_dir(server_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _op = manager.reserve_stopped(server_id)?;
+        manager.server(server_id)?;
+        transfer_world_to_server(&mc, &world_folder, &server, &history, &expected)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1571,6 +1602,8 @@ fn save_server_properties_cmd(
     server_id: u32,
     props: HashMap<String, String>,
 ) -> Result<ServerEntry, String> {
+    let _op = st.server_mgr.begin_operation(server_id)?; // Do not change level-name mid-install.
+    st.server_mgr.server(server_id)?;
     let srv_dir = st.dirs.server_dir(server_id);
     save_server_properties_map(&srv_dir, &props)?;
 
@@ -1990,6 +2023,7 @@ pub fn run() {
             list_all_worlds_cmd,
             backup_world_cmd,
             backup_server_world_cmd,
+            preview_world_transfer_cmd,
             transfer_world_to_server_cmd,
             transfer_server_world_to_instance_cmd,
             create_server_cmd,

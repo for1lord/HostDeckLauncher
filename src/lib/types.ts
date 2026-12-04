@@ -103,6 +103,22 @@ export interface WorldInfo {
   dimensions?: ServerWorldDimension[];
 }
 
+export interface WorldTransferTarget {
+  levelFolder: string;
+  replaceFolders: string[];
+}
+export interface WorldTransferPreview {
+  target: WorldTransferTarget;
+  historyPath: string;
+  hasHistory: boolean;
+  serverPath: string;
+  legacyFolders: string[];
+}
+export interface WorldTransferResult {
+  unchanged: boolean;
+  previousPath: string | null;
+}
+
 export interface BackupItem {
   file: string;
   sizeMb: number;

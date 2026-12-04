@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const EXTRA: [(DimensionKind, &str, &str); 2] = [
+type Extra = (DimensionKind, &'static str, &'static str);
+const EXTRA: [Extra; 2] = [
     (DimensionKind::Nether, "_nether", "DIM-1"),
     (DimensionKind::End, "_the_end", "DIM1"),
 ];
@@ -136,6 +137,47 @@ fn copy_file_if_present(src: &Path, dst: &Path) -> Result<bool, String> {
     }
 }
 
+pub(super) fn reserved_root(name: &str) -> bool {
+    SKIP_DIRS.iter().any(|s| name.eq_ignore_ascii_case(s))
+}
+
+fn embedded_dirs(root: &Path) -> std::io::Result<Vec<Extra>> {
+    let mut embedded = Vec::new();
+    for child in fs::read_dir(root)? {
+        let child = child?;
+        if let Some(dim) = EXTRA.iter().find(|(_, _, dir)| child.file_name() == *dir) {
+            if child.file_type()?.is_dir() {
+                embedded.push(*dim);
+            }
+        }
+    }
+    Ok(embedded)
+}
+
+fn split_parent<'a>(
+    folder: &'a str,
+    root: &Path,
+    embedded: &[Extra],
+) -> Option<(&'a str, DimensionKind)> {
+    let &[(kind, suffix, _)] = embedded else {
+        return None;
+    };
+    let base = folder.strip_suffix(suffix).filter(|s| !s.is_empty())?;
+    (!root.join("region").exists()).then_some((base, kind))
+}
+
+// Even if a previous import left embedded AND split dimensions, show the exact
+// displaced roots in the confirmation. A similarly named overworld is not one.
+pub(super) fn split_sibling(folder: &str, root: &Path, level: &str) -> std::io::Result<bool> {
+    if !EXTRA
+        .iter()
+        .any(|(_, suffix, _)| folder.strip_prefix(level) == Some(*suffix))
+    {
+        return Ok(false);
+    }
+    Ok(split_parent(folder, root, &embedded_dirs(root)?).is_some_and(|(parent, _)| parent == level))
+}
+
 pub(super) fn layouts(server_dir: &Path, configured: &str) -> BTreeMap<String, Vec<Part>> {
     let mut groups = BTreeMap::new();
     let mut split = Vec::new();
@@ -147,7 +189,8 @@ pub(super) fn layouts(server_dir: &Path, configured: &str) -> BTreeMap<String, V
             continue;
         };
         let root = entry.path();
-        if SKIP_DIRS.iter().any(|s| folder.eq_ignore_ascii_case(s))
+        if reserved_root(&folder)
+            || super::legacy_transfer_copy(&folder, configured)
             || !entry.file_type().is_ok_and(|t| t.is_dir())
             || !is_world_dir(&root)
         {
@@ -158,22 +201,11 @@ pub(super) fn layouts(server_dir: &Path, configured: &str) -> BTreeMap<String, V
         // two saves belong together. Require a matching Bukkit dimension layout.
         // Use actual directory entries, not successful probes for a differently
         // cased filename on Windows. Listing and exclusion must agree exactly.
-        let mut embedded = Vec::new();
-        if let Ok(children) = fs::read_dir(&root) {
-            for child in children.flatten() {
-                if let Some(dim) = EXTRA.iter().find(|(_, _, dir)| child.file_name() == *dir) {
-                    if child.file_type().is_ok_and(|t| t.is_dir()) {
-                        embedded.push(*dim);
-                    }
-                }
-            }
-        }
-        if let &[(kind, suffix, _)] = embedded.as_slice() {
-            if folder != configured && !root.join("region").exists() {
-                if let Some(base) = folder.strip_suffix(suffix).filter(|b| !b.is_empty()) {
-                    split.push((base.to_owned(), folder, Part::folder(kind, root)));
-                    continue;
-                }
+        let embedded = embedded_dirs(&root).unwrap_or_default();
+        if folder != configured {
+            if let Some((base, kind)) = split_parent(&folder, &root, &embedded) {
+                split.push((base.to_owned(), folder, Part::folder(kind, root)));
+                continue;
             }
         }
         let mut parts = vec![Part {

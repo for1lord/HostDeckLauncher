@@ -216,6 +216,16 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub(super) fn copy_dir_except(src: &Path, dst: &Path, exclude: &[PathBuf]) -> Result<(), String> {
+    copy_tree(src, dst, exclude, false)
+}
+
+// Installing a replacement must not silently activate a partial save because
+// some of the source terrain lives behind a link. Leave the server unchanged.
+pub(super) fn stage_world_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_tree(src, dst, &[], true)
+}
+
+fn copy_tree(src: &Path, dst: &Path, exclude: &[PathBuf], reject_special: bool) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| format!("mkdir failed: {e}"))?;
     for entry in tree_entries(src, exclude) {
         let entry = entry.map_err(|e| format!("read copy source: {e}"))?;
@@ -234,6 +244,8 @@ pub(super) fn copy_dir_except(src: &Path, dst: &Path, exclude: &[PathBuf]) -> Re
                 let _ = fs::create_dir_all(p);
             }
             fs::copy(entry.path(), &target).map_err(|e| format!("copy {}: {e}", target.display()))?;
+        } else if reject_special {
+            return Err(format!("Сохранение содержит ссылку или специальный файл: {}. Мир на сервере не заменён.", entry.path().display()));
         }
     }
     Ok(())

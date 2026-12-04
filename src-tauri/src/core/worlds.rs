@@ -1,14 +1,19 @@
 mod dimensions;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
-use crate::core::fs_ops::{backup_zip, backup_zip_except, copy_dir_recursive, dir_size_bytes};
+pub use transfer::{
+    preview_world_transfer, transfer_world_to_server, TransferPreview, TransferResult, TransferTarget,
+};
+
+use crate::core::fs_ops::{backup_zip, backup_zip_except, dir_size_bytes};
 use crate::models::{DimensionKind, ServerWorldDimension, WorldInfo};
 use dimensions::{layouts, Part};
 use base64::Engine;
 use flate2::read::GzDecoder;
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -396,40 +401,44 @@ pub fn backup_server_world(
 }
 
 fn configured_server_level_name(server_dir: &Path) -> String {
-    let props_path = server_dir.join("server.properties");
-    if let Ok(raw) = fs::read_to_string(props_path) {
-        if let Some((_, value)) = raw.lines().filter_map(|line| line.split_once('='))
-            .rfind(|(key, _)| key.trim() == "level-name")
-        {
-            if let Ok(folder) = safe_world_folder(value) {
-                return folder.to_owned();
+    read_level_name(server_dir).unwrap_or_default()
+}
+
+// A read-only scan can still list independent maps without a configured level.
+// A write must fail, not quietly fall back to replacing `world` on a bad setting.
+fn read_level_name(server_dir: &Path) -> Result<String, String> {
+    let raw = match fs::read_to_string(server_dir.join("server.properties")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("world".into()),
+        Err(e) => return Err(format!("Не удалось прочитать server.properties: {e}")),
+    };
+    let mut value = "world";
+    for line in raw.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("level-name") {
+            if rest.is_empty() || rest.starts_with(['=', ':']) || rest.starts_with(char::is_whitespace)
+            {
+                let rest = rest.trim_start();
+                value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
             }
         }
     }
-    "world".to_owned()
+    safe_world_folder(value)
+        .map(str::to_owned)
+        .map_err(|_| "Неподдерживаемая папка level-name в server.properties".into())
 }
 
-pub fn transfer_world_to_server(
-    mc_dir: &Path,
-    world_folder: &str,
-    server_dir: &Path,
-) -> Result<(), String> {
-    let clean = safe_world_folder(world_folder)?;
-    let src = mc_dir.join("saves").join(clean);
-    if !src.is_dir() {
-        return Err("Папка мира не найдена".to_owned());
-    }
-    let target_level = configured_server_level_name(server_dir);
-    let dst = server_dir.join(&target_level);
-    if dst.exists() {
-        let old = server_dir.join(format!("{target_level}-old-{}", now_stamp()));
-        fs::rename(&dst, &old).map_err(|e| format!("Не переименовать старый {target_level}/: {e}"))?;
-    }
-    copy_dir_recursive(&src, &dst)?;
-    // Remove singleplayer session.lock so dedicated server can open the world cleanly
-    let _ = fs::remove_file(dst.join("session.lock"));
-    let _ = File::open(dst.join("level.dat"));
-    Ok(())
+// Only the timestamped names made by earlier transfers of *this* active level.
+// Never hide arbitrary maps with “old” in their name or remove anything on scan.
+fn legacy_transfer_copy(folder: &str, level: &str) -> bool {
+    !level.is_empty()
+        && folder
+            .strip_prefix(level)
+            .and_then(|rest| rest.strip_prefix("-old-"))
+            .is_some_and(|stamp| {
+                stamp.len() == 10
+                    && !stamp.starts_with('0')
+                    && stamp.bytes().all(|b| b.is_ascii_digit())
+            })
 }
 
 pub fn transfer_server_world_to_instance(
