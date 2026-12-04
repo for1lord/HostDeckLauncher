@@ -5,6 +5,7 @@ import type {
   Account,
   BackupResp,
   BootstrapData,
+  CatalogCategory,
   CatalogHit,
   CatalogInstallReport,
   CatalogSource,
@@ -285,6 +286,8 @@ export const api = {
     }),
 
   // Modrinth & CurseForge Catalog & Content
+  listCatalogCategories: (source: CatalogSource, projectType: string) =>
+    call<CatalogCategory[]>('list_catalog_categories', { source, projectType }, () => []),
   searchCatalog: (params: {
     source?: CatalogSource;
     query: string;

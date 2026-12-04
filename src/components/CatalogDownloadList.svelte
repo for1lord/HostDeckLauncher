@@ -56,11 +56,11 @@
           <div class="status"><span aria-live="polite">{status.label}</span>
             {#if status.percent !== undefined}<span class="tnum">{status.percent}%</span>{/if}
           </div>
-          {#if status.detail}<div class="detail">{status.detail}</div>{/if}
           {#if status.percent !== undefined}
             <progress value={status.percent} max="100" aria-label={`${status.label}: ${status.detail}`}></progress>
           {/if}
           {#if status.amount}<div class="meta">{status.amount}</div>{/if}
+          {#if status.detail}<div class="detail">{status.detail}</div>{/if}
         </li>
       {/each}
     </ol>

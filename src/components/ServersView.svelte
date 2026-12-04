@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPluginCore } from '../lib/catalogBrowse';
   import { serverStatusLabel } from '../lib/serverStatus';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
@@ -96,7 +97,7 @@
   let coreVerReq = 0;
 
   let serverContentKind = $derived(
-    server && ['paper', 'purpur'].includes(server.core.toLowerCase()) ? 'plugin' : 'mod'
+    server && isPluginCore(server.core) ? 'plugin' : 'mod'
   );
 
   $effect(() => {
@@ -156,7 +157,7 @@
       if (mSig !== modsSig) serverMods = [];
       modsSig = mSig;
       modsLoadedAt = now;
-      untrack(() => loadServerMods(sid, ['paper', 'purpur'].includes(savedCore) ? 'plugin' : 'mod'));
+      untrack(() => loadServerMods(sid, isPluginCore(savedCore) ? 'plugin' : 'mod'));
     }
   });
 

@@ -1,3 +1,7 @@
+mod browse;
+use browse::{cf_class_id, cf_loader_type, MINECRAFT_GAME_ID};
+pub use browse::{CatalogCategory, CatalogQuery};
+
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::AppDirs;
 use crate::core::fs_ops::sha1_file;
@@ -58,55 +62,17 @@ pub fn content_subdir(project_type: &str) -> &'static str {
     }
 }
 
-pub async fn search_modrinth(
-    query: &str,
-    project_type: &str,
-    loader: Option<&str>,
-    mc_ver: Option<&str>,
-    category: Option<&str>,
-    sort: &str,
-    server_only: bool,
-    limit: usize,
-    offset: usize,
-) -> Result<(Vec<CatalogHit>, u64), String> {
-    let mut facets: Vec<Vec<String>> = Vec::new();
-    facets.push(vec![format!("project_type:{project_type}")]);
-
-    if matches!(project_type, "mod" | "plugin" | "modpack") {
-        if let Some(l) = loader.filter(|s| !s.trim().is_empty() && *s != "vanilla") {
-            facets.push(vec![format!("categories:{}", l.to_lowercase())]);
-        }
-        if project_type == "mod" && server_only {
-            facets.push(vec!["server_side:required".into(), "server_side:optional".into()]);
-        }
-    }
-    if let Some(v) = mc_ver.filter(|s| !s.trim().is_empty()) {
-        facets.push(vec![format!("versions:{v}")]);
-    }
-    if let Some(c) = category.filter(|s| !s.trim().is_empty()) {
-        facets.push(vec![format!("categories:{c}")]);
-    }
-
-    let facets_json = serde_json::to_string(&facets).unwrap_or_else(|_| "[]".into());
-    let index = match sort {
-        "downloads" | "follows" | "newest" | "updated" => sort,
-        _ => "relevance",
-    };
-
-    let client = reqwest::Client::builder()
+fn catalog_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
 
-    let resp: Value = client
+pub async fn search_modrinth(q: &CatalogQuery<'_>) -> Result<(Vec<CatalogHit>, u64), String> {
+    let resp: Value = catalog_client()?
         .get("https://api.modrinth.com/v2/search")
-        .query(&[
-            ("query", query),
-            ("facets", &facets_json),
-            ("index", index),
-            ("limit", &limit.clamp(1, 60).to_string()),
-            ("offset", &offset.to_string()),
-        ])
+        .query(&q.modrinth_params())
         .send()
         .await
         .map_err(|e| format!("Modrinth API error: {e}"))?
@@ -135,7 +101,7 @@ pub async fn search_modrinth(
                 .flatten()
                 .filter_map(|x| x.as_str().map(|s| s.to_owned()))
                 .collect(),
-            project_type: h["project_type"].as_str().unwrap_or(project_type).to_owned(),
+            project_type: h["project_type"].as_str().unwrap_or(q.project_type).to_owned(),
             server_side: h["server_side"].as_str().unwrap_or("unknown").to_owned(),
             client_side: h["client_side"].as_str().unwrap_or("unknown").to_owned(),
         })
@@ -870,7 +836,6 @@ pub fn sanitize_filename(raw: &str) -> String {
 // ---------------------------------------------------------------- CurseForge Core API v1
 
 const CURSEFORGE_API_BASE: &str = "https://api.curseforge.com/v1";
-const MINECRAFT_GAME_ID: &str = "432";
 
 fn require_cf_key(api_key: &str) -> Result<&str, String> {
     let k = api_key.trim();
@@ -878,37 +843,6 @@ fn require_cf_key(api_key: &str) -> Result<&str, String> {
         Err("Не указан API-ключ CurseForge. Откройте «Лаунчер» или вкладку CurseForge в «Каталоге» и вставьте ваш ключ из console.curseforge.com.".to_owned())
     } else {
         Ok(k)
-    }
-}
-
-fn cf_class_id(project_type: &str) -> u32 {
-    match project_type {
-        "plugin" => 5,
-        "mod" => 6,
-        "resourcepack" => 12,
-        "modpack" => 4471,
-        "shader" => 6552,
-        "datapack" => 6945,
-        _ => 6,
-    }
-}
-
-fn cf_loader_type(loader: Option<&str>) -> Option<u32> {
-    match loader.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("forge") => Some(1),
-        Some("fabric") => Some(4),
-        Some("quilt") => Some(5),
-        Some("neoforge") => Some(6),
-        _ => None,
-    }
-}
-
-fn cf_sort_field(sort: &str) -> &'static str {
-    match sort {
-        "downloads" => "6",
-        "updated" => "3",
-        "newest" => "11",
-        _ => "2",
     }
 }
 
@@ -923,49 +857,58 @@ fn check_cf_status(resp: reqwest::Response, context: &str) -> Result<reqwest::Re
         .map_err(|e| format!("CurseForge {context} HTTP: {e}"))
 }
 
+pub async fn list_catalog_topics(
+    source: &str,
+    project_type: &str,
+    cf_key: &str,
+) -> Result<Vec<CatalogCategory>, String> {
+    let client = catalog_client()?;
+    match source {
+        "modrinth" => {
+            let tags: Value = client
+                .get("https://api.modrinth.com/v2/tag/category")
+                .send()
+                .await
+                .map_err(|e| format!("Modrinth: {e}"))?
+                .error_for_status()
+                .map_err(|e| format!("Modrinth HTTP: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Modrinth JSON: {e}"))?;
+            browse::modrinth_categories(&tags, project_type)
+        }
+        "curseforge" => {
+            let class = cf_class_id(project_type);
+            let response = client
+                .get(format!("{CURSEFORGE_API_BASE}/categories"))
+                .header("x-api-key", require_cf_key(cf_key)?)
+                .query(&[
+                    ("gameId", MINECRAFT_GAME_ID),
+                    ("classId", &class.to_string()),
+                ])
+                .send()
+                .await
+                .map_err(|e| format!("CurseForge: {e}"))?;
+            let tags: Value = check_cf_status(response, "categories")?
+                .json()
+                .await
+                .map_err(|e| format!("CurseForge JSON: {e}"))?;
+            browse::curseforge_categories(&tags, class)
+        }
+        _ => Err("Неизвестный источник каталога".into()),
+    }
+}
+
 pub async fn search_curseforge(
     api_key: &str,
-    query: &str,
-    project_type: &str,
-    loader: Option<&str>,
-    mc_ver: Option<&str>,
-    sort: &str,
-    limit: usize,
-    offset: usize,
+    q: &CatalogQuery<'_>,
 ) -> Result<(Vec<CatalogHit>, u64), String> {
     let key = require_cf_key(api_key)?;
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let page_size = limit.clamp(1, 50);
-    let safe_index = offset.min(10_000usize.saturating_sub(page_size));
-    let mut qp: Vec<(&str, String)> = vec![
-        ("gameId", MINECRAFT_GAME_ID.to_owned()),
-        ("classId", cf_class_id(project_type).to_string()),
-        ("sortField", cf_sort_field(sort).to_owned()),
-        ("sortOrder", "desc".to_owned()),
-        ("pageSize", page_size.to_string()),
-        ("index", safe_index.to_string()),
-    ];
-    if !query.trim().is_empty() {
-        qp.push(("searchFilter", query.trim().to_owned()));
-    }
-    if let Some(v) = mc_ver.map(str::trim).filter(|s| !s.is_empty()) {
-        qp.push(("gameVersion", v.to_owned()));
-    }
-    if project_type == "mod" || project_type == "modpack" {
-        if let Some(lt) = cf_loader_type(loader) {
-            qp.push(("modLoaderType", lt.to_string()));
-        }
-    }
-
-    let raw_resp = client
+    let raw_resp = catalog_client()?
         .get(format!("{CURSEFORGE_API_BASE}/mods/search"))
         .header("x-api-key", key)
         .header("Accept", "application/json")
-        .query(&qp)
+        .query(&q.curseforge_params()?)
         .send()
         .await
         .map_err(|e| format!("CurseForge API error: {e}"))?;
@@ -1013,7 +956,7 @@ pub async fn search_curseforge(
                 icon_url,
                 downloads: h["downloadCount"].as_u64().unwrap_or(0),
                 categories,
-                project_type: project_type.to_owned(),
+                project_type: q.project_type.to_owned(),
                 server_side: "unknown".to_owned(),
                 client_side: "unknown".to_owned(),
             })
