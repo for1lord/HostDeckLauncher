@@ -9,6 +9,7 @@ pub mod java;
 pub mod launch;
 pub mod loaders;
 pub mod mc_meta;
+pub mod server_core;
 pub mod server_mgr;
 pub mod sys_linux;
 pub mod sys_win;

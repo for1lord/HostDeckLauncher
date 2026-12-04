@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { JavaRuntime, LauncherSettings } from '../lib/types';
@@ -11,6 +11,7 @@
     settings: LauncherSettings;
     hasEmbeddedCfKey?: boolean;
     onSaveSettings: (s: LauncherSettings) => Promise<void>;
+    onReturnToCatalog?: () => void;
     onUpdateJavas: (list: JavaRuntime[]) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
@@ -22,6 +23,7 @@
     settings,
     hasEmbeddedCfKey = false,
     onSaveSettings,
+    onReturnToCatalog,
     onUpdateJavas,
     onToast,
   }: Props = $props();
@@ -29,10 +31,14 @@
   let draft = $state<LauncherSettings>(untrack(() => ({ ...settings })));
   let installingMajor = $state<number | null>(null);
   let saving = $state(false);
+  let keyInput: HTMLInputElement;
+  onMount(() => { if (onReturnToCatalog) keyInput.focus(); });
   let showCfKey = $state(false);
+  let keyRequired = $derived(Boolean(onReturnToCatalog) && !hasEmbeddedCfKey);
   let portChanged = $derived(draft.companionIpcPort !== settings.companionIpcPort);
 
   async function save() {
+    if (saving) return;
     if (!Number.isInteger(draft.companionIpcPort) || draft.companionIpcPort < 1024 || draft.companionIpcPort > 65535) {
       onToast('IPC-порт должен быть целым числом от 1024 до 65535', 'err');
       return;
@@ -47,6 +53,7 @@
       } else {
         onToast('Настройки лаунчера сохранены', 'ok');
       }
+      onReturnToCatalog?.();
     } catch (e) {
       onToast(String(e), 'err');
     } finally {
@@ -116,13 +123,49 @@
 
 <div class="view-scroll">
   <div class="grid2">
-    <div class="card">
-        <h3>
-          <span>Системные настройки и трей</span>
-          <button type="button" class="btn-secondary mini" style="border-color:var(--accent-primary);color:var(--accent-primary)" disabled={saving} onclick={save}>
-            {saving ? '...' : 'Сохранить'}
-          </button>
-        </h3>
+    <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
+      <h3 style="flex-wrap:wrap">
+        <span>Настройки лаунчера</span>
+        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())}>
+          {saving ? 'Сохранение...' : onReturnToCatalog ? 'Сохранить и вернуться в каталог' : 'Сохранить'}
+        </button>
+      </h3>
+
+      <div class="field">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+          <label for="setCfKey" style="margin-bottom:0">
+            API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
+          </label>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            {#if hasEmbeddedCfKey && !(draft.curseforgeApiKey || '').trim()}
+              <span style="font-size:10.5px;color:var(--semantic-success);font-weight:600">
+                Встроен в сборку
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="btn-secondary mini"
+              style="height:20px;padding:0 7px;font-size:10px"
+              onclick={() => (showCfKey = !showCfKey)}
+            >
+              {showCfKey ? 'Скрыть' : 'Показать'}
+            </button>
+          </span>
+        </div>
+        <input
+          id="setCfKey"
+          bind:this={keyInput}
+          class="inp mono"
+          type={showCfKey ? 'text' : 'password'}
+          placeholder={hasEmbeddedCfKey ? 'Пусто = встроенный ключ лаунчера' : '$2a$10$...'}
+          autocomplete="off"
+          spellcheck="false"
+          aria-describedby="cfKeyHelp"
+          required={keyRequired}
+          bind:value={draft.curseforgeApiKey}
+        />
+        <p class="hint" id="cfKeyHelp">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</p>
+      </div>
 
       <div class="field" data-tip="Меняет масштаб интерфейса WebView2 (применяется и сохраняется сразу)">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
@@ -163,51 +206,6 @@
         <div class="field" data-tip="Опциональный Azure Client ID для входа по Device Code (пусто = встроенный Microsoft Live ID)">
           <label for="setCid">Custom Azure Client ID (опц.)</label>
           <input id="setCid" class="inp mono" placeholder="Пусто = встроенный Live ID" bind:value={draft.customMsClientId} />
-        </div>
-      </div>
-
-      <div class="field" data-tip="Ключ Organization API Key с console.curseforge.com. Если ключ встроен при сборке лаунчера (CURSEFORGE_API_KEY), все пользователи качают моды сразу без заполнения этого поля.">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <label for="setCfKey" style="margin-bottom:0">
-            API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
-          </label>
-          <span style="display:inline-flex;align-items:center;gap:6px">
-            {#if hasEmbeddedCfKey && !(draft.curseforgeApiKey || '').trim()}
-              <span style="font-size:10.5px;color:var(--semantic-success);font-weight:600">
-                Встроен в сборку
-              </span>
-            {/if}
-            <button
-              type="button"
-              class="btn-secondary mini"
-              style="height:20px;padding:0 7px;font-size:10px"
-              onclick={() => (showCfKey = !showCfKey)}
-            >
-              {showCfKey ? 'Скрыть' : 'Показать'}
-            </button>
-          </span>
-        </div>
-        <div style="display:flex;gap:6px">
-          <input
-            id="setCfKey"
-            class="inp mono"
-            type={showCfKey ? 'text' : 'password'}
-            placeholder={hasEmbeddedCfKey ? 'Пусто = встроенный ключ лаунчера' : '$2a$10$...'}
-            autocomplete="off"
-            spellcheck="false"
-            bind:value={draft.curseforgeApiKey}
-          />
-          {#if (draft.curseforgeApiKey || '').trim() !== (settings.curseforgeApiKey || '').trim()}
-            <button
-              type="button"
-              class="btn-primary mini"
-              style="height:32px;padding:0 10px;white-space:nowrap"
-              disabled={saving}
-              onclick={save}
-            >
-              Применить
-            </button>
-          {/if}
         </div>
       </div>
 
@@ -262,7 +260,7 @@
           <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:10.5px" onclick={openDataFolder}>Открыть</button>
         </span>
       </div>
-    </div>
+    </form>
 
     <div class="card">
       <h3>Менеджер Java (Adoptium Temurin)</h3>

@@ -113,6 +113,10 @@ export interface ServerCpuReport {
   peak?: number | null;
 }
 
+export type ServerCoreStatus =
+  | { state: 'missing' | 'unknown' | 'invalid' }
+  | { state: 'detected' | 'mismatch'; core: { name: string; mcVersion: string | null; loaderVersion: string | null } };
+
 export interface ServerEntry {
   id: number;
   name: string;
@@ -145,6 +149,8 @@ export interface ServerEntry {
   cpuLimitCheck?: ServerCpuReport | null;
   jvmArgs?: string;
 }
+
+export type ServerResources = Pick<ServerEntry, 'id' | 'name' | 'ramGb' | 'cpuLimit'> & { jvmArgs: string };
 
 export interface JavaRuntime {
   major: number;

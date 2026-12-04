@@ -276,7 +276,7 @@
               onclick={() => backup(w)}
             >
               {@html ICONS.download}
-              <span>Бэкап ZIP</span>
+              <span>Бэкап мира</span>
             </button>
 
             {#if w.sourceKind === 'server'}

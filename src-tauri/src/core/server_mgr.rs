@@ -1,7 +1,8 @@
 use crate::core::catalog::{is_client_only_mod, load_content_meta, save_content_meta};
 use crate::core::dirs::{save_json_atomic, AppDirs};
 use crate::core::fs_ops::{backup_zip, dir_size_bytes};
-use crate::core::loaders::install_server_core;
+use crate::core::loaders::prepare_server_core;
+use crate::core::server_core::{inspect, CoreStatus};
 use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
 use crate::core::sys_win::{
     find_running_processes, loaded_webview2_loader_path, proc_usage_raw, win_affinity_limit,
@@ -11,11 +12,11 @@ use crate::core::sys_win::{
 };
 use crate::models::{
     Account, BackupItem, CpuLimitApplied, CpuLimitCheck, Instance, LauncherSettings, ServerBackups,
-    ServerEntry,
+    ServerEntry, ServerResources,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -48,6 +49,19 @@ pub struct RunningServer {
 pub struct ServerManager {
     pub servers: Mutex<Vec<ServerEntry>>,
     pub running: Mutex<HashMap<u32, RunningServer>>,
+    operations: Mutex<HashSet<u32>>,
+}
+
+// Reserve one server across the entire operation, including HTTP awaits / JVM
+// startup and shutdown. No mutex guard is held across an await.
+struct ServerOperation<'a> {
+    manager: &'a ServerManager,
+    id: u32,
+}
+impl Drop for ServerOperation<'_> {
+    fn drop(&mut self) {
+        self.manager.operations.lock().unwrap().remove(&self.id);
+    }
 }
 
 impl ServerManager {
@@ -76,8 +90,26 @@ impl ServerManager {
         }
         Self {
             servers: Mutex::new(list),
-            running: Mutex::new(HashMap::new()),
+            ..Self::default()
         }
+    }
+
+    fn begin_operation(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
+        if !self.operations.lock().unwrap().insert(sid) {
+            return Err("Сервер занят: дождитесь завершения текущей операции".into());
+        }
+        Ok(ServerOperation {
+            manager: self,
+            id: sid,
+        })
+    }
+
+    fn reserve_stopped(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
+        let op = self.begin_operation(sid)?;
+        if self.running.lock().unwrap().contains_key(&sid) {
+            return Err("Сначала остановите сервер".into());
+        }
+        Ok(op)
     }
 
     pub fn save(&self, dirs: &AppDirs) {
@@ -164,6 +196,52 @@ impl ServerManager {
         entry
     }
 
+    pub async fn install_core(
+        &self,
+        app: Option<&AppHandle>,
+        dirs: &AppDirs,
+        sid: u32,
+        core: &str,
+        mc: &str,
+        loader: Option<&str>,
+        eula: bool,
+    ) -> Result<ServerEntry, String> {
+        let op = self.reserve_stopped(sid)?;
+        self.install_reserved(&op, app, dirs, core, mc, loader, eula)
+            .await
+    }
+
+    fn server(&self, sid: u32) -> Result<ServerEntry, String> {
+        self.servers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == sid)
+            .cloned()
+            .ok_or_else(|| "Сервер не найден".into())
+    }
+
+    async fn install_reserved(
+        &self,
+        op: &ServerOperation<'_>,
+        app: Option<&AppHandle>,
+        dirs: &AppDirs,
+        core: &str,
+        mc: &str,
+        loader: Option<&str>,
+        eula: bool,
+    ) -> Result<ServerEntry, String> {
+        self.server(op.id)?;
+        let dir = dirs.server_dir(op.id);
+        let ready = prepare_server_core(app, dirs, &dir, core, mc, loader).await?;
+
+        if eula {
+            fs::write(dir.join("eula.txt"), "eula=true\n").map_err(|e| e.to_string())?;
+        }
+        let mut servers = self.servers.lock().unwrap();
+        ready.activate(dirs, &mut servers, op.id, core, mc)
+    }
+
     pub async fn sync_companion_server(
         &self,
         app: Option<&AppHandle>,
@@ -179,9 +257,9 @@ impl ServerManager {
             crate::models::LoaderKind::Forge => "forge",
         };
 
-        let mut entry = {
+        let sid = {
             let list = self.servers.lock().unwrap();
-            existing_id.and_then(|id| list.iter().find(|s| s.id == id).cloned())
+            existing_id.filter(|id| list.iter().any(|s| s.id == *id))
         }
         .unwrap_or_else(|| {
             self.create_server(
@@ -193,25 +271,21 @@ impl ServerManager {
                 (inst.ram_mb as f64 / 1024.0).max(2.0),
                 default_cpu_limit,
                 Some(inst.id.clone()),
-            )
+            ).id
         });
 
-        let srv_dir = dirs.server_dir(entry.id);
-        let needs_install = !srv_dir.join("server.jar").is_file()
-            && !srv_dir.join("libraries").is_dir();
-
-        if needs_install {
-            let cmd = install_server_core(
-                app,
-                dirs,
-                &srv_dir,
-                &entry.core,
-                &entry.mc_version,
-                inst.loader_version.as_deref(),
-                true,
-            )
-            .await?;
-            entry.command = cmd;
+        let op = self.reserve_stopped(sid)?;
+        let entry = self.server(sid)?;
+        let srv_dir = dirs.server_dir(sid);
+        let status = inspect(&srv_dir, &entry);
+        if matches!(status, CoreStatus::Missing) {
+            let compatible_loader = inst.loader_version.as_deref().filter(|_| {
+                entry.core == inst.loader.as_str() && entry.mc_version == inst.mc_version
+            });
+            let loader = entry.loader_version.as_deref().or(compatible_loader);
+            self.install_reserved(&op, app, dirs, &entry.core, &entry.mc_version, loader, true).await?;
+        } else {
+            status.check_launch(&entry)?;
         }
 
         // Sync non-client-only mods from instance `.minecraft/mods` -> `server/mods`
@@ -301,36 +375,20 @@ impl ServerManager {
             save_content_meta(&srv_dir, &srv_meta);
         }
 
-        {
-            let mut list = self.servers.lock().unwrap();
-            if let Some(slot) = list.iter_mut().find(|s| s.id == entry.id) {
-                *slot = entry.clone();
-            }
-            let _ = save_json_atomic(&dirs.servers_file, &*list);
-        }
-        Ok((entry, synced, skipped_client))
+        Ok((self.server(sid)?, synced, skipped_client))
     }
 
     pub fn start_server(&self, app: &AppHandle, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        let _op = self.begin_operation(sid)?;
         {
             let run = self.running.lock().unwrap();
             if run.contains_key(&sid) {
                 return Err("Сервер уже запущен".to_owned());
             }
         }
-        let s = {
-            let list = self.servers.lock().unwrap();
-            list.iter()
-                .find(|x| x.id == sid)
-                .cloned()
-                .ok_or("Сервер не найден")?
-        };
+        let s = self.server(sid)?;
         let srv_dir = dirs.server_dir(sid);
-        if !srv_dir.join("server.jar").is_file()
-            && !s.command.iter().any(|c| c.starts_with('@'))
-        {
-            return Err("Не найдено ядро сервера (нажмите «Установить ядро»)".to_owned());
-        }
+        inspect(&srv_dir, &s).check_launch(&s)?;
 
         write_server_properties(&srv_dir, &s);
         let _ = fs::write(dirs.logs.join(format!("srv-{sid}.log")), "");
@@ -457,7 +515,27 @@ impl ServerManager {
         }
     }
 
+    pub fn delete_server(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        let _op = self.begin_operation(sid)?;
+        self.server(sid)?;
+        self.stop_server_inner(dirs, sid)?;
+        // Keep the ID allocated until the directory is gone: create_server may reuse it.
+        if let Err(e) = fs::remove_dir_all(dirs.server_dir(sid)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.to_string());
+            }
+        }
+        let mut list = self.servers.lock().unwrap();
+        list.retain(|s| s.id != sid);
+        save_json_atomic(&dirs.servers_file, &*list)
+    }
+
     pub fn stop_server(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        let _op = self.begin_operation(sid)?;
+        self.stop_server_inner(dirs, sid)
+    }
+
+    fn stop_server_inner(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
         let rs_opt = {
             let mut run = self.running.lock().unwrap();
             run.remove(&sid)
@@ -506,6 +584,30 @@ impl ServerManager {
         }
     }
 
+    pub fn update_resources(
+        &self,
+        dirs: &AppDirs,
+        resources: ServerResources,
+    ) -> Result<ServerEntry, String> {
+        {
+            let mut list = self.servers.lock().unwrap();
+            let server = list
+                .iter_mut()
+                .find(|s| s.id == resources.id)
+                .ok_or("Сервер не найден")?;
+            server.name = resources.name;
+            server.ram_gb = resources.ram_gb;
+            server.jvm_args = resources.jvm_args;
+            if server.cpu_limit == resources.cpu_limit {
+                let updated = server.clone();
+                save_json_atomic(&dirs.servers_file, &*list)?;
+                return Ok(updated);
+            }
+        }
+        self.update_cpu_limit_live(dirs, resources.id, resources.cpu_limit)?;
+        self.server(resources.id)
+    }
+
     pub fn update_cpu_limit_live(&self, dirs: &AppDirs, sid: u32, new_limit: u32) -> Result<(), String> {
         let clean = new_limit.clamp(5, 100);
         let mut applied_opt = None;
@@ -546,12 +648,13 @@ impl ServerManager {
                     item.cpu_limit_check = None;
                 }
             }
-            let _ = save_json_atomic(&dirs.servers_file, &*list);
+            save_json_atomic(&dirs.servers_file, &*list)?;
         }
         Ok(())
     }
 
     pub fn backup_server(&self, dirs: &AppDirs, sid: u32) -> Result<(BackupItem, ServerEntry), String> {
+        let _op = self.begin_operation(sid)?;
         let srv_dir = dirs.server_dir(sid);
         let bkp_dir = dirs.server_backup_dir(sid);
         fs::create_dir_all(&bkp_dir).map_err(|e| e.to_string())?;

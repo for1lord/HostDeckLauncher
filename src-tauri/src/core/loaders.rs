@@ -1,6 +1,7 @@
 use crate::core::dirs::AppDirs;
 use crate::core::java::{emit_progress, install_temurin_java, pick_best_java, required_java_for_mc};
 use crate::core::mc_meta::{download_file_verified, ensure_vanilla_json, fetch_version_manifest};
+use super::server_core::{forge_launch_args, PreparedJar, PreparedServerCore};
 use crate::models::LoaderKind;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +14,8 @@ use tauri::AppHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+// Paper's download service expects an identifiable client with a contact URL.
+const USER_AGENT: &str = concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION"), " (+https://github.com/for1lord/HostDeckLauncher)");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoaderVersionItem {
@@ -22,7 +25,7 @@ pub struct LoaderVersionItem {
 
 pub async fn list_loader_versions(loader: &LoaderKind, mc_ver: &str) -> Result<Vec<LoaderVersionItem>, String> {
     let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -189,7 +192,7 @@ fn version_sort_key(v: &str) -> Vec<u64> {
 /// Minecraft versions a server core can be installed for, newest first, releases only.
 pub async fn list_server_versions(dirs: &AppDirs, core: &str) -> Result<Vec<String>, String> {
     let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|e| e.to_string())?;
 
@@ -444,19 +447,20 @@ fn find_installed_loader_json(mc_dir: &Path, expected_id: &str, loader_name: &st
     None
 }
 
-pub async fn install_server_core(
+pub(super) async fn prepare_server_core(
     app: Option<&AppHandle>,
     dirs: &AppDirs,
     server_dir: &Path,
     core: &str,
     mc_ver: &str,
     loader_ver: Option<&str>,
-    eula: bool,
-) -> Result<Vec<String>, String> {
-    fs::create_dir_all(server_dir).map_err(|e| e.to_string())?;
-    if eula {
-        fs::write(server_dir.join("eula.txt"), "eula=true\n").map_err(|e| e.to_string())?;
+) -> Result<PreparedServerCore, String> {
+    let valid_version = |s: &str| !s.is_empty() && s != "." && s != ".." &&
+        s.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b));
+    if !valid_version(mc_ver) || loader_ver.is_some_and(|v| !valid_version(v)) {
+        return Err("Некорректная версия Minecraft или загрузчика".into());
     }
+    fs::create_dir_all(server_dir).map_err(|e| e.to_string())?;
 
     let need_java = required_java_for_mc(mc_ver);
     let java = match pick_best_java(dirs, need_java) {
@@ -465,12 +469,12 @@ pub async fn install_server_core(
     };
 
     let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .build()
         .map_err(|e| e.to_string())?;
 
     let core_low = core.to_lowercase();
-    match core_low.as_str() {
+    let (url, sha1, sha256, resolved_loader) = match core_low.as_str() {
         "paper" => {
             let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc_ver}/builds/latest");
             let data: Value = client
@@ -487,21 +491,19 @@ pub async fn install_server_core(
                 .pointer("/downloads/server:default/url")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| format!("Нет сборки Paper для {mc_ver}"))?;
-            download_file_verified(&client, dl_url, &server_dir.join("server.jar"), None).await?;
-            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+            let sha256 = data.pointer("/downloads/server:default/checksums/sha256").and_then(Value::as_str);
+            (dl_url.to_owned(), None, sha256.map(str::to_owned), None)
         }
         "purpur" => {
             let dl_url = format!("https://api.purpurmc.org/v2/purpur/{mc_ver}/latest/download");
-            download_file_verified(&client, &dl_url, &server_dir.join("server.jar"), None).await?;
-            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+            (dl_url, None, None, None)
         }
         "vanilla" => {
             let vanilla = ensure_vanilla_json(dirs, mc_ver).await?;
             let dl = vanilla.pointer("/downloads/server").ok_or("Нет серверного JAR для этой версии")?;
             let url = dl["url"].as_str().ok_or("Нет server URL")?;
             let sha = dl["sha1"].as_str();
-            download_file_verified(&client, url, &server_dir.join("server.jar"), sha).await?;
-            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+            (url.to_owned(), sha.map(str::to_owned), None, None)
         }
         "fabric" => {
             let lver = match loader_ver {
@@ -521,8 +523,7 @@ pub async fn install_server_core(
                 .map_err(|e| e.to_string())?;
             let inst_ver = insts.first().and_then(|v| v["version"].as_str()).unwrap_or("1.0.1");
             let dl_url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_ver}/{lver}/{inst_ver}/server/jar");
-            download_file_verified(&client, &dl_url, &server_dir.join("server.jar"), None).await?;
-            Ok(vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
+            (dl_url, None, None, Some(lver))
         }
         "neoforge" | "forge" => {
             let lkind = if core_low == "neoforge" { LoaderKind::NeoForge } else { LoaderKind::Forge };
@@ -533,6 +534,10 @@ pub async fn install_server_core(
                     list.into_iter().next().map(|x| x.version).ok_or("Нет версии загрузчика")?
                 }
             };
+            if !valid_version(&lver) { return Err("Некорректная версия загрузчика".into()); }
+            if lkind == LoaderKind::NeoForge && !lver.starts_with(&neoforge_prefix(mc_ver)) {
+                return Err(format!("NeoForge {lver} не предназначен для Minecraft {mc_ver}"));
+            }
             let (jar_url, jar_name) = if lkind == LoaderKind::NeoForge {
                 (
                     format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{lver}/neoforge-{lver}-installer.jar"),
@@ -558,29 +563,27 @@ pub async fn install_server_core(
             if !out.status.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).into_owned());
             }
-            // NeoForge/Forge create libraries/net/.../unix_args.txt or win_args.txt!
-            let args_file = find_forge_args_file(server_dir);
-            if let Some(af) = args_file {
-                let rel = af.strip_prefix(server_dir).unwrap_or(&af).to_string_lossy().replace('\\', "/");
-                Ok(vec![java.path, "-Xmx4G".into(), format!("@{rel}"), "nogui".into()])
-            } else {
-                Ok(vec![java.path, "-Xmx4G".into(), "-jar".into(), "server.jar".into(), "nogui".into()])
-            }
+            let mut command = vec![java.path, "-Xmx4G".into()];
+            command.extend(forge_launch_args(server_dir, &core_low, mc_ver, &lver)?);
+            command.push("nogui".into());
+            return Ok(PreparedServerCore { command, loader_version: Some(lver), jar: None });
         }
-        _ => Err(format!("Неизвестное ядро: {core}")),
-    }
-}
+        _ => return Err(format!("Неизвестное ядро: {core}")),
+    };
 
-fn find_forge_args_file(server_dir: &Path) -> Option<PathBuf> {
-    let target_name = if cfg!(windows) { "win_args.txt" } else { "unix_args.txt" };
-    for entry in walkdir::WalkDir::new(server_dir.join("libraries"))
-        .max_depth(6)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() && entry.file_name().to_string_lossy() == target_name {
-            return Some(entry.path().to_path_buf());
+    // `server.jar` is a mutable launch slot, not a download cache key: Paper,
+    // Purpur, Fabric and Vanilla all use this filename, across all MC versions.
+    let staged = tempfile::NamedTempFile::new_in(server_dir).map_err(|e| e.to_string())?.into_temp_path();
+    download_file_verified(&client, &url, &staged, sha1.as_deref()).await?;
+    if let Some(want) = sha256 {
+        if !crate::core::fs_ops::sha256_file(&staged)?.eq_ignore_ascii_case(&want) {
+            return Err("SHA-256 скачанного ядра не совпадает с опубликованным".into());
         }
     }
-    None
+    let jar = PreparedJar::verify(staged, &core_low, mc_ver, resolved_loader.as_deref())?;
+    Ok(PreparedServerCore {
+        command: vec![java.path, "-Xmx4G".into(), "-Xms1G".into(), "-jar".into(), "server.jar".into(), "nogui".into()],
+        loader_version: resolved_loader,
+        jar: Some(jar),
+    })
 }

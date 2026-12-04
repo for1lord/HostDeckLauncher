@@ -6,12 +6,12 @@
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type {
     InstalledMod,
-    LauncherSettings,
     NetworkInfo,
     PortProbeResult,
+    ServerCoreStatus,
     ServerEntry,
+    ServerResources,
     ServerTab,
-    TunnelInfo,
   } from '../lib/types';
   import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
@@ -19,97 +19,62 @@
 
   interface Props {
     server: ServerEntry | null;
-    allServers: ServerEntry[];
-    settings: LauncherSettings;
+    network: NetworkInfo;
+    refreshingNetwork: boolean;
+    onRefreshNetwork: () => void;
     autoUpdateMods?: boolean;
     activeTab: ServerTab;
     onSelectTab: (tab: ServerTab) => void;
-    lanIp: string;
-    wanIp?: string | null;
-    activeTunnel?: TunnelInfo | null;
     wanOpen?: boolean | null;
-    onNetworkUpdated?: (info: NetworkInfo) => void;
-    onProbeUpdated?: (res: PortProbeResult) => void;
+    onProbeUpdated: (serverId: number, res: PortProbeResult) => void;
     logs: string;
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
+    installingCore: boolean;
+    onInstallCore: (id: number, core: string, mc: string, eula: boolean) => Promise<void>;
     onDeleted: (id: number) => void;
-    onOpenCreateModal: () => void;
     onOpenCatalogForServer: (projectType: string) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
   let {
     server,
-    allServers,
-    settings,
+    network,
+    refreshingNetwork,
+    onRefreshNetwork,
     autoUpdateMods = false,
     activeTab,
     onSelectTab,
-    lanIp,
-    wanIp = null,
-    activeTunnel = null,
     wanOpen = null,
-    onNetworkUpdated,
     onProbeUpdated,
     logs,
     onClearLogs,
     onRefreshServer,
+    installingCore,
+    onInstallCore,
     onDeleted,
-    onOpenCreateModal,
     onOpenCatalogForServer,
     onToast,
   }: Props = $props();
 
-  let addrInfo = $derived.by(() => {
-    if (wanOpen === true && wanIp) {
-      return {
-        tag: 'WAN',
-        host: wanIp,
-        tone: 'var(--semantic-success)',
-        tip: `Внешний WAN-порт открыт для друзей из интернета. Локальный: ${lanIp}`,
-      };
-    }
-    if (wanOpen === false && activeTunnel?.address) {
-      return {
-        tag: activeTunnel.id === 'radmin' ? 'RADMIN' : 'VPN',
-        host: activeTunnel.address,
-        tone: 'var(--semantic-success)',
-        tip: `WAN-порт недоступен снаружи (NAT / нет проброса). Скопируется адрес ${activeTunnel.name}`,
-      };
-    }
-    if (wanOpen === false) {
-      return {
-        tag: 'WAN ЗАКРЫТ',
-        host: lanIp,
-        tone: 'var(--accent-primary)',
-        tip: `WAN (${wanIp || 'не определён'}) закрыт снаружи: нужен проброс порта на роутере (либо серый IP у провайдера). Используйте Radmin VPN / ZeroTier / Playit`,
-      };
-    }
-    if (wanIp) {
-      return {
-        tag: 'WAN',
-        host: wanIp,
-        tone: 'var(--text-muted)',
-        tip: `Внешний WAN-адрес (при запуске сервера проверяется доступность порта). Локальный: ${lanIp}`,
-      };
-    }
-    return {
-      tag: 'LAN',
-      host: lanIp,
-      tone: 'var(--text-muted)',
-      tip: `Локальный адрес в вашей сети (${lanIp})`,
-    };
-  });
+  function resourceDraft({ id, name, ramGb, cpuLimit, jvmArgs }: ServerEntry): ServerResources {
+    return { id, name, ramGb, cpuLimit, jvmArgs: jvmArgs ?? '' };
+  }
 
-  let draft = $state<ServerEntry | null>(null);
+  let draft = $state<ServerResources | null>(null);
   let draftDirty = $state(false);
   let coreChoice = $state('paper');
   let coreMc = $state('1.21.4');
   let coreVersions = $state<string[]>([]);
   let loadingCoreVersions = $state(false);
   let acceptEula = $state(true);
-  let installingCore = $state(false);
+  let coreStatus = $state<ServerCoreStatus | null>(null);
+  let inspectError = $state('');
+  let inspectRevision = $state(0);
+  // A metrics tick replaces the ServerEntry object but not its launch artifact.
+  let artifactKey = $derived(server ? JSON.stringify([server.id, server.core, server.mcVersion, server.loaderVersion, server.command]) : '');
+  let actualCore = $derived(coreStatus?.state === 'detected' || coreStatus?.state === 'mismatch' ? coreStatus.core : null);
+  const coreNames: Record<string, string> = { paper: 'Paper', purpur: 'Purpur', vanilla: 'Vanilla', fabric: 'Fabric', neoforge: 'NeoForge', forge: 'Forge', paperclip: 'Paper / Purpur' };
   let saving = $state(false);
   let toggling = $state(false);
   let restarting = $state(false);
@@ -156,7 +121,7 @@
       draftFor = sid;
       coreSig = sig;
       untrack(() => {
-        draft = { ...srv, jvmArgs: srv.jvmArgs ?? '', sw: { ...srv.sw } };
+        draft = resourceDraft(srv);
         srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         draftDirty = false;
         confirmDelete = false;
@@ -174,7 +139,7 @@
       }
       if (!untrack(() => draftDirty)) {
         untrack(() => {
-          draft = { ...srv, jvmArgs: srv.jvmArgs ?? '', sw: { ...srv.sw } };
+          draft = resourceDraft(srv);
           srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         });
       }
@@ -199,16 +164,27 @@
     untrack(() => loadCoreVersions(c));
   });
 
+  $effect(() => {
+    void artifactKey;
+    void inspectRevision;
+    const id = untrack(() => server?.id);
+    let current = true;
+    coreStatus = null;
+    inspectError = '';
+    if (id !== undefined && !installingCore) api.inspectServerCore(id)
+      .then((result) => { if (current) coreStatus = result; })
+      .catch((err) => { if (current) inspectError = String(err); });
+    return () => { current = false; };
+  });
+
   async function loadCoreVersions(core: string) {
     const req = ++coreVerReq;
     loadingCoreVersions = true;
     try {
       const list = await api.listServerVersions(core);
       if (req !== coreVerReq) return;
+      // Update the options, not coreMc: switching core must not implicitly upgrade a world.
       coreVersions = list;
-      if (list.length > 0 && !list.includes(coreMc)) {
-        coreMc = list[0];
-      }
     } catch {
       if (req !== coreVerReq) return;
       coreVersions = [];
@@ -281,9 +257,20 @@
     return `${sec}с`;
   }
 
+  function coreAllowsStart() {
+    if (coreStatus && ['mismatch', 'invalid', 'missing'].includes(coreStatus.state)) {
+      onToast('Запуск отменён: проверьте файл запуска в разделе «Обзор и ядро» и нажмите «Установить ядро».', 'err');
+      onSelectTab('overview');
+      inspectRevision++;
+      return false;
+    }
+    return true;
+  }
+
   async function toggleRun() {
     const srv = server;
-    if (!srv || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
+    if (!srv || installingCore || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
+    if (srv.status === 'stopped' && !coreAllowsStart()) return;
     toggling = true;
     try {
       if (srv.status === 'running') {
@@ -307,21 +294,20 @@
         onToast(`Сервер ${srv.name} запускается`, 'ok');
       }
     } catch (e) {
+      if (server?.id === srv.id) inspectRevision++;
       onToast(String(e), 'err');
     } finally {
       toggling = false;
     }
   }
 
-  async function restartServer(beforeStart?: () => Promise<boolean>) {
+  async function restartServer() {
     const srv = server;
-    if (!srv || restarting || toggling || srv.status !== 'running') return;
+    if (!srv || installingCore || restarting || toggling || srv.status !== 'running') return;
+    if (!coreAllowsStart()) return;
     restarting = true;
     try {
-      if (beforeStart) {
-        const ok = await beforeStart();
-        if (!ok) return;
-      } else if (draftDirty) {
+      if (draftDirty) {
         const ok = await saveServer(true);
         if (!ok) return;
       }
@@ -338,6 +324,7 @@
       await api.startServer(srv.id);
       onToast(`Сервер ${srv.name} перезапущен`, 'ok');
     } catch (e) {
+      if (server?.id === srv.id) inspectRevision++;
       onToast(String(e), 'err');
     } finally {
       restarting = false;
@@ -348,20 +335,9 @@
     if (!draft || !server) return false;
     saving = true;
     try {
-      const payload: ServerEntry = {
-        ...server,
-        name: draft.name,
-        port: Number(draft.port) || server.port,
-        maxPlayers: Number(draft.maxPlayers) || server.maxPlayers,
-        ramGb: Number(draft.ramGb) || server.ramGb,
-        cpuLimit: Math.round(Number(draft.cpuLimit)) || server.cpuLimit,
-        seed: draft.seed,
-        jvmArgs: draft.jvmArgs ?? '',
-        sw: { ...draft.sw },
-      };
-      const updated = await api.updateServer(payload);
+      const updated = await api.updateServerResources({ ...draft });
       if (server?.id === updated.id) {
-        draft = { ...updated, sw: { ...updated.sw } };
+        draft = resourceDraft(updated);
         draftDirty = false;
       }
       onRefreshServer(updated);
@@ -378,17 +354,9 @@
   }
 
   async function installCore() {
-    if (!server) return;
-    installingCore = true;
-    try {
-      const updated = await api.installServerCore(server.id, coreChoice, coreMc, null, acceptEula);
-      onRefreshServer(updated);
-      onToast(`Ядро ${coreChoice} ${coreMc} установлено`, 'ok');
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      installingCore = false;
-    }
+    const id = server?.id;
+    if (id === undefined || server?.status !== 'stopped' || installingCore || toggling || restarting) return;
+    await onInstallCore(id, coreChoice, coreMc.trim(), acceptEula);
   }
 
   async function makeBackup() {
@@ -426,23 +394,23 @@
       onToast(String(e), 'err');
     }
   }
-
-  async function copyAddress() {
-    if (!server) return;
-    const addr = `${addrInfo.host}:${server.port}`;
-    try {
-      await navigator.clipboard.writeText(addr);
-      onToast(
-        wanOpen === false && !activeTunnel?.address
-          ? `WAN-порт закрыт снаружи — скопирован локальный адрес: ${addr}`
-          : `${addrInfo.tag}-адрес скопирован: ${addr}`,
-        wanOpen === false && !activeTunnel?.address ? 'info' : 'ok'
-      );
-    } catch {
-      onToast(addr, 'info');
-    }
-  }
 </script>
+
+<svelte:window onfocus={() => inspectRevision++} />
+
+{#snippet coreDetection()}
+  <div class="hint core-detection" class:core-warning={coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'} aria-live="polite">
+    {#if installingCore}Установка ядра…
+    {:else if inspectError}Не удалось проверить ядро: {inspectError}
+    {:else if !coreStatus}Проверка файла запуска…
+    {:else if coreStatus.state === 'detected' || coreStatus.state === 'mismatch'}
+      На диске: <b>{coreNames[coreStatus.core.name] ?? coreStatus.core.name}</b>{coreStatus.core.mcVersion ? ` ${coreStatus.core.mcVersion}` : ''}{coreStatus.core.loaderVersion ? ` (загрузчик ${coreStatus.core.loaderVersion})` : ''}.
+      {#if coreStatus.state === 'mismatch'}В настройках: {coreNames[server?.core ?? ''] ?? server?.core} {server?.mcVersion}{server?.loaderVersion ? ` (загрузчик ${server.loaderVersion})` : ''}. Для замены нажмите «Установить ядро» в разделе «Обзор и ядро»{server?.status === 'running' ? ', предварительно остановив сервер' : ''}.{/if}
+    {:else if coreStatus.state === 'missing'}Ядро ещё не установлено: файл запуска не найден.
+    {:else if coreStatus.state === 'invalid'}Файл запуска повреждён. Переустановите ядро.
+    {:else}Тип ядра не удалось определить по файлу запуска.{/if}
+  </div>
+{/snippet}
 
 {#if !server || !draft}
   <div class="empty">
@@ -450,10 +418,7 @@
     <p class="hint" style="max-width:460px;margin:0 auto 16px">
       Поднимите Paper, Purpur, Vanilla, Fabric, NeoForge или Forge сервер прямо в HostDeck Launcher с контролем CPU, RAM и чанков.
     </p>
-    <button type="button" class="btn-primary" onclick={onOpenCreateModal}>
-      {@html ICONS.plus}
-      <span>Создать выделенный сервер</span>
-    </button>
+    <p class="hint">Нажмите «Создать сервер» (+) в списке серверов слева.</p>
   </div>
 {:else}
   <div class="srv-tabs-bar">
@@ -477,24 +442,15 @@
   </div>
 
   {#if activeTab === 'network'}
-    <NetworkView selectedServerId={server.id} selectedPort={server.port} {lanIp} {wanIp} {onNetworkUpdated} {onProbeUpdated} servers={allServers} {settings} {onToast} />
+    <NetworkView {server} {network} {wanOpen} {refreshingNetwork} {onRefreshNetwork} {onProbeUpdated} {onToast} />
   {:else if activeTab === 'console'}
     {#key server.id}
-    <ServerConsolePanel
-      busy={toggling || restarting}
-      {server}
-      {logs}
-      {onClearLogs}
-      onToggleRun={toggleRun}
-      onRestartServer={() => restartServer()}
-      {onToast}
-    />
+      <ServerConsolePanel {server} {logs} {onClearLogs} {onToast} />
     {/key}
   {:else if activeTab === 'properties'}
     <ServerPropertiesPanel
       {server}
       {onRefreshServer}
-      onRestartWithSave={(saveFn) => restartServer(saveFn)}
       {onToast}
     />
   {:else if activeTab === 'mods'}
@@ -524,10 +480,17 @@
             </div>
           </h3>
 
+          {#if coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'}{@render coreDetection()}{/if}
           <div style="max-height:420px;overflow-y:auto">
             {#if serverMods.length === 0}
               <div class="hint" style="padding:18px 4px">
-                Папка {serverContentKind === 'plugin' ? 'plugins/' : 'mods/'} пуста. Установите файлы через «Каталог» или синхронизируйте сборку из раздела «Инстансы».
+                {#if serverContentKind === 'plugin'}
+                  Папка plugins/ пуста. Выберите плагин кнопкой «Из каталога».
+                {:else if server.core.toLowerCase() === 'vanilla'}
+                  Vanilla не загружает моды. Для модов выберите совместимое ядро во вкладке «Обзор и ядро».
+                {:else}
+                  Папка mods/ пуста. Выберите мод в каталоге или синхронизируйте моды связанного профиля из его обзора.
+                {/if}
               </div>
             {:else}
               {#each serverMods as m (m.file)}
@@ -558,9 +521,9 @@
         <div class="card">
           <h3>
             <span>ZIP-бэкапы сервера ({server.backups.items.length})</span>
-            <button type="button" class="btn-secondary mini" disabled={backingUp} onclick={makeBackup}>
+            <button type="button" class="btn-secondary mini" disabled={backingUp || installingCore} onclick={makeBackup}>
               {@html ICONS.download}
-              <span>{backingUp ? 'Архивация...' : 'Создать бэкап'}</span>
+              <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
             </button>
           </h3>
 
@@ -597,7 +560,7 @@
             <div style="min-width:0">
               <div class="stage-title">{server.name}</div>
               <div class="stage-sub">
-                {server.core} {server.mcVersion} • порт {server.port}
+                {#if actualCore}{coreNames[actualCore.name] ?? actualCore.name} {actualCore.mcVersion ?? ''}{coreStatus?.state === 'mismatch' ? ' (не совпадает с настройками)' : ''}{:else}{coreNames[server.core] ?? server.core} {server.mcVersion}{/if} • порт {server.port} • слотов: {server.maxPlayers}
                 {#if server.cpuLimitApplied}
                   • CPU {server.cpuLimitApplied.how}
                 {/if}
@@ -606,13 +569,6 @@
           </div>
 
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <div class="ip-chip" data-tip={addrInfo.tip}>
-              <span class="sz mono" style="font-weight:700;color:{addrInfo.tone}">
-                {addrInfo.tag}
-              </span>
-              <span class="tnum">{addrInfo.host}:{server.port}</span>
-              <button type="button" onclick={copyAddress}>Копировать</button>
-            </div>
             {#if server.cpuLimitCheck}
               <span
                 class="badge"
@@ -664,7 +620,7 @@
           <button
             type="button"
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
-            disabled={toggling || restarting || !['stopped', 'running'].includes(server.status)}
+            disabled={installingCore || toggling || restarting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
           >
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
@@ -672,38 +628,18 @@
           </button>
 
           {#if server.status === 'running'}
-            <button type="button" class="btn-secondary" disabled={restarting} onclick={() => restartServer()}>
+            <button type="button" class="btn-secondary" disabled={installingCore || toggling || restarting} onclick={restartServer}>
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
             </button>
           {/if}
-
-          <button type="button" class="btn-secondary" onclick={() => onSelectTab('console')}>
-            {@html ICONS.terminal}
-            <span>Консоль сервера</span>
-          </button>
-
-          <button type="button" class="btn-secondary" onclick={() => onSelectTab('properties')}>
-            {@html ICONS.sliders}
-            <span>Чанки и все настройки</span>
-          </button>
-
-          <button
-            type="button"
-            class="btn-secondary"
-            disabled={backingUp}
-            data-tip="Создаёт ZIP-архив мира и настроек сервера в папке backups/"
-            onclick={makeBackup}
-          >
-            {@html ICONS.download}
-            <span>{backingUp ? 'Архивация...' : 'Бэкап ZIP'}</span>
-          </button>
 
           <div style="flex:1"></div>
 
           <button
             type="button"
             class="btn-danger"
+            disabled={installingCore}
             onclick={removeServer}
             data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить сервер и его файлы'}
             aria-label="Удалить сервер"
@@ -734,17 +670,6 @@
           <div class="field">
             <label for="srvName">Название сервера</label>
             <input id="srvName" class="inp" bind:value={draft.name} />
-          </div>
-
-          <div class="row2">
-            <div class="field">
-              <label for="srvPort">Порт</label>
-              <input id="srvPort" class="inp mono" type="number" min="1024" max="65535" bind:value={draft.port} />
-            </div>
-            <div class="field">
-              <label for="srvMaxPl">Слоты игроков</label>
-              <input id="srvMaxPl" class="inp mono" type="number" min="1" max="1000" bind:value={draft.maxPlayers} />
-            </div>
           </div>
 
           <div class="field">
@@ -802,21 +727,11 @@
               oninput={() => (srvJvmPreset = detectJvmPresetId(draft?.jvmArgs, SERVER_JVM_PRESETS))}
             />
           </div>
-
-          <div class="hint" style="margin-top:6px">
-            Дальность чанков (view-distance, simulation-distance), режим игры, сложность, мобы, вайтлист и все остальные параметры настраиваются во вкладке
-            <button
-              type="button"
-              style="background:none;border:none;color:var(--accent-primary);font-weight:700;text-decoration:underline;padding:0"
-              onclick={() => onSelectTab('properties')}
-            >
-              «Все настройки (server.properties)»
-            </button>.
-          </div>
         </div>
 
         <div class="card">
           <h3>Ядро сервера и версия Minecraft</h3>
+          {@render coreDetection()}
 
           <div class="field">
             <label for="coreSel">Выбор ядра</label>
@@ -829,13 +744,13 @@
                 ['neoforge', 'NeoForge — современный загрузчик крупных модов'],
                 ['forge', 'Forge — классический загрузчик для модпаков'],
               ] as [c, ctip]}
-                <button type="button" class:active={coreChoice === c} data-tip={ctip} onclick={() => (coreChoice = c)}>
+                <button type="button" class:active={coreChoice === c} aria-pressed={coreChoice === c} disabled={installingCore} data-tip={ctip} onclick={() => (coreChoice = c)}>
                   {c}
                 </button>
               {/each}
             </div>
             <div class="hint" style="margin-top:6px">
-              Ядро меняется кнопкой «Установить ядро» при остановленном сервере. Клиент на Fabric может играть на любом ядре, если не требуются серверные моды.
+              «Установить ядро» заменяет ядро остановленного сервера. Перед сменой ядра или версии Minecraft сделайте <button type="button" class="text-link" onclick={() => onSelectTab('mods')}>резервную копию сервера</button>.
             </div>
           </div>
 
@@ -843,9 +758,9 @@
             <div class="field" style="margin-bottom:0">
               <label for="coreMc">Версия MC</label>
               {#if coreVersions.length > 0}
-                <select id="coreMc" class="inp mono" bind:value={coreMc} disabled={loadingCoreVersions}>
+                <select id="coreMc" class="inp mono" bind:value={coreMc} disabled={installingCore || loadingCoreVersions}>
                   {#if !coreVersions.includes(coreMc)}
-                    <option value={coreMc}>{coreMc}</option>
+                    <option value={coreMc}>{coreMc} (нет в списке)</option>
                   {/if}
                   {#each coreVersions as v}
                     <option value={v}>{v}</option>
@@ -854,6 +769,7 @@
               {:else}
                 <input
                   id="coreMc"
+                  disabled={installingCore}
                   class="inp mono"
                   bind:value={coreMc}
                   placeholder={loadingCoreVersions ? 'Загрузка списка...' : 'Например, 1.21.4'}
@@ -863,7 +779,7 @@
             <button
               type="button"
               class="btn-secondary"
-              disabled={installingCore || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
+              disabled={installingCore || backingUp || toggling || restarting || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
               data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Скачивает выбранное ядро и обновляет команду запуска'}
               onclick={installCore}
             >
@@ -872,7 +788,7 @@
           </div>
 
           <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer">
-            <input type="checkbox" bind:checked={acceptEula} />
+            <input type="checkbox" disabled={installingCore} bind:checked={acceptEula} />
             <span>Принять Minecraft EULA (eula=true)</span>
           </label>
         </div>
@@ -880,3 +796,9 @@
     </div>
   {/if}
 {/if}
+
+<style>
+  .text-link { padding: 0; border: 0; background: none; color: var(--accent-primary); text-decoration: underline; font: inherit; }
+  .core-detection { margin-bottom: 10px; color: var(--text-secondary); overflow-wrap: anywhere; }
+  .core-warning { color: var(--accent-primary); }
+</style>

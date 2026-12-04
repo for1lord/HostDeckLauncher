@@ -14,6 +14,7 @@ const defaults = {
   get_bootstrap: boot,
   list_mc_versions: await api.listMcVersions(),
   list_loader_versions_cmd: [{ version: 'stable', stable: true }],
+  inspect_server_core_cmd: { state: 'unknown' },
   list_server_versions_cmd: ['1.21.4', '1.21.1'],
   get_server_properties_cmd: await api.getServerProperties(1),
   list_all_worlds_cmd: await api.listAllWorlds(),

@@ -1,14 +1,14 @@
 import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
-test('settings preserve a typed CurseForge key until Save; Apply enables the catalog', async ({ page }) => {
+test('only Settings edits the CurseForge key; Save enables the catalog', async ({ page }) => {
   await start(page); await nav(page, 'Настройки');
   const key = page.locator('#setCfKey');
   await key.pressSequentially('fixture-draft');
   await button(page, 'Показать').click();
   await expect(key).toHaveValue('fixture-draft');
   expect(await calls(page, 'update_settings')).toHaveLength(0);
-  await button(page, 'Применить').click();
-  await expect(button(page, 'Применить')).toHaveCount(0);
+  await button(page, 'Сохранить').click();
+  expect(await calls(page, 'update_settings')).toHaveLength(1);
   await nav(page, 'Каталог'); await button(page, 'CurseForge').click();
   await expect(page.locator('.mod-card')).toHaveCount(24);
   expect((await calls(page, 'search_catalog')).at(-1).source).toBe('curseforge');
@@ -16,7 +16,8 @@ test('settings preserve a typed CurseForge key until Save; Apply enables the cat
   await expect(key).toHaveValue('fixture-draft');
   await key.fill(''); await button(page, 'Сохранить').click();
   await nav(page, 'Каталог'); await button(page, 'CurseForge').click();
-  await expect(button(page, 'Сохранить ключ и загрузить')).toBeVisible();
+  await expect(button(page, 'Настроить CurseForge')).toBeVisible();
+  await expect(page.locator('.catalog-grid input')).toHaveCount(0);
 });
 
 test('new profile cannot submit an old loader version; dialogs trap focus and close on Escape', async ({ page }) => {
@@ -75,7 +76,7 @@ test('profile content selection is limited to the visible folder and filter', as
 
 test('background status updates do not reset profile edits or start another profile', async ({ page }) => {
   await start(page);
-  await page.locator('.srv-tabs-bar').getByRole('button', { name: 'Настройки' }).click();
+  await button(page, 'Настройки профиля').click();
   await page.getByLabel('Название профиля').fill('Edited profile');
   await page.evaluate(() => {
     const { handlers, emit, boot } = window.fixture;
@@ -152,4 +153,87 @@ test('compact console, server network settings and player accounts are usable', 
   await page.locator('#offNick').fill('bad name');
   await button(page, 'Создать').click();
   expect(await calls(page, 'login_offline')).toHaveLength(0);
+});
+
+test('detect the Fabric launch jar behind a Paper configuration; repair it without changing Minecraft or starting the server', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = (f) => {
+    Object.assign(f.boot.servers[0], { core: 'paper', mcVersion: '1.20.1', loaderVersion: null });
+    f.defaults.inspect_server_core_cmd = { state: 'mismatch', core: { name: 'fabric', mcVersion: '1.20.1', loaderVersion: '0.20.1' } };
+    // Even if a provider omits the existing version, switching core must not silently upgrade a world.
+    f.defaults.list_server_versions_cmd = ['1.21.4'];
+    f.hold('install_server_core_cmd');
+  }; });
+  await start(page); await nav(page, 'Серверы');
+  const notice = page.locator('.core-detection');
+  await expect(notice).toContainText('На диске: Fabric 1.20.1');
+  await expect(notice).toContainText('В настройках: Paper 1.20.1');
+  await button(page, /Плагины .* и бэкапы/).click();
+  await expect(notice).toContainText('В настройках: Paper');
+  await button(page, 'Обзор и ядро').click();
+  await tickServers(page);
+  expect(await calls(page, 'inspect_server_core_cmd')).toHaveLength(1);
+  await expect(page.getByLabel('Версия MC', { exact: true })).toHaveValue('1.20.1');
+  await button(page, 'Запустить сервер').click();
+  await expect(page.locator('.toast.err').filter({ hasText: 'Запуск отменён' })).toBeVisible();
+  expect(await calls(page, 'start_server_cmd')).toHaveLength(0);
+  await button(page, 'Установить ядро').click();
+  await expect(button(page, 'Запустить сервер')).toBeDisabled();
+  expect(await calls(page, 'install_server_core_cmd')).toEqual([{ serverId: 1, core: 'paper', mcVersion: '1.20.1', loaderVersion: null, eula: true }]);
+  await page.evaluate(() => window.fixture.pending.install_server_core_cmd[0].reject('Повреждённый JAR'));
+  await expect(page.locator('.toast.err').filter({ hasText: 'Повреждённый JAR' })).toBeVisible();
+  await expect(notice).toContainText('На диске: Fabric');
+  await button(page, 'Установить ядро').click();
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.defaults.inspect_server_core_cmd = { state: 'detected', core: { name: 'paper', mcVersion: '1.20.1', loaderVersion: null } };
+    f.pending.install_server_core_cmd[1].resolve(f.boot.servers[0]); // same id/core/MC, new bytes on disk
+  });
+  await expect(notice).toContainText('На диске: Paper 1.20.1');
+  await expect(notice).not.toContainText('В настройках:');
+  await expect(button(page, 'Запустить сервер')).toBeEnabled();
+});
+
+test('an old server core inspection cannot overwrite the newly selected server', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = (f) => f.hold('inspect_server_core_cmd'); });
+  await start(page); await nav(page, 'Серверы');
+  await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
+  await expect.poll(async () => (await calls(page, 'inspect_server_core_cmd')).map((v) => v.serverId)).toEqual([1, 2]);
+  await page.evaluate(() => {
+    const [first, second] = window.fixture.pending.inspect_server_core_cmd;
+    second.resolve({ state: 'detected', core: { name: 'paper', mcVersion: '1.21.1', loaderVersion: null } });
+    first.resolve({ state: 'invalid' });
+  });
+  await expect(page.locator('.core-detection')).toContainText('На диске: Paper 1.21.1');
+});
+
+test('switching from Fabric to Paper keeps the version; an install stays bound to its stopped server across navigation', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = (f) => {
+    Object.assign(f.boot.servers[0], { core: 'fabric', mcVersion: '1.20.1', status: 'running' });
+    f.defaults.list_server_versions_cmd = ['1.21.4'];
+    f.hold('install_server_core_cmd');
+  }; });
+  await start(page); await nav(page, /^Серверы/);
+  await button(page, 'paper').click();
+  await expect(button(page, 'Установить ядро')).toBeDisabled();
+  expect(await calls(page, 'install_server_core_cmd')).toHaveLength(0);
+  await page.evaluate(() => { window.fixture.boot.servers[0].status = 'stopped'; });
+  await tickServers(page);
+  await expect(page.getByLabel('Версия MC', { exact: true })).toHaveValue('1.20.1');
+  await button(page, 'Установить ядро').click();
+  await nav(page, 'Миры'); await nav(page, 'Серверы');
+  await expect(button(page, 'Установка...')).toBeDisabled();
+  await expect(button(page, 'Запустить сервер')).toBeDisabled();
+  await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
+  await expect(button(page, 'Установить ядро')).toBeEnabled();
+  await page.evaluate(() => {
+    const f = window.fixture;
+    Object.assign(f.boot.servers[0], { core: 'paper', loaderVersion: null, command: ['java', '-jar', 'server.jar', 'nogui'] });
+    f.handlers.inspect_server_core_cmd = ({ serverId }) => ({ state: 'detected', core: { name: 'paper', mcVersion: f.boot.servers[serverId - 1].mcVersion, loaderVersion: null } });
+    f.pending.install_server_core_cmd[0].resolve(f.boot.servers[0]);
+  });
+  await expect(page.locator('.stage-title')).toHaveText('Paper QA');
+  expect(await calls(page, 'install_server_core_cmd')).toEqual([{ serverId: 1, core: 'paper', mcVersion: '1.20.1', loaderVersion: null, eula: true }]);
+  expect(await calls(page, 'start_server_cmd')).toHaveLength(0);
+  await page.locator('.side-item').first().click();
+  await expect(page.locator('.core-detection')).toContainText('На диске: Paper 1.20.1');
 });

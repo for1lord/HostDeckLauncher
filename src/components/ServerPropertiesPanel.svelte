@@ -7,11 +7,10 @@
   interface Props {
     server: ServerEntry;
     onRefreshServer: (srv: ServerEntry) => void;
-    onRestartWithSave: (saveFn: () => Promise<boolean>) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { server, onRefreshServer, onRestartWithSave, onToast }: Props = $props();
+  let { server, onRefreshServer, onToast }: Props = $props();
 
   type CatId = 'all' | 'chunks' | 'gameplay' | 'world' | 'network' | 'advanced' | 'custom';
 
@@ -610,8 +609,8 @@
     customVal = '';
   }
 
-  async function saveAll(silent = false): Promise<boolean> {
-    if (saving || loading || loadError) return false;
+  async function saveAll() {
+    if (saving || loading || loadError) return;
     saving = true;
     try {
       if (rawMode) {
@@ -624,18 +623,14 @@
         syncRawFromMap(submitted);
       }
       onRefreshServer(updated);
-      if (!silent) {
-        onToast(
-          server.status === 'running'
-            ? 'server.properties сохранён. Перезапустите сервер, чтобы применить чанки и правила мира.'
-            : 'Все настройки server.properties сохранены',
-          'ok'
-        );
-      }
-      return true;
+      onToast(
+        updated.status === 'running'
+          ? 'server.properties сохранён. Чтобы применить изменения, перезапустите сервер во вкладке «Обзор и ядро».'
+          : 'Настройки server.properties сохранены',
+        'ok'
+      );
     } catch (e) {
       onToast(String(e), 'err');
-      return false;
     } finally {
       saving = false;
     }
@@ -692,20 +687,7 @@
     </div>
 
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      {#if server.status === 'running'}
-        <button
-          type="button"
-          class="btn-secondary"
-          disabled={saving || loading || Boolean(loadError)}
-          data-tip="Сохраняет server.properties и сразу перезапускает сервер, чтобы применить новую дальность чанков и правила"
-          onclick={() => onRestartWithSave(() => saveAll(true))}
-        >
-          {@html ICONS.sync}
-          <span>Сохранить и перезапустить</span>
-        </button>
-      {/if}
-
-      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={() => saveAll(false)}>
+      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={saveAll}>
         <span>{saving ? 'Сохранение...' : dirty ? 'Сохранить настройки*' : 'Сохранить настройки'}</span>
       </button>
     </div>
@@ -823,6 +805,7 @@
                     <div class="prop-label">{f.label}</div>
                     <div class="prop-key mono" style="margin-bottom:6px">{f.key}</div>
                     <input
+                      aria-label={f.label}
                       type="number"
                       class="inp mono"
                       min={f.min}

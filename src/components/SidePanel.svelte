@@ -39,49 +39,30 @@
   aria-label={mode === 'servers' ? 'Список серверов' : 'Список профилей'}
 >
   <div class="sidebar-panel">
-    {#if mode === 'instances'}
-      <div class="side-sec-head" class:centered={collapsed}>
-        {#if !collapsed}
-          <h4>Профили ({instances.length})</h4>
-        {/if}
-        <div style="display:flex;gap:4px">
-          {#if !collapsed}
-            <button
-              type="button"
-              class="icon-btn-sm"
-              data-tip="Импортировать готовую сборку (.mrpack, CurseForge .zip или Prism)"
-              aria-label="Импорт сборки"
-              onclick={onImportModpack}
-            >
-              {@html ICONS.upload}
-            </button>
-            <button
-              type="button"
-              class="icon-btn-sm"
-              data-tip="Создать новый профиль Minecraft"
-              aria-label="Создать профиль"
-              onclick={onNewInstance}
-            >
-              {@html ICONS.plus}
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="icon-btn-sm"
-            data-tip={collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель'}
-            aria-label={collapsed ? 'Развернуть панель' : 'Свернуть панель'}
-            onclick={onToggleCollapse}
-          >
-            {@html collapsed ? ICONS.chevRight : ICONS.chevLeft}
+    <div class="side-sec-head" class:centered={collapsed}>
+      {#if !collapsed}
+        <h4>{mode === 'servers' ? `Серверы (${servers.length})` : `Профили (${instances.length})`}</h4>
+      {/if}
+      <div class="collection-actions">
+        {#if mode === 'instances'}
+          <button type="button" class="icon-btn-sm" data-tip="Импортировать сборку в новый профиль (.mrpack, CurseForge .zip или Prism)" aria-label="Импорт сборки" onclick={onImportModpack}>
+            {@html ICONS.upload}
           </button>
-        </div>
+        {/if}
+        <button type="button" class="icon-btn-sm" data-tip={mode === 'servers' ? 'Создать сервер' : 'Создать профиль'} aria-label={mode === 'servers' ? 'Создать сервер' : 'Создать профиль'} onclick={mode === 'servers' ? onNewServer : onNewInstance}>
+          {@html ICONS.plus}
+        </button>
+        <button type="button" class="icon-btn-sm" data-tip={collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель'} aria-label={collapsed ? 'Развернуть панель' : 'Свернуть панель'} onclick={onToggleCollapse}>
+          {@html collapsed ? ICONS.chevRight : ICONS.chevLeft}
+        </button>
       </div>
-
+    </div>
+    {#if mode === 'instances'}
       <div class="side-list" style="flex:1">
         {#if instances.length === 0}
           {#if !collapsed}
             <div class="hint" style="padding:8px 4px">
-              Нет профилей. Нажмите «+» или импортируйте `.mrpack`.
+              Нет профилей.
             </div>
           {/if}
         {:else}
@@ -117,39 +98,11 @@
         {/if}
       </div>
     {:else}
-      <div class="side-sec-head" class:centered={collapsed}>
-        {#if !collapsed}
-          <h4>Серверы ({servers.length})</h4>
-        {/if}
-        <div style="display:flex;gap:4px">
-          {#if !collapsed}
-            <button
-              type="button"
-              class="icon-btn-sm"
-              data-tip="Создать новый выделенный сервер"
-              aria-label="Создать сервер"
-              onclick={onNewServer}
-            >
-              {@html ICONS.plus}
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="icon-btn-sm"
-            data-tip={collapsed ? 'Развернуть боковую панель' : 'Свернуть боковую панель'}
-            aria-label={collapsed ? 'Развернуть панель' : 'Свернуть панель'}
-            onclick={onToggleCollapse}
-          >
-            {@html collapsed ? ICONS.chevRight : ICONS.chevLeft}
-          </button>
-        </div>
-      </div>
-
       <div class="side-list" style="flex:1">
         {#if servers.length === 0}
           {#if !collapsed}
             <div class="hint" style="padding:8px 4px">
-              Нет серверов. Нажмите «+», чтобы создать сервер.
+              Нет серверов.
             </div>
           {/if}
         {:else}
@@ -186,3 +139,8 @@
     {/if}
   </div>
 </aside>
+
+<style>
+  .collection-actions { display: flex; gap: 4px; }
+  .centered .collection-actions { flex-direction: column; }
+</style>

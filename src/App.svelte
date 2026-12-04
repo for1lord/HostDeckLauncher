@@ -20,11 +20,11 @@
     JavaRuntime,
     LauncherSettings,
     NavView,
+    NetworkInfo,
     ProgressEvent,
     ServerEntry,
     ServerNetProbeEvent,
     ServerTab,
-    TunnelInfo,
   } from './lib/types';
 
   interface Toast {
@@ -35,16 +35,18 @@
 
   let loaded = $state(false);
   let activeView = $state<NavView>('instances');
+  let installingCoreIds = $state<number[]>([]);
   let serverSubTab = $state<ServerTab>('overview');
+  let configuringCatalogKey = $state(false);
   let catalogProjectType = $state('mod');
   const catalogDownloads = new CatalogDownloads();
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state('0.3.5');
   let dataDir = $state('');
-  let lanIp = $state('127.0.0.1');
-  let wanIp = $state<string | null>(null);
-  let tunnels = $state<TunnelInfo[]>([]);
+  let network = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
+  let refreshingNetwork = $state(false);
+  let tunnelRequest = 0;
   let serverNetProbes = $state<Record<number, ServerNetProbeEvent>>({});
   let cpuCores = $state(4);
   let hasEmbeddedCfKey = $state(false);
@@ -127,8 +129,56 @@
     }, 4500);
   }
 
+  async function refreshNetwork(notify = true) {
+    if (refreshingNetwork) return;
+    refreshingNetwork = true;
+    tunnelRequest++;
+    try {
+      const info = await api.getNetworkInfo(); // includes tunnel discovery
+      network = { ...info, lanIp: info.lanIp || network.lanIp };
+    } catch (err) {
+      if (notify) addToast(String(err), 'err');
+    } finally {
+      refreshingNetwork = false;
+    }
+  }
+
+  function rememberProbe(probe: ServerNetProbeEvent) {
+    if (probe.wanIp) network.wanIp = probe.wanIp;
+    serverNetProbes[probe.serverId] = { ...probe, wanIp: probe.wanIp ?? network.wanIp };
+  }
+
+  function wanOpenFor(server: ServerEntry | null) {
+    if (!server || server.status !== 'running') return null;
+    const probe = serverNetProbes[server.id];
+    return probe?.port === server.port && probe.wanIp === network.wanIp ? probe.wanOpen ?? null : null;
+  }
+
+  function refreshServer(updated: ServerEntry) {
+    servers = servers.map((s) => s.id === updated.id ? updated : s);
+  }
+
+  // An installation can outlive the Servers view. Keep both its target and its
+  // busy state until IPC settles, even across navigation or server selection.
+  async function installCore(id: number, core: string, mc: string, eula: boolean) {
+    if (installingCoreIds.includes(id)) return;
+    installingCoreIds = [...installingCoreIds, id];
+    try {
+      const updated = await api.installServerCore(id, core, mc, null, eula);
+      refreshServer(updated);
+      addToast(`На «${updated.name}» установлено ядро ${updated.core} ${updated.mcVersion}`, 'ok');
+    } catch (err) {
+      addToast(String(err), 'err');
+    } finally {
+      installingCoreIds = installingCoreIds.filter((sid) => sid !== id);
+    }
+  }
+
   function selectNavView(v: NavView) {
-    if (v === 'catalog' && activeView !== 'catalog') {
+    if (v === activeView) return;
+    const returningToSearch = activeView === 'settings' && configuringCatalogKey;
+    configuringCatalogKey = false;
+    if (v === 'catalog' && !returningToSearch) {
       catalogTargetKind = activeView === 'servers' ? 'server' : 'instance';
       catalogProjectType = catalogTargetKind === 'server' && ['paper', 'purpur'].includes(activeServer?.core.toLowerCase() ?? '') ? 'plugin' : 'mod';
     }
@@ -244,10 +294,7 @@
           [id]: merged.length > 26000 ? merged.slice(-26000) : merged,
         };
       },
-      onServerNetProbe: (ev) => {
-        serverNetProbes = { ...serverNetProbes, [ev.serverId]: ev };
-        if (ev.wanIp) wanIp = ev.wanIp;
-      },
+      onServerNetProbe: rememberProbe,
       onDiagSwitchView: (v) => {
         const valid: NavView[] = [
           'instances',
@@ -308,7 +355,7 @@
       servers = boot.servers;
       settings = boot.settings;
       javas = boot.javas;
-      lanIp = boot.lanIp;
+      network.lanIp = boot.lanIp;
       cpuCores = boot.cpuCores;
       hasEmbeddedCfKey = Boolean(boot.hasEmbeddedCfKey);
       selectedInstanceId =
@@ -335,14 +382,7 @@
       loaded = true;
     }
 
-    void api
-      .getNetworkInfo()
-      .then((info) => {
-        if (info.lanIp) lanIp = info.lanIp;
-        wanIp = info.wanIp ?? null;
-        tunnels = info.tunnels ?? [];
-      })
-      .catch(() => {});
+    void refreshNetwork(false);
 
     // Глобальный мониторинг Downloads на любой вкладке
     const runGlobalDownloadsScan = async () => {
@@ -364,10 +404,12 @@
       }
     };
     const refreshTunnelsOnFocus = () => {
+      if (refreshingNetwork) return;
+      const request = ++tunnelRequest;
       void api
         .detectTunnels()
         .then((list) => {
-          tunnels = list;
+          if (request === tunnelRequest) network.tunnels = list;
         })
         .catch(() => {});
     };
@@ -514,16 +556,8 @@
         {pendingRefreshTick}
         dragHovering={dragOverWindow}
         {companionServer}
-        {lanIp}
-        {wanIp}
-        activeTunnel={tunnels.find((t) => t.running && t.address) ?? null}
-        companionWanOpen={
-          companionServer &&
-          companionServer.status === 'running' &&
-          serverNetProbes[companionServer.id]?.port === companionServer.port
-            ? (serverNetProbes[companionServer.id]?.wanOpen ?? null)
-            : null
-        }
+        {network}
+        companionWanOpen={wanOpenFor(companionServer)}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
         onClearLogs={() => {
@@ -552,8 +586,6 @@
             'ok'
           );
         }}
-        onOpenCreateModal={() => (createModalMode = 'instance')}
-        onImportArchive={importArchive}
         onOpenCatalogFor={(pt) => {
           catalogTargetKind = 'instance';
           catalogProjectType = pt;
@@ -565,53 +597,29 @@
     {:else if isServerSection}
       <ServersView
         server={activeServer}
-        allServers={servers}
-        {settings}
+        {refreshingNetwork}
+        onRefreshNetwork={() => refreshNetwork()}
         autoUpdateMods={settings.autoUpdateMods}
         activeTab={serverSubTab}
         onSelectTab={selectServerTab}
-        {lanIp}
-        {wanIp}
-        activeTunnel={tunnels.find((t) => t.running && t.address) ?? null}
-        wanOpen={
-          activeServer &&
-          activeServer.status === 'running' &&
-          serverNetProbes[activeServer.id]?.port === activeServer.port
-            ? (serverNetProbes[activeServer.id]?.wanOpen ?? null)
-            : null
-        }
-        onNetworkUpdated={(info) => {
-          if (info.lanIp) lanIp = info.lanIp;
-          if (info.wanIp !== undefined) wanIp = info.wanIp ?? null;
-          if (info.tunnels) tunnels = info.tunnels;
-        }}
-        onProbeUpdated={(res) => {
-          if (activeServer && res.port === activeServer.port) {
-            serverNetProbes = {
-              ...serverNetProbes,
-              [activeServer.id]: {
-                serverId: activeServer.id,
-                port: res.port,
-                upnpOk: Boolean(res.upnpOk),
-                wanIp: res.wanIp ?? wanIp,
-                wanOpen: res.wanOpen ?? null,
-              },
-            };
+        {network}
+        wanOpen={wanOpenFor(activeServer)}
+        onProbeUpdated={(sid, res) => {
+          if (servers.some((s) => s.id === sid && s.port === res.port)) {
+            rememberProbe({ ...res, serverId: sid, upnpOk: Boolean(res.upnpOk) });
           }
-          if (res.wanIp) wanIp = res.wanIp;
         }}
         logs={activeServer ? (serverLogs[activeServer.id] ?? '') : ''}
         onClearLogs={() => {
           if (activeServer) serverLogs = { ...serverLogs, [activeServer.id]: '' };
         }}
-        onRefreshServer={(srv) => {
-          servers = servers.map((s) => (s.id === srv.id ? srv : s));
-        }}
+        onRefreshServer={refreshServer}
+        installingCore={activeServer !== null && installingCoreIds.includes(activeServer.id)}
+        onInstallCore={installCore}
         onDeleted={(id) => {
           servers = servers.filter((s) => s.id !== id);
           if (selectedServerId === id) selectedServerId = servers[0]?.id ?? null;
         }}
-        onOpenCreateModal={() => (createModalMode = 'server')}
         onOpenCatalogForServer={(pt) => {
           catalogTargetKind = 'server';
           catalogProjectType = pt;
@@ -619,18 +627,22 @@
         }}
         onToast={addToast}
       />
-    {:else if activeView === 'catalog'}
+    {:else if activeView === 'catalog' || (activeView === 'settings' && configuringCatalogKey)}
+      <!-- Keep the search draft (including the actual chosen target) only for this settings detour. -->
       <CatalogView
         {instances}
         {servers}
         {activeInstance}
         {activeServer}
-        {settings}
-        {hasEmbeddedCfKey}
+        hasCfKey={hasEmbeddedCfKey || Boolean(settings.curseforgeApiKey?.trim())}
+        suspended={activeView !== 'catalog'}
+        onConfigureCurseForge={() => {
+          configuringCatalogKey = true;
+          activeView = 'settings';
+        }}
         {pendingRefreshTick}
         downloads={catalogDownloads}
         onContentInstalled={() => pendingRefreshTick++}
-        onSaveSettings={saveSettings}
         initialProjectType={catalogProjectType}
         initialTargetKind={catalogTargetKind}
         onCreatedInstance={(inst) => {
@@ -651,7 +663,8 @@
         onUpdateAccounts={(list) => (accounts = list)}
         onToast={addToast}
       />
-    {:else if activeView === 'settings'}
+    {/if}
+    {#if loaded && activeView === 'settings'}
       <SettingsView
         {dataDir}
         {cpuCores}
@@ -659,6 +672,9 @@
         {settings}
         {hasEmbeddedCfKey}
         onSaveSettings={saveSettings}
+        onReturnToCatalog={configuringCatalogKey ? () => {
+          if (activeView === 'settings' && configuringCatalogKey) selectNavView('catalog');
+        } : undefined}
         onUpdateJavas={(list) => (javas = list)}
         onToast={addToast}
       />

@@ -12,8 +12,9 @@
     ModSideOverride,
     PendingCfFile,
     ServerEntry,
-    TunnelInfo,
+    NetworkInfo,
   } from '../lib/types';
+  import { serverInvites } from '../lib/serverInvites';
   import Modal from './Modal.svelte';
   import CrashBanner from './CrashBanner.svelte';
 
@@ -24,9 +25,7 @@
     pendingRefreshTick?: number;
     dragHovering?: boolean;
     companionServer: ServerEntry | null;
-    lanIp: string;
-    wanIp?: string | null;
-    activeTunnel?: TunnelInfo | null;
+    network: NetworkInfo;
     companionWanOpen?: boolean | null;
     javas: JavaRuntime[];
     logs: string;
@@ -35,8 +34,6 @@
     onAddedInstance: (inst: Instance) => void;
     onDeleted: (id: string) => void;
     onSyncedCompanion: (instId: string, srv: ServerEntry, synced: number, skipped: number) => void;
-    onOpenCreateModal: () => void;
-    onImportArchive: () => void;
     onOpenCatalogFor: (projectType: string) => void;
     onOpenServer: (serverId: number) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
@@ -49,9 +46,7 @@
     pendingRefreshTick = 0,
     dragHovering = false,
     companionServer,
-    lanIp,
-    wanIp = null,
-    activeTunnel = null,
+    network,
     companionWanOpen = null,
     javas,
     logs,
@@ -60,8 +55,6 @@
     onAddedInstance,
     onDeleted,
     onSyncedCompanion,
-    onOpenCreateModal,
-    onImportArchive,
     onOpenCatalogFor,
     onOpenServer,
     onToast,
@@ -92,7 +85,6 @@
   let collectingPending = $state(false);
   let queueActive = $state(false);
   let queueCurrentFileId = $state<number | null>(null);
-  let autoScanBusy = false;
 
   // 50/50 Bisect state
   let bisectActive = $state(false);
@@ -111,7 +103,6 @@
   let friendModalOpen = $state(false);
   let friendEmbedServer = $state(true);
   let friendAddrChoice = $state('');
-  let tunnels = $state<TunnelInfo[]>([]);
   let shortcutModalOpen = $state(false);
   let shortcutQuickPlay = $state(true);
 
@@ -155,21 +146,6 @@
     });
   });
 
-  $effect(() => {
-    const id = instance?.id;
-    const hasPending = pendingCf.length > 0;
-    if (!id || !hasPending) return;
-    const runAutoScan = () => {
-      void collectFromDownloads(true);
-    };
-    const timer = setInterval(runAutoScan, 2500);
-    window.addEventListener('focus', runAutoScan);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', runAutoScan);
-    };
-  });
-
   let filteredInstalled = $derived.by(() => {
     const q = contentSearch.trim().toLowerCase();
     if (!q) return installed;
@@ -182,26 +158,7 @@
 
   let otherInstances = $derived(allInstances.filter((x) => x.id !== instance?.id));
 
-  let friendAddrOptions = $derived.by(() => {
-    if (!companionServer) return [];
-    const opts: { label: string; addr: string }[] = [];
-    if (companionWanOpen === true && wanIp) {
-      opts.push({ label: `WAN (${wanIp}:${companionServer.port})`, addr: `${wanIp}:${companionServer.port}` });
-    }
-    for (const t of tunnels) {
-      if (t.running && t.address) {
-        opts.push({ label: `${t.name} (${t.address}:${companionServer.port})`, addr: `${t.address}:${companionServer.port}` });
-      }
-    }
-    if (companionWanOpen !== true && wanIp) {
-      opts.push({
-        label: `WAN (${wanIp}:${companionServer.port}${companionWanOpen === false ? ' — порт закрыт' : ''})`,
-        addr: `${wanIp}:${companionServer.port}`,
-      });
-    }
-    opts.push({ label: `LAN (${lanIp}:${companionServer.port})`, addr: `${lanIp}:${companionServer.port}` });
-    return opts;
-  });
+  let friendAddrOptions = $derived(companionServer ? serverInvites(companionServer.port, network, companionWanOpen) : []);
 
   function formatPlayTime(sec: number): string {
     const m = Math.floor(sec / 60);
@@ -209,11 +166,25 @@
     return h > 0 ? `${h}ч ${m % 60}м` : `${m}м`;
   }
 
+  // App monitors Downloads for every profile. Advance this profile's browser
+  // queue from the refreshed list, regardless of which collector imported a file.
+  function acceptPending(items: PendingCfFile[]) {
+    pendingCf = items;
+    if (!queueActive || items.some((f) => f.fileId === queueCurrentFileId)) return;
+    if (items.length === 0) {
+      queueActive = false;
+      queueCurrentFileId = null;
+    } else {
+      queueCurrentFileId = items[0].fileId;
+      void openPendingUrl(items[0].downloadUrl || items[0].pageUrl);
+    }
+  }
+
   async function loadPendingCf(instId: string) {
     const request = ++pendingRequest;
     try {
       const items = await api.getPendingCfFiles(instId);
-      if (request === pendingRequest && instanceId === instId) pendingCf = items;
+      if (request === pendingRequest && instanceId === instId) acceptPending(items);
     } catch {
       if (request === pendingRequest && instanceId === instId) pendingCf = [];
     }
@@ -243,39 +214,26 @@
     selectedFiles = [];
   });
 
-  async function collectFromDownloads(silent = false) {
-    if (!instance || autoScanBusy) return;
-    autoScanBusy = true;
-    if (!silent) collectingPending = true;
+  async function collectFromDownloads() {
+    if (!instance || collectingPending) return;
+    collectingPending = true;
     const id = instance.id;
     try {
-      const res = await api.collectPendingCfFromDownloads(id, silent);
+      // The manual check also considers older files (unlike the automatic scan).
+      const res = await api.collectPendingCfFromDownloads(id, false);
       if (id !== instanceId) return;
-      pendingCf = res.remaining;
+      pendingRequest++;
+      acceptPending(res.remaining);
       if (res.collected > 0) {
-        onToast(`Автоперенесено из Загрузок: ${res.collected} файл(ов)`, 'ok');
-        await loadContent(instance.id, contentTab);
-        if (queueActive) {
-          if (res.remaining.length === 0) {
-            queueActive = false;
-            queueCurrentFileId = null;
-            onToast('Все недостающие моды установлены!', 'ok');
-          } else if (queueCurrentFileId !== null && !res.remaining.some((x) => x.fileId === queueCurrentFileId)) {
-            const next = res.remaining[0];
-            queueCurrentFileId = next.fileId;
-            setTimeout(() => {
-              if (queueActive) void openPendingUrl(next.downloadUrl || next.pageUrl);
-            }, 400);
-          }
-        }
-      } else if (!silent) {
+        onToast(`Перенесено из загрузок: ${res.collected}`, 'ok');
+        await loadContent(id, contentTab);
+      } else {
         onToast('В папке Downloads пока нет совпадающих файлов', 'info');
       }
     } catch (e) {
-      if (!silent) onToast(String(e), 'err');
+      onToast(String(e), 'err');
     } finally {
-      autoScanBusy = false;
-      if (!silent) collectingPending = false;
+      collectingPending = false;
     }
   }
 
@@ -349,17 +307,11 @@
     }
   }
 
-  async function openFriendExport() {
+  function openFriendExport() {
     moreMenuOpen = false;
     friendModalOpen = true;
     friendEmbedServer = Boolean(companionServer);
-    try {
-      tunnels = await api.detectTunnels();
-    } catch {
-      tunnels = [];
-    }
-    const firstAddr = friendAddrOptions[0]?.addr ?? '';
-    friendAddrChoice = firstAddr;
+    friendAddrChoice = friendAddrOptions[0]?.address ?? '';
   }
 
   async function submitFriendExport() {
@@ -411,17 +363,9 @@
     if (!instance) return;
     moreMenuOpen = false;
     try {
-      await api.listWorlds(instance.id);
-      const worlds = await api.listAllWorlds();
-      const firstPath = worlds.find((w) => w.sourceId === instance.id && w.path)?.path;
-      if (firstPath) {
-        const up = firstPath.replace(/[\\/]+saves[\\/]+[^\\/]+$/i, '');
-        await api.openExternalTarget(up);
-      } else {
-        await api.openDataDir();
-      }
-    } catch {
-      await api.openDataDir();
+      await api.openDataDir(instance.id);
+    } catch (err) {
+      onToast(String(err), 'err');
     }
   }
 
@@ -637,21 +581,12 @@
   <div class="empty">
     <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного профиля</h2>
     <p class="hint" style="max-width:440px;margin:0 auto 16px">
-      Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте `.mrpack`, CurseForge `.zip` или Prism.
+      Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте сборку в формате .mrpack, CurseForge .zip или Prism.
     </p>
-    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-      <button type="button" class="btn-primary" onclick={onOpenCreateModal}>
-        {@html ICONS.plus}
-        <span>Создать профиль</span>
-      </button>
-      <button type="button" class="btn-secondary" onclick={onImportArchive}>
-        {@html ICONS.upload}
-        <span>Импорт сборки</span>
-      </button>
-    </div>
+    <p class="hint">Используйте «Создать профиль» (+) или «Импорт сборки» в списке профилей слева.</p>
   </div>
 {:else}
-  <div class="srv-tabs-bar">
+  <div class="srv-tabs-bar" style="gap:8px;flex-wrap:wrap">
     <div class="seg" style="flex:1">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
         Обзор
@@ -663,9 +598,18 @@
         Логи и краши
       </button>
       <button type="button" class:active={activeTab === 'settings'} onclick={() => (activeTab = 'settings')}>
-        Настройки
+        Настройки профиля
       </button>
     </div>
+    <button
+      type="button"
+      class="btn-primary"
+      disabled={launching || instance.status !== 'stopped'}
+      onclick={() => launch(null)}
+    >
+      {@html ICONS.play}
+      <span>{instance.status === 'running' ? 'Запущено' : instance.status === 'preparing' ? 'Подготовка...' : 'Играть'}</span>
+    </button>
   </div>
 
   {#if activeTab === 'overview'}
@@ -704,15 +648,6 @@
           <div class="more-menu-wrap">
             <button
               type="button"
-              class="btn-primary"
-              disabled={launching || instance.status !== 'stopped'}
-              onclick={() => launch(null)}
-            >
-              {@html ICONS.play}
-              <span>{instance.status === 'running' ? 'Запущено' : instance.status === 'preparing' ? 'Подготовка...' : 'Играть'}</span>
-            </button>
-            <button
-              type="button"
               class="btn-secondary"
               style="padding:0 10px"
               aria-label="Дополнительные действия"
@@ -734,7 +669,7 @@
                   Ярлык на рабочий стол (.lnk)
                 </button>
                 <button type="button" onclick={openInstanceFolder}>
-                  Открыть папку данных
+                  Открыть папку профиля
                 </button>
                 <div class="more-sep"></div>
                 <button
@@ -786,15 +721,7 @@
               <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{companionServer.name}</div>
               <div class="sz mono" style="color:var(--text-muted);margin-top:2px">
                 {companionServer.core} {companionServer.mcVersion} •
-                {#if companionWanOpen === true && wanIp}
-                  WAN {wanIp}:{companionServer.port}
-                {:else if companionWanOpen === false && activeTunnel?.address}
-                  {activeTunnel.name} {activeTunnel.address}:{companionServer.port}
-                {:else if companionWanOpen === false}
-                  LAN {lanIp}:{companionServer.port} (WAN закрыт)
-                {:else}
-                  {wanIp ? `WAN ${wanIp}` : `LAN ${lanIp}`}:{companionServer.port}
-                {/if}
+                {friendAddrOptions[0]?.label} {friendAddrOptions[0]?.address}
               </div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -852,10 +779,6 @@
                 <span>{bisectActive ? 'Сбросить 50/50' : 'Поиск вылета 50/50'}</span>
               </button>
             {/if}
-            <button type="button" class="btn-secondary mini" onclick={onImportArchive}>
-              {@html ICONS.upload}
-              <span>Импорт</span>
-            </button>
             <button type="button" class="btn-primary mini" onclick={() => onOpenCatalogFor(contentTab)}>
               {@html ICONS.plus}
               <span>Из каталога</span>
@@ -872,22 +795,10 @@
                 Требуется скачать с CurseForge ({pendingCf.length})
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap">
-                <button
-                  type="button"
-                  class="btn-primary mini"
-                  onclick={() => {
-                    if (instance && pendingCf[0]) {
-                      queueCurrentFileId = pendingCf[0].fileId;
-                      api.openCfWebviewDownloader(instance.id, pendingCf[0].fileId).catch((e) => onToast(String(e), 'err'));
-                    }
-                  }}
-                >
-                  Скачать в окне
-                </button>
                 <button type="button" class="btn-secondary mini" onclick={toggleBrowserQueue}>
                   {queueActive ? 'Стоп очередь' : 'Очередь'}
                 </button>
-                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={() => collectFromDownloads(false)}>
+                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads}>
                   {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть">×</button>
@@ -905,10 +816,10 @@
                       class="btn-secondary mini"
                       onclick={() => instance && api.openCfWebviewDownloader(instance.id, pf.fileId).catch((e) => onToast(String(e), 'err'))}
                     >
-                      Окно
+                      В окне
                     </button>
                     <button type="button" class="btn-secondary mini" onclick={() => void openPendingUrl(pf.downloadUrl || pf.pageUrl)}>
-                      Браузер
+                      В браузере
                     </button>
                   </div>
                 </div>
@@ -934,7 +845,6 @@
                 </div>
                 <div style="display:flex;gap:6px">
                   <button type="button" class="btn-danger mini" onclick={() => void resetBisect(true)}>Отключить его и вернуть все остальные</button>
-                  <button type="button" class="btn-secondary mini" onclick={() => void resetBisect(false)}>Просто сбросить</button>
                 </div>
               </div>
             {:else}
@@ -943,13 +853,12 @@
                   Поиск 50/50 · Шаг {bisectStep} · Подозреваемых: {bisectSuspects.length} (включено {bisectTestHalf.length})
                 </div>
                 <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <button type="button" class="btn-primary mini" disabled={instance.status !== 'stopped'} onclick={() => launch(null)}>Запустить тест</button>
                   <button type="button" class="btn-danger mini" onclick={() => void stepBisect(true)}>Крашится</button>
                   <button type="button" class="btn-secondary mini" style="color:var(--semantic-success)" onclick={() => void stepBisect(false)}>Работает</button>
                 </div>
               </div>
               <div class="hint" style="margin-top:4px">
-                Половина модов временно отключена. Запустите игру и отметьте результат, чтобы за несколько шагов найти проблемный мод.
+                Половина модов временно отключена. Нажмите «Играть» рядом с вкладками профиля, затем отметьте результат проверки.
               </div>
             {/if}
           </div>
@@ -1050,7 +959,7 @@
           targetId={instance.id}
           {logs}
           {onToast}
-          onOpenMods={() => (activeTab = 'content')}
+          onOpenMods={() => { contentTab = 'mod'; activeTab = 'content'; }}
         />
       </div>
       <div class="console-body console-body-lg">
@@ -1224,7 +1133,7 @@
             <label for="frAddr">Адрес приглашения</label>
             <select id="frAddr" class="inp mono" bind:value={friendAddrChoice}>
               {#each friendAddrOptions as opt}
-                <option value={opt.addr}>{opt.label}</option>
+                <option value={opt.address}>{opt.label}: {opt.address}{opt.note ? ` (${opt.note})` : ''}</option>
               {/each}
             </select>
           </div>
