@@ -95,6 +95,23 @@ pub struct InstalledMod {
     pub side_override: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DimensionKind {
+    Overworld,
+    Nether,
+    End,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerWorldDimension {
+    pub kind: DimensionKind,
+    pub folder: String,
+    pub path: String,
+    pub size_mb: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldInfo {
@@ -116,6 +133,8 @@ pub struct WorldInfo {
     pub source_id: String,
     #[serde(default)]
     pub source_name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dimensions: Vec<ServerWorldDimension>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

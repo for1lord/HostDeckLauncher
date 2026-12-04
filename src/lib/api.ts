@@ -36,6 +36,8 @@ import type {
   WorldInfo,
 } from './types';
 
+type ServerWorldSelection = { serverId: number; worldFolder: string; dimensionFolder: string };
+
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
@@ -432,16 +434,23 @@ export const api = {
         sourceKind: 'server',
         sourceId: '1',
         sourceName: 'SMP Companion',
+        path: 'HostDeckData/servers/1/world',
+        lastPlayed: Date.now(),
+        dimensions: [
+          { kind: 'overworld', folder: 'world', path: 'HostDeckData/servers/1/world', sizeMb: 28.1 },
+          { kind: 'nether', folder: 'world/DIM-1', path: 'HostDeckData/servers/1/world/DIM-1', sizeMb: 9 },
+          { kind: 'end', folder: 'world/DIM1', path: 'HostDeckData/servers/1/world/DIM1', sizeMb: 5.5 },
+        ],
       },
     ]),
   backupWorld: (instanceId: string, worldFolder: string) =>
     call<string>('backup_world_cmd', { instanceId, worldFolder }),
-  backupServerWorld: (serverId: number, worldFolder: string) =>
-    call<string>('backup_server_world_cmd', { serverId, worldFolder }),
+  backupServerWorld: (selection: ServerWorldSelection) =>
+    call<string>('backup_server_world_cmd', selection),
   transferWorldToServer: (instanceId: string, worldFolder: string, serverId: number) =>
     call<void>('transfer_world_to_server_cmd', { instanceId, worldFolder, serverId }),
-  transferServerWorldToInstance: (serverId: number, worldFolder: string, instanceId: string) =>
-    call<string>('transfer_server_world_to_instance_cmd', { serverId, worldFolder, instanceId }),
+  transferServerWorldToInstance: (selection: ServerWorldSelection, instanceId: string) =>
+    call<string>('transfer_server_world_to_instance_cmd', { ...selection, instanceId }),
 
   // Built-in Dedicated Servers
   createServer: (name: string, core: string, mcVersion: string, port?: number | null, ramGb = 4) =>

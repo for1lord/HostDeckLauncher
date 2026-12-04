@@ -1,11 +1,16 @@
-use crate::core::fs_ops::{backup_zip, copy_dir_recursive, dir_size_bytes};
-use crate::models::WorldInfo;
+mod dimensions;
+#[cfg(test)]
+mod tests;
+
+use crate::core::fs_ops::{backup_zip, backup_zip_except, copy_dir_recursive, dir_size_bytes};
+use crate::models::{DimensionKind, ServerWorldDimension, WorldInfo};
+use dimensions::{layouts, Part};
 use base64::Engine;
 use flate2::read::GzDecoder;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub enum NbtVal {
@@ -173,27 +178,30 @@ fn safe_world_folder(raw: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
+fn size_mb(bytes: u64) -> f64 {
+    (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0
+}
+
+fn is_world_dir(path: &Path) -> bool {
+    path.is_dir()
+        && (path.join("level.dat").is_file()
+            || path.join("level.dat_old").is_file()
+            || ["region", "DIM-1", "DIM1"]
+                .iter()
+                .any(|dir| path.join(dir).is_dir()))
+}
+
 fn inspect_world_dir(
     wp: &Path,
     folder: String,
     source_kind: &str,
     source_id: &str,
     source_name: &str,
-) -> Option<WorldInfo> {
-    if !wp.is_dir() {
-        return None;
-    }
+    bytes: u64,
+    dimensions: Vec<ServerWorldDimension>,
+) -> WorldInfo {
     let dat_path = wp.join("level.dat");
     let old_dat_path = wp.join("level.dat_old");
-    let has_markers = dat_path.is_file()
-        || old_dat_path.is_file()
-        || wp.join("region").is_dir()
-        || wp.join("DIM-1").is_dir()
-        || wp.join("DIM1").is_dir();
-    if !has_markers {
-        return None;
-    }
-
     let mut name = folder.clone();
     let mut game_mode = "Выживание".to_owned();
     let mut hardcore = false;
@@ -247,9 +255,8 @@ fn inspect_world_dir(
     let icon_base64 = fs::read(wp.join("icon.png"))
         .ok()
         .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-    let size_mb = dir_size_bytes(wp) as f64 / (1024.0 * 1024.0);
 
-    Some(WorldInfo {
+    WorldInfo {
         folder,
         name,
         game_mode,
@@ -257,13 +264,14 @@ fn inspect_world_dir(
         version_name,
         seed,
         last_played,
-        size_mb: (size_mb * 10.0).round() / 10.0,
+        size_mb: size_mb(bytes),
+        dimensions,
         icon_base64,
         path: wp.to_string_lossy().into_owned(),
         source_kind: source_kind.to_owned(),
         source_id: source_id.to_owned(),
         source_name: source_name.to_owned(),
-    })
+    }
 }
 
 pub fn list_worlds(mc_dir: &Path) -> Vec<WorldInfo> {
@@ -279,8 +287,16 @@ pub fn list_instance_worlds(mc_dir: &Path, inst_id: &str, inst_name: &str) -> Ve
     for ent in rd.flatten() {
         let wp = ent.path();
         let folder = ent.file_name().to_string_lossy().into_owned();
-        if let Some(info) = inspect_world_dir(&wp, folder, "instance", inst_id, inst_name) {
-            out.push(info);
+        if is_world_dir(&wp) {
+            out.push(inspect_world_dir(
+                &wp,
+                folder,
+                "instance",
+                inst_id,
+                inst_name,
+                dir_size_bytes(&wp),
+                vec![],
+            ));
         }
     }
     out.sort_by(|a, b| b.last_played.cmp(&a.last_played));
@@ -288,45 +304,35 @@ pub fn list_instance_worlds(mc_dir: &Path, inst_id: &str, inst_name: &str) -> Ve
 }
 
 pub fn list_server_worlds(server_dir: &Path, server_id: u32, server_name: &str) -> Vec<WorldInfo> {
-    let Ok(rd) = fs::read_dir(server_dir) else {
-        return Vec::new();
-    };
-    const SKIP_DIRS: &[&str] = &[
-        "backups",
-        "logs",
-        "libraries",
-        "mods",
-        "plugins",
-        "config",
-        "versions",
-        "cache",
-        "crash-reports",
-        "bundler",
-        ".fabric",
-        "defaultconfigs",
-        "kubejs",
-    ];
     let sid_str = server_id.to_string();
+    let configured = configured_server_level_name(server_dir);
     let mut out = Vec::new();
-    for ent in rd.flatten() {
-        let wp = ent.path();
-        if !wp.is_dir() {
-            continue;
-        }
-        let folder = ent.file_name().to_string_lossy().into_owned();
-        if SKIP_DIRS.iter().any(|s| folder.eq_ignore_ascii_case(s)) {
-            continue;
-        }
-        if let Some(info) = inspect_world_dir(&wp, folder, "server", &sid_str, server_name) {
-            out.push(info);
-        }
+    for (folder, parts) in layouts(server_dir, &configured) {
+        let root = server_dir.join(&folder);
+        let mut total = 0;
+        let dimensions = parts
+            .iter()
+            .map(|part| {
+                let (info, bytes) = part.describe(server_dir);
+                total += bytes;
+                info
+            })
+            .collect();
+        out.push(inspect_world_dir(
+            &root,
+            folder,
+            "server",
+            &sid_str,
+            server_name,
+            total,
+            dimensions,
+        ));
     }
     out.sort_by(|a, b| {
-        let a_main = a.folder == "world";
-        let b_main = b.folder == "world";
-        b_main
-            .cmp(&a_main)
+        (b.folder == configured)
+            .cmp(&(a.folder == configured))
             .then_with(|| b.last_played.cmp(&a.last_played))
+            .then_with(|| a.folder.cmp(&b.folder))
     });
     out
 }
@@ -344,33 +350,59 @@ pub fn backup_world(mc_dir: &Path, world_folder: &str, out_dir: &Path) -> Result
     Ok(dst.to_string_lossy().into_owned())
 }
 
+fn selected_part(
+    server_dir: &Path,
+    world_folder: &str,
+    dimension_folder: Option<&str>,
+) -> Result<Part, String> {
+    let clean = safe_world_folder(world_folder)?;
+    if let Some(id) = dimension_folder {
+        // Match the exact advertised folder within this world. If the server
+        // changed layouts meanwhile, don't fall back to a different directory.
+        return layouts(server_dir, &configured_server_level_name(server_dir))
+            .remove(world_folder)
+            .and_then(|parts| parts.into_iter().find(|part| part.id(server_dir) == id))
+            .ok_or_else(|| "Папка измерения не найдена. Обновите список миров.".into());
+    }
+    // Old IPC callers asked for ONE physical, top-level folder, not a group.
+    let root = server_dir.join(clean);
+    if !dimensions::real_dir(&root) || !is_world_dir(&root) {
+        return Err("Папка мира не найдена".into());
+    }
+    Ok(Part::folder(DimensionKind::Overworld, root))
+}
+
 pub fn backup_server_world(
     server_dir: &Path,
     world_folder: &str,
+    dimension_folder: Option<&str>,
     out_dir: &Path,
 ) -> Result<String, String> {
-    let clean = safe_world_folder(world_folder)?;
-    let src = server_dir.join(clean);
-    if !src.is_dir() {
-        return Err("Папка мира на сервере не найдена".to_owned());
-    }
+    let part = selected_part(server_dir, world_folder, dimension_folder)?;
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let stamp = now_stamp();
-    let dst = out_dir.join(format!("srv-world-{clean}-{stamp}.zip"));
-    let _ = backup_zip(&src, None, &dst)?;
-    Ok(dst.to_string_lossy().into_owned())
+    // Two servers can have identically named folders backed up in the same second.
+    let archive = tempfile::Builder::new()
+        .prefix(&format!("srv-world-{}-{}-", part.save_name(), now_stamp()))
+        .suffix(".zip")
+        .tempfile_in(out_dir)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    backup_zip_except(&part.path(), &part.exclusions(), &archive)?;
+    Ok(archive
+        .keep()
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .into_owned())
 }
 
 fn configured_server_level_name(server_dir: &Path) -> String {
     let props_path = server_dir.join("server.properties");
     if let Ok(raw) = fs::read_to_string(props_path) {
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("level-name=") {
-                let candidate = rest.trim();
-                if let Ok(ok_name) = safe_world_folder(candidate) {
-                    return ok_name.to_owned();
-                }
+        if let Some((_, value)) = raw.lines().filter_map(|line| line.split_once('='))
+            .rfind(|(key, _)| key.trim() == "level-name")
+        {
+            if let Ok(folder) = safe_world_folder(value) {
+                return folder.to_owned();
             }
         }
     }
@@ -403,23 +435,38 @@ pub fn transfer_world_to_server(
 pub fn transfer_server_world_to_instance(
     server_dir: &Path,
     world_folder: &str,
+    dimension_folder: Option<&str>,
     mc_dir: &Path,
 ) -> Result<String, String> {
-    let clean = safe_world_folder(world_folder)?;
-    let src = server_dir.join(clean);
-    if !src.is_dir() {
-        return Err("Папка мира сервера не найдена".to_owned());
-    }
+    let part = selected_part(server_dir, world_folder, dimension_folder)?;
     let saves = mc_dir.join("saves");
     fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
-    let mut dest_folder = clean.to_owned();
-    if saves.join(&dest_folder).exists() {
-        dest_folder = format!("{clean}-srv-{}", now_stamp());
+    let dst = reserve_save_dir(&saves, &part.save_name())?;
+    if let Err(err) = part.copy_to_save(&server_dir.join(world_folder), &dst) {
+        let _ = fs::remove_dir_all(&dst); // only the directory reserved by this request
+        return Err(err);
     }
-    let dst = saves.join(&dest_folder);
-    copy_dir_recursive(&src, &dst)?;
-    let _ = fs::remove_file(dst.join("session.lock"));
-    Ok(dest_folder)
+    Ok(dst
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn reserve_save_dir(saves: &Path, name: &str) -> Result<PathBuf, String> {
+    for n in 0.. {
+        let dst = if n == 0 {
+            saves.join(name)
+        } else {
+            saves.join(format!("{name}-srv-{n}"))
+        };
+        match fs::create_dir(&dst) {
+            Ok(()) => return Ok(dst),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    unreachable!()
 }
 
 fn now_stamp() -> String {

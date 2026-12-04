@@ -78,6 +78,14 @@ export interface MclogsUploadResp {
   url: string;
 }
 
+export type DimensionKind = 'overworld' | 'nether' | 'end';
+export interface ServerWorldDimension {
+  kind: DimensionKind;
+  folder: string;
+  path: string;
+  sizeMb: number;
+}
+
 export interface WorldInfo {
   folder: string;
   name: string;
@@ -92,6 +100,7 @@ export interface WorldInfo {
   sourceKind?: 'instance' | 'server' | string;
   sourceId?: string;
   sourceName?: string;
+  dimensions?: ServerWorldDimension[];
 }
 
 export interface BackupItem {
