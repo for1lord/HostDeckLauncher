@@ -40,10 +40,14 @@
     });
   });
 
-  // World enumeration walks saves on disk. Metrics-only server ticks are not changes of source.
-  let sourceList = $derived(JSON.stringify([...instances, ...servers].map((s) => [s.id, s.name])));
+  // Shutdown can publish save files that weren't visible while running. Rescan
+  // at the stopped/active boundary, not on every CPU tick or while stopping.
+  let scanKey = $derived(JSON.stringify([
+    instances.map((i) => [i.id, i.name]),
+    servers.map((s) => [s.id, s.name, s.status === 'stopped']),
+  ]));
   $effect(() => {
-    void sourceList;
+    void scanKey;
     untrack(() => reload());
   });
 
@@ -162,8 +166,13 @@
           </div>
 
           <div class="kv">
-            <span>Папка</span>
-            <span class="mono">{w.folder}</span>
+            {#if isServer && !w.path}
+              <span>Обычный мир</span>
+              <span>Не распознан на диске</span>
+            {:else}
+              <span>Папка</span>
+              <span class="mono">{w.folder}</span>
+            {/if}
           </div>
           {#if w.versionName}
             <div class="kv">

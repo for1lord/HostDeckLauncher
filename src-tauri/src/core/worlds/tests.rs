@@ -103,6 +103,159 @@ fn groups_split_folders_per_map_and_server_not_by_seed_or_name() {
 }
 
 #[test]
+fn nether_and_end_without_recognized_overworld_are_one_card() {
+    let tmp = tempdir().unwrap();
+    let srv = tmp.path();
+    // Minimal on-disk reproduction: both dimensions round to 0.0 MB.
+    fs::create_dir_all(srv.join("world_the_end/DIM1")).unwrap();
+    fs::create_dir_all(srv.join("world_nether/DIM-1")).unwrap();
+    let worlds = list_server_worlds(srv, 1, "Svaston");
+    assert_eq!(worlds.len(), 1);
+    let world = &worlds[0];
+    assert_eq!(
+        (&*world.folder, &*world.name, world.size_mb),
+        ("world", "world", 0.0)
+    );
+    assert!(world.path.is_none() && world.last_played.is_none());
+    assert_eq!(
+        world
+            .dimensions
+            .iter()
+            .map(|d| (d.kind, d.folder.as_str()))
+            .collect::<Vec<_>>(),
+        [(Nether, "world_nether"), (End, "world_the_end")]
+    );
+    assert!(world
+        .dimensions
+        .iter()
+        .all(|d| Path::new(&d.path) == srv.join(&d.folder)));
+    assert!(!srv.join("world").exists());
+
+    // The surface directory may exist before its first recognisable save. A
+    // session.lock is neither a selectable Overworld nor proof the JVM is live.
+    put(srv, "world/session.lock", b"lock");
+    let partial = list_server_worlds(srv, 1, "Svaston");
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].folder, world.folder);
+    assert!(partial[0].path.is_none() && partial[0].dimensions.len() == 2);
+
+    // Model the files becoming visible on shutdown; no file has to be moved.
+    put(srv, "world/level.dat", LEVEL);
+    let saved = list_server_worlds(srv, 1, "Svaston");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].folder, world.folder);
+    assert_eq!(
+        Path::new(saved[0].path.as_deref().unwrap()),
+        srv.join("world")
+    );
+    assert_eq!(
+        saved[0]
+            .dimensions
+            .iter()
+            .map(|d| d.kind)
+            .collect::<Vec<_>>(),
+        [Overworld, Nether, End]
+    );
+}
+
+#[test]
+fn virtual_group_actions_use_only_the_selected_root_not_the_group_key() {
+    let tmp = tempdir().unwrap();
+    let (srv, mc, backups) = (
+        tmp.path().join("s"),
+        tmp.path().join("mc"),
+        tmp.path().join("out"),
+    );
+    // A non-world directory, NOT a source of metadata/datapacks. Also exercise
+    // a verified pair belonging to a map other than the configured level.
+    put(&srv, "island/icon.png", b"unrelated");
+    put(&srv, "island/datapacks/other", b"unrelated");
+    put(&srv, "island_nether/DIM-1/region/lava", b"lava");
+    put(&srv, "island_the_end/DIM1/region/end", b"end");
+    put(&srv, "island_the_end/level.dat_old", LEVEL);
+    let worlds = list_server_worlds(&srv, 2, "srv");
+    assert_eq!(worlds.len(), 1);
+    let w = &worlds[0];
+    assert_eq!(&w.folder, "island");
+    assert!(w.path.is_none() && w.icon_base64.is_none() && w.last_played.is_none() && w.seed.is_none());
+    assert!(serde_json::to_value(w).unwrap().get("path").is_none());
+    for id in [None, Some("island")] {
+        assert!(backup_server_world(&srv, "island", id, &backups).is_err());
+        assert!(transfer_server_world_to_instance(&srv, "island", id, &mc).is_err());
+    }
+    let zip = backup_server_world(&srv, "island", Some("island_nether"), &backups).unwrap();
+    assert_eq!(files_in_zip(&zip), names(&["DIM-1/region/lava"]));
+    let copy = |dim: &str| transfer_server_world_to_instance(&srv, "island", Some(dim), &mc);
+    assert!(copy("island_nether").unwrap_err().contains("level.dat"));
+    assert_eq!(fs::read_dir(mc.join("saves")).unwrap().count(), 0);
+    let save = mc.join("saves").join(copy("island_the_end").unwrap());
+    assert_eq!(fs::read(save.join("DIM1/region/end")).unwrap(), b"end");
+    assert_eq!(fs::read(save.join("level.dat")).unwrap(), LEVEL);
+    assert!(!save.join("datapacks").exists() && !save.join("DIM-1").exists());
+    fs::remove_dir_all(srv.join("island_nether")).unwrap();
+    // The End still exists but is now a standalone orphan, not part of `island`.
+    assert!(copy("island_the_end").is_err());
+    assert!(backup_server_world(&srv, "island", Some("island_the_end"), &backups).is_err());
+    assert_eq!(
+        list_server_worlds(&srv, 2, "srv")[0].folder,
+        "island_the_end"
+    );
+}
+
+#[test]
+fn metadata_only_siblings_need_corroboration_and_never_expand_the_replacement_plan() {
+    let tmp = tempdir().unwrap();
+    let (srv, history) = (tmp.path().join("server"), tmp.path().join("history"));
+    put(&srv, "server.properties", b"level-name=ice");
+    for folder in ["ice_nether", "other_nether", "other_the_end"] {
+        put(&srv, &format!("{folder}/level.dat"), LEVEL);
+    }
+    let list = || list_server_worlds(&srv, 3, "srv");
+    let replacements = || {
+        preview_world_transfer(&srv, &history)
+            .unwrap()
+            .target
+            .replace_folders
+    };
+    let keys = || {
+        list()
+            .into_iter()
+            .map(|w| w.folder)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(
+        keys(),
+        names(&["ice_nether", "other_nether", "other_the_end"])
+    );
+    put(&srv, "ice_the_end/level.dat_old", LEVEL);
+    put(&srv, "ice_the_end/uid.dat", b"id");
+    assert_eq!(keys(), names(&["ice", "other_nether", "other_the_end"]));
+    let w = &list()[0];
+    assert_eq!(&w.name, "ice"); // not the name/seed shared by all four NBT files
+    assert_eq!(
+        w.dimensions.iter().map(|d| d.kind).collect::<Vec<_>>(),
+        [Nether, End]
+    );
+    assert!(replacements().is_empty());
+    put(&srv, "ice_the_end/DIM1/region/void", b"end");
+    assert_eq!(list()[0].dimensions.len(), 2);
+    assert_eq!(replacements(), ["ice_the_end"]); // marked split only
+    put(&srv, "ice/level.dat", LEVEL); // surface appears at a later scan
+    let w = &list()[0];
+    assert_eq!(
+        w.dimensions.iter().map(|d| d.kind).collect::<Vec<_>>(),
+        [Overworld, Nether, End]
+    );
+    assert_eq!(Path::new(w.path.as_deref().unwrap()), srv.join("ice"));
+    assert_eq!(w.seed.as_deref(), Some("7"));
+    // A suffix save with its own surface is independent, even under level-name.
+    put(&srv, "ice_nether/region/surface", b"own terrain");
+    assert!(keys().contains("ice_nether"));
+    assert_eq!(list()[0].dimensions.len(), 2);
+    assert_eq!(replacements(), ["ice", "ice_the_end"]);
+}
+
+#[test]
 fn counts_embedded_bytes_once_and_keeps_conflicting_roots_visible() {
     let temp = tempdir().unwrap();
     let root = temp.path();

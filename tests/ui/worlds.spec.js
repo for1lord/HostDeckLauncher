@@ -128,6 +128,84 @@ test('details use the chosen physical folder, server and target profile, then op
   expect(await calls(page, 'save_server_properties_cmd')).toHaveLength(0);
 });
 
+test('a dimensions-only server map counts once and offers only its two real folders', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = (f) => {
+    const owner = f.boot.servers[1]; owner.name = 'Svaston';
+    const path = `D:/HostDeckData/servers/${owner.id}/`;
+    f.defaults.list_all_worlds_cmd = [{ name: 'world', folder: 'world', sourceKind: 'server',
+      sourceId: String(owner.id), sourceName: owner.name, gameMode: 'Режим неизвестен', hardcore: false, sizeMb: 0,
+      dimensions: [{ kind: 'nether', folder: 'world_nether', path: path + 'world_nether', sizeMb: 0 },
+        { kind: 'end', folder: 'world_the_end', path: path + 'world_the_end', sizeMb: 0 }] }];
+    Object.assign(f.defaults, { open_external_target: null, backup_server_world_cmd: 'nether.zip',
+      transfer_server_world_to_instance_cmd: 'world_the_end' });
+  }; });
+  await start(page); await nav(page, 'Миры');
+  await expect(button(page, 'Все миры (1)')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'Одиночные • Клиенты (0)')).toBeVisible();
+  await button(page, 'Миры серверов (1)').click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  const card = page.getByRole('article', { name: 'world', exact: true });
+  await expect(card).toContainText('Измерений: 2');
+  await expect(card).toContainText('Не распознан на диске');
+  await expect(card.getByText('Папка', { exact: true })).toHaveCount(0);
+  await button(card, 'Подробнее').click();
+  const d = page.getByRole('dialog', { name: 'Подробнее: world' });
+  await expect(d.getByRole('radio')).toHaveCount(2);
+  await expect(d.getByRole('radio', { name: /Обычный мир/ })).toHaveCount(0);
+  await expect(d.getByRole('radio', { name: /Незер.*world_nether/ })).toBeChecked();
+  await button(d, 'Открыть папку').click();
+  expect(await calls(page, 'open_external_target')).toEqual([{ target: 'D:/HostDeckData/servers/2/world_nether' }]);
+  await button(d, 'Бэкап измерения').click();
+  expect(await calls(page, 'backup_server_world_cmd')).toEqual([{ serverId: 2, worldFolder: 'world', dimensionFolder: 'world_nether' }]);
+  await d.getByRole('radio', { name: /Энд.*world_the_end/ }).check();
+  await d.getByLabel('Скопировать выбранное измерение в профиль').selectOption('forge');
+  await button(d, 'В одиночную').click();
+  expect(await calls(page, 'transfer_server_world_to_instance_cmd')).toEqual([{ serverId: 2, worldFolder: 'world', dimensionFolder: 'world_the_end', instanceId: 'forge' }]);
+});
+
+test('a running server stays one map; stopping refreshes its dimensions without changing the selection', async ({ page }) => {
+  await page.addInitScript(configure);
+  await start(page);
+  await page.evaluate(() => {
+    const f = window.fixture, owner = f.boot.servers[1];
+    const full = f.defaults.list_all_worlds_cmd.find(w => w.sourceId === String(owner.id) && w.folder === 'world');
+    // Two consecutive on-disk views of the same save, not two server identities.
+    const dimensions = full.dimensions.filter(p => p.kind !== 'overworld');
+    const partial = { ...full, path: undefined, gameMode: 'Режим неизвестен', versionName: null, seed: null, lastPlayed: null,
+      sizeMb: dimensions.reduce((n, p) => n + p.sizeMb, 0), dimensions };
+    f.handlers.list_all_worlds_cmd = () => [owner.status === 'stopped' ? full : partial];
+    owner.status = 'running';
+    return f.emit('servers-tick', f.boot.servers);
+  });
+  const status = (value) => page.evaluate(value => {
+    const f = window.fixture; f.boot.servers[1].status = value;
+    return f.emit('servers-tick', f.boot.servers);
+  }, value);
+  await nav(page, 'Миры');
+  const card = secondWorld(page);
+  await expect(button(page, 'Все миры (1)')).toBeVisible();
+  await expect(card).toContainText('Измерений: 2');
+  await button(card, 'Подробнее').click();
+  const d = page.getByRole('dialog');
+  const end = d.getByRole('radio', { name: /Энд.*world_the_end/ });
+  const liveHint = d.getByText(/После остановки сервера список измерений обновится/);
+  await expect(liveHint).toBeVisible();
+  await end.check();
+  await tickServers(page); await status('stopping'); await tickServers(page);
+  await expect(d.getByRole('radio')).toHaveCount(2);
+  expect(await calls(page, 'list_all_worlds_cmd')).toHaveLength(1);
+  await status('stopped');
+  await expect(d.getByRole('radio', { name: /Обычный мир/ })).toBeVisible();
+  await expect(d.getByRole('radio')).toHaveCount(3);
+  await expect(end).toBeChecked();
+  await expect(liveHint).toHaveCount(0);
+  await tickServers(page);
+  await button(d, 'Закрыть').click();
+  await expect(button(page, 'Все миры (1)')).toBeVisible();
+  await expect(card).toContainText('Измерений: 3');
+  expect(await calls(page, 'list_all_worlds_cmd')).toHaveLength(2);
+});
+
 test('a dimension disappearing on refresh never retargets actions to the primary folder', async ({ page }) => {
   await page.addInitScript(configure);
   await start(page); await nav(page, 'Миры');

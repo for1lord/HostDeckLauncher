@@ -115,6 +115,7 @@ pub struct ServerWorldDimension {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldInfo {
+    // Source-local save key; a dimensions-only group need not have this physical folder.
     pub folder: String,
     pub name: String,
     pub game_mode: String,
@@ -125,8 +126,8 @@ pub struct WorldInfo {
     pub last_played: Option<i64>,
     pub size_mb: f64,
     pub icon_base64: Option<String>,
-    #[serde(default)]
-    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(default)]
     pub source_kind: String,
     #[serde(default)]
