@@ -231,7 +231,7 @@ test('switching from Fabric to Paper keeps the version; an install stays bound t
     f.handlers.inspect_server_core_cmd = ({ serverId }) => ({ state: 'detected', core: { name: 'paper', mcVersion: f.boot.servers[serverId - 1].mcVersion, loaderVersion: null } });
     f.pending.install_server_core_cmd[0].resolve(f.boot.servers[0]);
   });
-  await expect(page.locator('.stage-title')).toHaveText('Paper QA');
+  await expect(page.locator('.side-item.active .side-item-title')).toHaveText('Paper QA');
   expect(await calls(page, 'install_server_core_cmd')).toEqual([{ serverId: 1, core: 'paper', mcVersion: '1.20.1', loaderVersion: null, eula: true }]);
   expect(await calls(page, 'start_server_cmd')).toHaveLength(0);
   await page.locator('.side-item').first().click();

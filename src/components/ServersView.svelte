@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { serverStatusLabel } from '../lib/serverStatus';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
@@ -445,7 +446,7 @@
     <NetworkView {server} {network} {wanOpen} {refreshingNetwork} {onRefreshNetwork} {onProbeUpdated} {onToast} />
   {:else if activeTab === 'console'}
     {#key server.id}
-      <ServerConsolePanel {server} {logs} {onClearLogs} {onToast} />
+      <ServerConsolePanel {server} core={actualCore?.name ?? server.core} {logs} {onClearLogs} {onToast} />
     {/key}
   {:else if activeTab === 'properties'}
     <ServerPropertiesPanel
@@ -556,9 +557,9 @@
       <div class="card">
         <div class="stage-head">
           <div class="stage-head-left">
-            <div class="stage-emblem">S{server.id}</div>
+            <div class="stage-emblem" aria-hidden="true">{@html ICONS.servers}</div>
             <div style="min-width:0">
-              <div class="stage-title">{server.name}</div>
+              <h2 class="stage-title">Состояние сервера</h2>
               <div class="stage-sub">
                 {#if actualCore}{coreNames[actualCore.name] ?? actualCore.name} {actualCore.mcVersion ?? ''}{coreStatus?.state === 'mismatch' ? ' (не совпадает с настройками)' : ''}{:else}{coreNames[server.core] ?? server.core} {server.mcVersion}{/if} • порт {server.port} • слотов: {server.maxPlayers}
                 {#if server.cpuLimitApplied}
@@ -585,7 +586,7 @@
               class:warn={server.status === 'starting' || server.status === 'stopping'}
               class:off={server.status === 'stopped'}
             >
-              {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : server.status === 'stopping' ? 'Остановка' : 'Остановлен'}
+              {serverStatusLabel[server.status]}
             </span>
           </div>
         </div>

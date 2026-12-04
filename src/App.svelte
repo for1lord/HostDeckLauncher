@@ -545,6 +545,7 @@
       {activeInstance}
       {activeServer}
       {activeView}
+      sidePanelCollapsed={Boolean(settings.sidePanelCollapsed)}
       {progress}
       onOpenAccounts={() => selectNavView('accounts')}
       onHideToTray={() => api.hideToTray()}

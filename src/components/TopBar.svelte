@@ -7,6 +7,7 @@
     activeInstance: Instance | null;
     activeServer: ServerEntry | null;
     activeView: NavView;
+    sidePanelCollapsed: boolean;
     progress: ProgressEvent | null;
     onOpenAccounts: () => void;
     onHideToTray: () => void;
@@ -17,6 +18,7 @@
     activeInstance,
     activeServer,
     activeView,
+    sidePanelCollapsed,
     progress,
     onOpenAccounts,
     onHideToTray,
@@ -50,11 +52,13 @@
     {/if}
   </button>
 
-  {#if isServerSection && activeServer}
-    <div class="mode-badge tnum" data-tip="Выбранный встроенный сервер: ядро, версия Minecraft и сетевой порт">
-      <span style="color:var(--accent-primary);font-weight:800">S{activeServer.id}</span>
-      <span>{activeServer.name} • {activeServer.core} {activeServer.mcVersion} • :{activeServer.port}</span>
-    </div>
+  {#if isServerSection}
+    {#if sidePanelCollapsed && activeServer}
+      <div class="mode-badge server-context" title={activeServer.name}>
+        <span style="color:var(--accent-primary)">S{activeServer.id}</span>
+        <span>{activeServer.name}</span>
+      </div>
+    {/if}
   {:else if activeInstance}
     <div class="mode-badge tnum" data-tip="Выбранный клиентский профиль: название, версия Minecraft и загрузчик модов">
       {#if activeInstance.icon}

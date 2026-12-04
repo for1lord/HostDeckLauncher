@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { serverStatusLabel } from '../lib/serverStatus';
   import { ICONS } from '../lib/icons';
   import type { Instance, ServerEntry } from '../lib/types';
 
@@ -111,26 +112,25 @@
               type="button"
               class="side-item"
               class:active={selectedServerId === srv.id}
-              title={`${srv.name} (${srv.core} ${srv.mcVersion} :${srv.port})`}
+              aria-label={collapsed ? `${srv.name} (S${srv.id})` : undefined}
+              aria-pressed={selectedServerId === srv.id}
+              title={`${srv.name} (${srv.core} ${srv.mcVersion} :${srv.port}) · ${serverStatusLabel[srv.status]}`}
               onclick={() => onSelectServer(srv.id)}
             >
-              <div class="side-item-ico">S{srv.id}</div>
+              <div class="side-item-ico server-icon">
+                S{srv.id}
+                <span class="dot" aria-hidden="true" class:on={srv.status === 'running'} class:warn={srv.status === 'starting' || srv.status === 'stopping'}></span>
+              </div>
               {#if !collapsed}
                 <div class="side-item-info">
-                  <div class="side-item-title">{srv.name}</div>
+                  <div class="side-item-title server-name">{srv.name}</div>
                   <div class="side-item-sub">
-                    {srv.core} {srv.mcVersion} • :{srv.port}
+                    {serverStatusLabel[srv.status]}
                     {#if srv.status === 'running'}
                       • {srv.cpu.toFixed(0)}%
                     {/if}
                   </div>
                 </div>
-                <span
-                  class="dot"
-                  class:on={srv.status === 'running'}
-                  class:warn={srv.status === 'starting' || srv.status === 'stopping'}
-                  title={srv.status === 'running' ? 'Онлайн' : 'Остановлен'}
-                ></span>
               {/if}
             </button>
           {/each}
@@ -143,4 +143,14 @@
 <style>
   .collection-actions { display: flex; gap: 4px; }
   .centered .collection-actions { flex-direction: column; }
+  .server-icon { position: relative; }
+  .server-icon .dot { position: absolute; right: 2px; bottom: 2px; width: 6px; height: 6px; }
+  .side-item.active .server-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 </style>
