@@ -101,7 +101,10 @@ impl Part {
         }
     }
 
-    pub fn copy_to_save(&self, main_root: &Path, dst: &Path) -> Result<(), String> {
+    pub fn copy_to_save(&self, world_root: Option<&Path>, dst: &Path) -> Result<(), String> {
+        // A dimensions-only group has no shared metadata directory. The selected
+        // split folder can still be copied if it supplies its own level.dat.
+        let metadata_root = world_root.unwrap_or(&self.root);
         if let Storage::Embedded(dir) = self.storage {
             // Preserve DIM-1/DIM1 under the new save, not region/ at the surface.
             copy_dir_recursive(&self.root.join(dir), &dst.join(dir))?;
@@ -111,16 +114,16 @@ impl Part {
         } else {
             copy_dir_except(&self.root, dst, &self.exclusions())?;
         }
-        if !dst.join("datapacks").exists() && real_dir(&main_root.join("datapacks")) {
-            copy_dir_recursive(&main_root.join("datapacks"), &dst.join("datapacks"))?;
+        if !dst.join("datapacks").exists() && real_dir(&metadata_root.join("datapacks")) {
+            copy_dir_recursive(&metadata_root.join("datapacks"), &dst.join("datapacks"))?;
         }
         // Some split roots have no level.dat. Prefer the selected folder's own
         // metadata, then the parent world's. Never copy another dimension's terrain.
         let dat = dst.join("level.dat");
         if !dat.is_file()
             && !copy_file_if_present(&dst.join("level.dat_old"), &dat)?
-            && !copy_file_if_present(&main_root.join("level.dat"), &dat)?
-            && !copy_file_if_present(&main_root.join("level.dat_old"), &dat)?
+            && !copy_file_if_present(&metadata_root.join("level.dat"), &dat)?
+            && !copy_file_if_present(&metadata_root.join("level.dat_old"), &dat)?
         {
             return Err("Нет level.dat для одиночного сохранения. Можно сделать бэкап папки.".into());
         }
@@ -141,6 +144,7 @@ pub(super) fn reserved_root(name: &str) -> bool {
     SKIP_DIRS.iter().any(|s| name.eq_ignore_ascii_case(s))
 }
 
+// Read actual child names; probing a guessed spelling is case-insensitive on Windows.
 fn embedded_dirs(root: &Path) -> std::io::Result<Vec<Extra>> {
     let mut embedded = Vec::new();
     for child in fs::read_dir(root)? {
@@ -178,60 +182,147 @@ pub(super) fn split_sibling(folder: &str, root: &Path, level: &str) -> std::io::
     Ok(split_parent(folder, root, &embedded_dirs(root)?).is_some_and(|(parent, _)| parent == level))
 }
 
+// The group key is an identifier, not necessarily a directory: a complementary
+// pair can exist even when its surface is absent or unrecognised. Only return a
+// root actually observed as part of this map (including a standalone split).
+pub(super) fn world_root<'a>(key: &str, parts: &'a [Part]) -> Option<&'a Path> {
+    parts
+        .iter()
+        .map(|p| p.root.as_path())
+        .find(|p| p.file_name().is_some_and(|name| name == key))
+}
+
+struct Root {
+    path: PathBuf,
+    embedded: Vec<Extra>,
+    split: Option<(String, DimensionKind)>,
+}
+
+impl Root {
+    fn has_embedded(&self, kind: DimensionKind) -> bool {
+        self.embedded.iter().any(|&(found, _, _)| found == kind)
+    }
+}
+
+// Before chunks are generated, a Bukkit sibling can have just save metadata.
+// Never interpret terrain, subdirectories, links or unreadable entries as such.
+fn metadata_only(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else {
+        return false;
+    };
+    let mut has_level = false;
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        if !entry.file_type().is_ok_and(|ty| ty.is_file()) {
+            return false;
+        }
+        match entry.file_name().to_str() {
+            Some("level.dat" | "level.dat_old") => has_level = true,
+            Some("session.lock" | "uid.dat" | "icon.png" | "paper-world.yml") => (),
+            _ => return false,
+        }
+    }
+    has_level
+}
+
+// Weaker evidence is for listing/selection only, never the replacement plan.
+// Require *both* conventional siblings of the configured level, and don't infer
+// a missing dimension that is already present inside a recognised primary.
+fn recognize_metadata_pair(roots: &mut BTreeMap<String, Root>, configured: &str) {
+    if configured.is_empty() || reserved_root(configured) {
+        return;
+    }
+    let pair = EXTRA.map(|(kind, suffix, _)| (kind, format!("{configured}{suffix}")));
+    let primary = roots.get(configured);
+    for (kind, folder) in &pair {
+        let Some(sibling) = roots.get(folder) else {
+            return;
+        };
+        if sibling.split.is_none()
+            && (primary.is_some_and(|p| p.has_embedded(*kind)) || !metadata_only(&sibling.path))
+        {
+            return;
+        }
+    }
+    for (kind, folder) in pair {
+        roots.get_mut(&folder).expect("pair checked above").split = Some((configured.to_owned(), kind));
+    }
+}
+
+fn can_join(roots: &BTreeMap<String, Root>, base: &str, kind: DimensionKind, configured: &str) -> bool {
+    if let Some(primary) = roots.get(base) {
+        return primary.split.is_none() && !primary.has_embedded(kind);
+    }
+    // No primary. Require both complementary splits of this exact base. Never
+    // resurrect a legacy copy, or invent an unusable/ambiguous selection key.
+    super::safe_world_folder(base) == Ok(base)
+        && !reserved_root(base)
+        && !super::legacy_transfer_copy(base, configured)
+        && EXTRA.iter().all(|(_, suffix, _)| {
+            roots
+                .get(&format!("{base}{suffix}"))
+                .is_some_and(|r| r.split.is_some())
+        })
+}
+
 pub(super) fn layouts(server_dir: &Path, configured: &str) -> BTreeMap<String, Vec<Part>> {
-    let mut groups = BTreeMap::new();
-    let mut split = Vec::new();
+    let mut groups: BTreeMap<String, Vec<Part>> = BTreeMap::new();
     let Ok(entries) = fs::read_dir(server_dir) else {
         return groups;
     };
+    let mut roots = BTreeMap::new();
     for entry in entries.flatten() {
         let Ok(folder) = entry.file_name().into_string() else {
             continue;
         };
-        let root = entry.path();
+        let path = entry.path();
         if reserved_root(&folder)
             || super::legacy_transfer_copy(&folder, configured)
             || !entry.file_type().is_ok_and(|t| t.is_dir())
-            || !is_world_dir(&root)
+            || !is_world_dir(&path)
         {
             continue;
         }
-
-        // A suffix, level display name or shared seed alone is not evidence that
-        // two saves belong together. Require a matching Bukkit dimension layout.
-        // Use actual directory entries, not successful probes for a differently
-        // cased filename on Windows. Listing and exclusion must agree exactly.
-        let embedded = embedded_dirs(&root).unwrap_or_default();
-        if folder != configured {
-            if let Some((base, kind)) = split_parent(&folder, &root, &embedded) {
-                split.push((base.to_owned(), folder, Part::folder(kind, root)));
-                continue;
-            }
-        }
-        let mut parts = vec![Part {
-            kind: DimensionKind::Overworld,
-            root: root.clone(),
-            storage: Storage::Primary,
-        }];
-        parts.extend(embedded.into_iter().map(|(kind, _, dir)| Part {
-            kind,
-            root: root.clone(),
-            storage: Storage::Embedded(dir),
-        }));
-        groups.insert(folder, parts);
+        let embedded = embedded_dirs(&path).unwrap_or_default();
+        let split = split_parent(&folder, &path, &embedded)
+            .filter(|_| folder != configured)
+            .map(|(base, kind)| (base.to_owned(), kind));
+        roots.insert(
+            folder,
+            Root {
+                path,
+                embedded,
+                split,
+            },
+        );
     }
-    for (base, folder, part) in split {
-        match groups.get_mut(&base) {
-            Some(parts)
-                if parts[0].kind == DimensionKind::Overworld
-                    && !parts.iter().any(|p| p.kind == part.kind) =>
-            {
-                parts.push(part)
-            }
-            // Keep orphaned or ambiguous split saves accessible as their own card.
-            _ => {
-                groups.insert(folder, vec![part]);
-            }
+    recognize_metadata_pair(&mut roots, configured);
+
+    // Resolve against the whole server inventory, never a partially built group
+    // or another server. A lone orphan and a conflicting split remain independent.
+    for (folder, root) in &roots {
+        if let Some((base, kind)) = &root.split {
+            let key = if can_join(&roots, base, *kind, configured) {
+                base
+            } else {
+                folder
+            };
+            groups
+                .entry(key.clone())
+                .or_default()
+                .push(Part::folder(*kind, root.path.clone()));
+        } else {
+            let parts = groups.entry(folder.clone()).or_default();
+            parts.push(Part {
+                kind: DimensionKind::Overworld,
+                root: root.path.clone(),
+                storage: Storage::Primary,
+            });
+            parts.extend(root.embedded.iter().map(|&(kind, _, dir)| Part {
+                kind,
+                root: root.path.clone(),
+                storage: Storage::Embedded(dir),
+            }));
         }
     }
     for parts in groups.values_mut() {

@@ -65,6 +65,9 @@
     <div class="eyebrow">Мир сервера</div>
     <h2>{world.name}</h2>
     <p class="sub">Сервер #{server.id} · {server.name}</p>
+    {#if !world.path && server.status !== 'stopped'}
+      <p class="hint">Обычный мир пока не распознан на диске. После остановки сервера список измерений обновится.</p>
+    {/if}
 
     <fieldset class="dimensions" disabled={!!busy}>
       <legend>Измерения</legend>

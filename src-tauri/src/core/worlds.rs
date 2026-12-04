@@ -9,7 +9,7 @@ pub use transfer::{
 
 use crate::core::fs_ops::{backup_zip, backup_zip_except, dir_size_bytes};
 use crate::models::{DimensionKind, ServerWorldDimension, WorldInfo};
-use dimensions::{layouts, Part};
+use dimensions::{layouts, world_root, Part};
 use base64::Engine;
 use flate2::read::GzDecoder;
 use std::collections::HashMap;
@@ -197,7 +197,7 @@ fn is_world_dir(path: &Path) -> bool {
 }
 
 fn inspect_world_dir(
-    wp: &Path,
+    wp: Option<&Path>,
     folder: String,
     source_kind: &str,
     source_id: &str,
@@ -205,17 +205,24 @@ fn inspect_world_dir(
     bytes: u64,
     dimensions: Vec<ServerWorldDimension>,
 ) -> WorldInfo {
-    let dat_path = wp.join("level.dat");
-    let old_dat_path = wp.join("level.dat_old");
     let mut name = folder.clone();
-    let mut game_mode = "Выживание".to_owned();
+    let mut game_mode = if wp.is_some() {
+        "Выживание"
+    } else {
+        "Режим неизвестен"
+    }
+    .to_owned();
     let mut hardcore = false;
     let mut version_name = None;
     let mut seed = None;
     let mut last_played = None;
 
-    let nbt_bytes = fs::read(&dat_path).or_else(|_| fs::read(&old_dat_path));
-    if let Ok(bytes) = nbt_bytes {
+    let nbt_bytes = wp.and_then(|root| {
+        fs::read(root.join("level.dat"))
+            .or_else(|_| fs::read(root.join("level.dat_old")))
+            .ok()
+    });
+    if let Some(bytes) = nbt_bytes {
         if let Some(data) = parse_level_dat(&bytes) {
             if let Some(NbtVal::String(s)) = data.get("LevelName") {
                 if !s.trim().is_empty() {
@@ -248,17 +255,17 @@ fn inspect_world_dir(
         }
     }
 
-    if last_played.is_none() {
-        last_played = fs::metadata(&dat_path)
-            .or_else(|_| fs::metadata(wp))
+    if let Some(root) = wp.filter(|_| last_played.is_none()) {
+        last_played = fs::metadata(root.join("level.dat"))
+            .or_else(|_| fs::metadata(root))
             .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
     }
 
-    let icon_base64 = fs::read(wp.join("icon.png"))
-        .ok()
+    let icon_base64 = wp
+        .and_then(|root| fs::read(root.join("icon.png")).ok())
         .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
 
     WorldInfo {
@@ -272,7 +279,7 @@ fn inspect_world_dir(
         size_mb: size_mb(bytes),
         dimensions,
         icon_base64,
-        path: wp.to_string_lossy().into_owned(),
+        path: wp.map(|p| p.to_string_lossy().into_owned()),
         source_kind: source_kind.to_owned(),
         source_id: source_id.to_owned(),
         source_name: source_name.to_owned(),
@@ -294,7 +301,7 @@ pub fn list_instance_worlds(mc_dir: &Path, inst_id: &str, inst_name: &str) -> Ve
         let folder = ent.file_name().to_string_lossy().into_owned();
         if is_world_dir(&wp) {
             out.push(inspect_world_dir(
-                &wp,
+                Some(&wp),
                 folder,
                 "instance",
                 inst_id,
@@ -313,7 +320,7 @@ pub fn list_server_worlds(server_dir: &Path, server_id: u32, server_name: &str) 
     let configured = configured_server_level_name(server_dir);
     let mut out = Vec::new();
     for (folder, parts) in layouts(server_dir, &configured) {
-        let root = server_dir.join(&folder);
+        let root = world_root(&folder, &parts);
         let mut total = 0;
         let dimensions = parts
             .iter()
@@ -324,7 +331,7 @@ pub fn list_server_worlds(server_dir: &Path, server_id: u32, server_name: &str) 
             })
             .collect();
         out.push(inspect_world_dir(
-            &root,
+            root,
             folder,
             "server",
             &sid_str,
@@ -359,22 +366,30 @@ fn selected_part(
     server_dir: &Path,
     world_folder: &str,
     dimension_folder: Option<&str>,
-) -> Result<Part, String> {
+) -> Result<(Part, Option<PathBuf>), String> {
     let clean = safe_world_folder(world_folder)?;
+    let parts = layouts(server_dir, &configured_server_level_name(server_dir))
+        .remove(world_folder)
+        .unwrap_or_default();
+    let metadata = world_root(world_folder, &parts).map(Path::to_owned);
     if let Some(id) = dimension_folder {
         // Match the exact advertised folder within this world. If the server
         // changed layouts meanwhile, don't fall back to a different directory.
-        return layouts(server_dir, &configured_server_level_name(server_dir))
-            .remove(world_folder)
-            .and_then(|parts| parts.into_iter().find(|part| part.id(server_dir) == id))
-            .ok_or_else(|| "Папка измерения не найдена. Обновите список миров.".into());
+        let part = parts
+            .into_iter()
+            .find(|p| p.id(server_dir) == id)
+            .ok_or("Папка измерения не найдена. Обновите список миров.")?;
+        return Ok((part, metadata));
     }
     // Old IPC callers asked for ONE physical, top-level folder, not a group.
-    let root = server_dir.join(clean);
+    if !parts.is_empty() && metadata.is_none() {
+        return Err("У этого мира нет общей папки. Выберите измерение.".into());
+    }
+    let root = metadata.unwrap_or_else(|| server_dir.join(clean));
     if !dimensions::real_dir(&root) || !is_world_dir(&root) {
         return Err("Папка мира не найдена".into());
     }
-    Ok(Part::folder(DimensionKind::Overworld, root))
+    Ok((Part::folder(DimensionKind::Overworld, root), None))
 }
 
 pub fn backup_server_world(
@@ -383,7 +398,7 @@ pub fn backup_server_world(
     dimension_folder: Option<&str>,
     out_dir: &Path,
 ) -> Result<String, String> {
-    let part = selected_part(server_dir, world_folder, dimension_folder)?;
+    let (part, _) = selected_part(server_dir, world_folder, dimension_folder)?;
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     // Two servers can have identically named folders backed up in the same second.
     let archive = tempfile::Builder::new()
@@ -447,11 +462,11 @@ pub fn transfer_server_world_to_instance(
     dimension_folder: Option<&str>,
     mc_dir: &Path,
 ) -> Result<String, String> {
-    let part = selected_part(server_dir, world_folder, dimension_folder)?;
+    let (part, metadata) = selected_part(server_dir, world_folder, dimension_folder)?;
     let saves = mc_dir.join("saves");
     fs::create_dir_all(&saves).map_err(|e| e.to_string())?;
     let dst = reserve_save_dir(&saves, &part.save_name())?;
-    if let Err(err) = part.copy_to_save(&server_dir.join(world_folder), &dst) {
+    if let Err(err) = part.copy_to_save(metadata.as_deref(), &dst) {
         let _ = fs::remove_dir_all(&dst); // only the directory reserved by this request
         return Err(err);
     }

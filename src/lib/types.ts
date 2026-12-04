@@ -87,6 +87,7 @@ export interface ServerWorldDimension {
 }
 
 export interface WorldInfo {
+  /** Source-local save key; a server group may have dimensions but no matching root. */
   folder: string;
   name: string;
   gameMode: string;
