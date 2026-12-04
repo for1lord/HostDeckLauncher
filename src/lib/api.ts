@@ -158,14 +158,6 @@ export const api = {
   updateSettings: (settings: LauncherSettings) =>
     call<LauncherSettings>('update_settings', { settings }, () => settings),
 
-  previewUiScale: (scale: number) =>
-    call<void>('preview_ui_scale', { scale }, () => {
-      if (typeof document !== 'undefined') {
-        const clamped = Math.max(80, Math.min(150, scale || 100));
-        document.documentElement.style.zoom = `${clamped}%`;
-      }
-    }),
-
   openDataDir: (instanceId?: string) => call<void>('open_data_dir', { instanceId: instanceId ?? null }, () => undefined),
   openExternalTarget: (target: string) =>
     call<void>('open_external_target', { target }, () => undefined),

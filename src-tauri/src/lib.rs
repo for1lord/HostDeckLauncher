@@ -134,11 +134,6 @@ fn get_bootstrap(st: State<AppState>) -> BootstrapData {
 }
 
 #[tauri::command]
-fn preview_ui_scale(app: AppHandle, scale: u32) {
-    apply_ui_scale(&app, scale);
-}
-
-#[tauri::command]
 fn open_data_dir(st: State<AppState>, instance_id: Option<String>) -> Result<(), String> {
     let path = if let Some(id) = instance_id {
         if !st.instances.lock().unwrap().iter().any(|i| i.id == id) {
@@ -168,12 +163,16 @@ fn update_settings(
 ) -> Result<LauncherSettings, String> {
     settings.ui_scale = settings.ui_scale.clamp(80, 150);
     settings.default_cpu_limit = settings.default_cpu_limit.clamp(15, 100);
-    {
+    let scale_changed = {
         let mut cur = st.settings.lock().unwrap();
+        save_json_atomic(&st.dirs.settings_file, &settings)?;
+        let changed = cur.ui_scale != settings.ui_scale;
         *cur = settings.clone();
-        save_json_atomic(&st.dirs.settings_file, &*cur)?;
+        changed
+    };
+    if scale_changed {
+        apply_ui_scale(&app, settings.ui_scale);
     }
-    apply_ui_scale(&app, settings.ui_scale);
     Ok(settings)
 }
 
@@ -1967,7 +1966,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
-            preview_ui_scale,
             open_data_dir,
             open_external_target,
             update_settings,

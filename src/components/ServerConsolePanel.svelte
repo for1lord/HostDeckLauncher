@@ -1,26 +1,27 @@
 <script lang="ts">
+  import { serverStatusLabel } from '../lib/serverStatus';
   import { tick } from 'svelte';
   import { api } from '../lib/api';
   import type { ServerEntry } from '../lib/types';
   import CrashBanner from './CrashBanner.svelte';
+  import ServerCommandLine from './ServerCommandLine.svelte';
+  import { hasPaperCommands } from '../lib/serverCommands';
 
   interface Props {
     server: ServerEntry;
+    core: string;
     logs: string;
     onClearLogs: () => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { server, logs, onClearLogs, onToast }: Props = $props();
+  let { server, core, logs, onClearLogs, onToast }: Props = $props();
 
-  let cmdInput = $state('');
   let searchQuery = $state('');
   let levelFilter = $state<'all' | 'warn' | 'players'>('all');
   let autoScroll = $state(true);
-  let cmdHistory = $state<string[]>([]);
-  let historyIdx = $state(-1);
   let bodyEl = $state<HTMLDivElement | null>(null);
-  let inputEl = $state<HTMLInputElement | null>(null);
+  let commandLine: ServerCommandLine;
 
   let rawLines = $derived(logs ? logs.split('\n') : []);
 
@@ -69,43 +70,14 @@
     return '';
   }
 
-  async function sendCmd(raw?: string) {
-    const text = (raw ?? cmdInput).trim();
-    if (!text || server.status !== 'running') return;
+  async function sendCmd(command: string): Promise<boolean> {
+    if (server.status !== 'running') return false;
     try {
-      await api.sendServerCommand(server.id, text);
-      if (!raw) {
-        cmdHistory = [...cmdHistory.filter((x) => x !== text).slice(-39), text];
-        historyIdx = -1;
-        cmdInput = '';
-      }
+      await api.sendServerCommand(server.id, command);
+      return true;
     } catch (e) {
       onToast(String(e), 'err');
-    }
-  }
-
-  function prefillCmd(prefix: string) {
-    cmdInput = prefix;
-    inputEl?.focus();
-  }
-
-  function handleKeydown(e: KeyboardEvent) {
-    if (cmdHistory.length === 0) return;
-    if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      const next = historyIdx < 0 ? cmdHistory.length - 1 : Math.max(0, historyIdx - 1);
-      historyIdx = next;
-      cmdInput = cmdHistory[next];
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (historyIdx < 0) return;
-      if (historyIdx >= cmdHistory.length - 1) {
-        historyIdx = -1;
-        cmdInput = '';
-      } else {
-        historyIdx += 1;
-        cmdInput = cmdHistory[historyIdx];
-      }
+      return false;
     }
   }
 
@@ -130,7 +102,7 @@
         class:warn={server.status === 'starting' || server.status === 'stopping'}
         class:off={server.status === 'stopped'}
       >
-        {server.status === 'running' ? 'Онлайн' : server.status === 'starting' ? 'Запуск' : server.status === 'stopping' ? 'Остановка' : 'Остановлен'}
+        {serverStatusLabel[server.status]}
       </span>
       <span class="hint mono">
         CPU {server.cpu.toFixed(1)}% • RAM {server.ramUseGb.toFixed(2)}/{server.ramGb} GB • строк: {filteredLines.length}
@@ -171,7 +143,7 @@
     <span class="hint" style="font-weight:700">Быстрые команды:</span>
     {#each [
       ['list', 'Список игроков онлайн'],
-      ['tps', 'Проверить TPS сервера'],
+      ...(hasPaperCommands(core) ? [['tps', 'Проверить TPS сервера']] : []),
       ['save-all', 'Сохранить мир на диск'],
       ['time set day', 'Установить день'],
       ['time set night', 'Установить ночь'],
@@ -203,7 +175,7 @@
         style="height:26px;padding:0 8px;font-size:11px;border-style:dashed"
         data-tip={ptip}
         disabled={server.status !== 'running'}
-        onclick={() => prefillCmd(pref)}
+        onclick={() => commandLine.prefill(pref)}
       >
         {pref.trim()} …
       </button>
@@ -228,30 +200,5 @@
     {/if}
   </div>
 
-  <form
-    class="console-input"
-    onsubmit={(e) => {
-      e.preventDefault();
-      sendCmd();
-    }}
-  >
-    <span>&gt;</span>
-    <input
-      disabled={server.status !== 'running'}
-      bind:this={inputEl}
-      placeholder={server.status === 'running'
-        ? 'Введите команду сервера (без слэша /: op Ник, gamemode creative Ник, gamerule ...) • ↑/↓ история'
-        : 'Сервер остановлен — запустите сервер для отправки команд'}
-      bind:value={cmdInput}
-      onkeydown={handleKeydown}
-    />
-    <button
-      type="submit"
-      class="btn-primary"
-      style="height:30px;margin:4px 6px;padding:0 12px;font-size:11.5px"
-      disabled={server.status !== 'running' || !cmdInput.trim()}
-    >
-      Отправить
-    </button>
-  </form>
+  <ServerCommandLine bind:this={commandLine} running={server.status === 'running'} {core} onSend={sendCmd} />
 </div>

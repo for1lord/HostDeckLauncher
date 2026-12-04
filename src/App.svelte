@@ -193,11 +193,10 @@
   }
 
   $effect(() => {
-    const zoomPct = Math.max(80, Math.min(150, settings.uiScale || 100));
-    if (isTauriEnv()) {
-      document.documentElement.style.zoom = '';
-      api.previewUiScale(zoomPct).catch(() => {});
-    } else {
+    // On desktop the native window applies the persisted zoom at startup and
+    // when it changes. Only the browser preview needs a CSS equivalent.
+    if (!isTauriEnv()) {
+      const zoomPct = Math.max(80, Math.min(150, settings.uiScale || 100));
       document.documentElement.style.zoom = `${zoomPct}%`;
     }
   });
@@ -495,15 +494,22 @@
     }
   }
 
-  async function saveSettings(next: LauncherSettings) {
-    const saved = await api.updateSettings(next);
-    settings = saved;
+  // The backend persists the full settings object. Merge each patch with the
+  // latest successful write so a slow key repeat/reset can't restore old zoom
+  // or overwrite an unrelated setting after navigating away.
+  type SettingsPatch = Partial<LauncherSettings>;
+  let settingsWrites = Promise.resolve();
+  function saveSettings(change: SettingsPatch | ((current: LauncherSettings) => SettingsPatch)) {
+    const write = settingsWrites.then(async () => {
+      const patch = typeof change === 'function' ? change(settings) : change;
+      settings = await api.updateSettings({ ...settings, ...patch });
+    });
+    settingsWrites = write.catch(() => {}); // a failed save must not block the next one
+    return write;
   }
 
   function toggleSideCollapse() {
-    const next = { ...settings, sidePanelCollapsed: !settings.sidePanelCollapsed };
-    settings = next;
-    void api.updateSettings(next).catch(() => {});
+    void saveSettings(s => ({ sidePanelCollapsed: !s.sidePanelCollapsed })).catch(e => addToast(String(e), 'err'));
   }
 </script>
 
@@ -539,6 +545,7 @@
       {activeInstance}
       {activeServer}
       {activeView}
+      sidePanelCollapsed={Boolean(settings.sidePanelCollapsed)}
       {progress}
       onOpenAccounts={() => selectNavView('accounts')}
       onHideToTray={() => api.hideToTray()}

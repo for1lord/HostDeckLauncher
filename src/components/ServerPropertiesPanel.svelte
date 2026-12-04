@@ -505,6 +505,14 @@
   ];
 
   const KNOWN_KEYS = new Set(SCHEMA.map((f) => f.key));
+  // A presentation group, not another category or copy of the values.
+  const essentialKeys = [
+    'max-players', 'gamemode', 'difficulty', 'pvp',
+    'white-list', 'server-port', 'view-distance', 'simulation-distance',
+  ];
+  const essentials = essentialKeys.map(key => SCHEMA.find(field => field.key === key)!);
+  const sections = ['essentials', 'chunks', 'gameplay', 'world', 'network', 'advanced'] as const;
+  type Section = typeof sections[number];
 
   const CATEGORIES: { id: CatId; title: string }[] = [
     { id: 'all', title: 'Все разделы' },
@@ -516,7 +524,8 @@
     { id: 'custom', title: 'Доп. ключи / Raw' },
   ];
 
-  const SECTION_TITLES: Record<Exclude<CatId, 'all' | 'custom'>, string> = {
+  const SECTION_TITLES: Record<Section, string> = {
+    essentials: 'Основные',
     chunks: 'Прорисовка чанков и производительность',
     gameplay: 'Геймплей и правила мира',
     world: 'Генерация мира, измерения и спавн мобов',
@@ -532,6 +541,7 @@
   let dirty = $state(false);
   let activeCat = $state<CatId>('all');
   let query = $state('');
+  let scrollArea = $state<HTMLDivElement>();
   let rawMode = $state(false);
   let rawText = $state('');
   let customKey = $state('');
@@ -642,11 +652,18 @@
       .sort()
   );
 
-  function fieldsForSection(cat: Exclude<CatId, 'all' | 'custom'>): PropField[] {
+  function selectCategory(cat: CatId) {
+    activeCat = cat;
+    if (scrollArea) scrollArea.scrollTop = 0;
+  }
+
+  function fieldsForSection(cat: Section): PropField[] {
     if (activeCat !== 'all' && activeCat !== cat) return [];
     const q = query.trim().toLowerCase();
-    return SCHEMA.filter((f) => {
-      if (f.cat !== cat) return false;
+    const fields = cat === 'essentials' ? essentials : SCHEMA.filter(f =>
+      f.cat === cat && (activeCat !== 'all' || !essentialKeys.includes(f.key))
+    );
+    return fields.filter((f) => {
       if (!q) return true;
       return (
         f.key.toLowerCase().includes(q) ||
@@ -696,7 +713,7 @@
   {#if !rawMode}
     <div class="seg" style="flex-shrink:0">
       {#each CATEGORIES as cat}
-        <button type="button" class:active={activeCat === cat.id} onclick={() => (activeCat = cat.id)}>
+        <button type="button" class:active={activeCat === cat.id} aria-pressed={activeCat === cat.id} onclick={() => selectCategory(cat.id)}>
           {cat.title}
         </button>
       {/each}
@@ -721,8 +738,8 @@
       ></textarea>
     </div>
   {:else}
-    <div class="props-scroll">
-      {#each ['chunks', 'gameplay', 'world', 'network', 'advanced'] as const as sec}
+    <div class="props-scroll" bind:this={scrollArea}>
+      {#each sections as sec}
         {@const items = fieldsForSection(sec)}
         {#if items.length > 0}
           <div class="card">
@@ -744,6 +761,7 @@
                       <button
                         type="button"
                         aria-label={f.label}
+                        aria-pressed={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
                         class="switch"
                         style="margin-top:2px"
                         class:on={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
@@ -760,6 +778,7 @@
                       <div style="display:flex;align-items:center;gap:6px">
                         <input
                           type="number"
+                          aria-label={f.label}
                           class="inp mono"
                           style="width:74px;padding:4px 7px;height:28px;text-align:right"
                           min={f.min}
@@ -776,6 +795,7 @@
                     <div class="slider-row" style="margin-top:6px">
                       <input
                         type="range"
+                        aria-label={f.label}
                         min={f.min}
                         max={f.max}
                         step={f.step ?? 1}
@@ -789,6 +809,7 @@
                     <div class="prop-label">{f.label}</div>
                     <div class="prop-key mono" style="margin-bottom:6px">{f.key}</div>
                     <select
+                      aria-label={f.label}
                       class="inp"
                       value={curVal}
                       onchange={(e) => setProp(f.key, (e.currentTarget as HTMLSelectElement).value)}

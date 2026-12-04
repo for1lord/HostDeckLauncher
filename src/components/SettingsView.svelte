@@ -10,7 +10,7 @@
     javas: JavaRuntime[];
     settings: LauncherSettings;
     hasEmbeddedCfKey?: boolean;
-    onSaveSettings: (s: LauncherSettings) => Promise<void>;
+    onSaveSettings: (patch: Partial<LauncherSettings>) => Promise<void>;
     onReturnToCatalog?: () => void;
     onUpdateJavas: (list: JavaRuntime[]) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
@@ -47,7 +47,18 @@
     try {
       const prevPort = settings.companionIpcPort;
       draft.curseforgeApiKey = draft.curseforgeApiKey.trim();
-      await onSaveSettings({ ...draft });
+      // Scale and the immediate switches have their own commits. Don't write
+      // an old copy of them (or the sidebar state) with this form.
+      await onSaveSettings({
+        curseforgeApiKey: draft.curseforgeApiKey,
+        defaultRamMb: draft.defaultRamMb,
+        defaultCpuLimit: draft.defaultCpuLimit,
+        companionIpcPort: draft.companionIpcPort,
+        customMsClientId: draft.customMsClientId,
+        minimizeToTray: draft.minimizeToTray,
+        closeToTray: draft.closeToTray,
+        hideOnGameLaunch: draft.hideOnGameLaunch,
+      });
       if (draft.companionIpcPort !== prevPort) {
         onToast('Настройки сохранены (новый IPC-порт применится после перезапуска)', 'info');
       } else {
@@ -61,19 +72,26 @@
     }
   }
 
-  async function onScaleInput() {
-    await api.previewUiScale(draft.uiScale).catch(() => {});
+  let scaleDraft = $state<number | null>(null);
+  let scale = $derived(scaleDraft ?? settings.uiScale);
+  let scaleEdit = 0;
+
+  // Zooming during `input` resizes the range under the pointer. Keep its
+  // geometry fixed until the native `change` (release or keyboard step).
+  function stageScale(value: number) {
+    scaleDraft = value;
+    return ++scaleEdit;
   }
 
-  async function commitUiScale(nextScale?: number) {
-    if (typeof nextScale === 'number') {
-      draft.uiScale = nextScale;
-      await api.previewUiScale(nextScale).catch(() => {});
-    }
+  async function commitUiScale(value: number) {
+    const edit = stageScale(value);
     try {
-      await onSaveSettings({ ...settings, uiScale: draft.uiScale });
+      await onSaveSettings({ uiScale: value });
     } catch (e) {
       onToast(String(e), 'err');
+    } finally {
+      // Show the last successful setting unless a newer edit is on screen.
+      if (edit === scaleEdit) scaleDraft = null;
     }
   }
 
@@ -105,7 +123,7 @@
   async function toggleTooltipsImmediate() {
     draft.showTooltips = !draft.showTooltips;
     try {
-      await onSaveSettings({ ...settings, showTooltips: draft.showTooltips });
+      await onSaveSettings({ showTooltips: draft.showTooltips });
     } catch (e) {
       onToast(String(e), 'err');
     }
@@ -114,7 +132,7 @@
   async function toggleAutoUpdateModsImmediate() {
     draft.autoUpdateMods = !draft.autoUpdateMods;
     try {
-      await onSaveSettings({ ...settings, autoUpdateMods: draft.autoUpdateMods });
+      await onSaveSettings({ autoUpdateMods: draft.autoUpdateMods });
     } catch (e) {
       onToast(String(e), 'err');
     }
@@ -167,19 +185,21 @@
         <p class="hint" id="cfKeyHelp">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</p>
       </div>
 
-      <div class="field" data-tip="Меняет масштаб интерфейса WebView2 (применяется и сохраняется сразу)">
+      <div class="field" data-tip="Отпустите ползунок, чтобы применить масштаб. Стрелки меняют его с шагом 5%.">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
           <label for="setScale" style="margin-bottom:0">Масштаб интерфейса</label>
           <span style="display:inline-flex;align-items:center;gap:6px">
-            {#if draft.uiScale !== 100}
-              <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:10px" onclick={() => commitUiScale(100)}>
-                100%
-              </button>
-            {/if}
-            <span class="val tnum" style="color:var(--accent-primary);font-family:var(--mono);font-size:11px;font-weight:700">{draft.uiScale}%</span>
+            <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:10px"
+              aria-label="Сбросить масштаб до 100%" disabled={scale === 100} onclick={() => commitUiScale(100)}>
+              Сбросить до 100%
+            </button>
+            <span class="val tnum" style="min-width:4ch;text-align:right;color:var(--accent-primary);font-family:var(--mono);font-size:11px;font-weight:700">{scale}%</span>
           </span>
         </div>
-        <input id="setScale" type="range" min="80" max="150" step="5" bind:value={draft.uiScale} oninput={onScaleInput} onchange={() => commitUiScale()} />
+        <input id="setScale" type="range" min="80" max="150" step="5" value={scale} aria-valuetext={`${scale}%`}
+          oninput={(e) => stageScale(e.currentTarget.valueAsNumber)}
+          onchange={(e) => commitUiScale(e.currentTarget.valueAsNumber)}
+          onpointercancel={() => (scaleDraft = null)} />
       </div>
 
       <div class="field">
