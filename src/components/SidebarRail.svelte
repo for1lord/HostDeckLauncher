@@ -7,10 +7,10 @@
     onSelect: (view: NavView) => void;
     runningInstances: number;
     runningServers: number;
-    appVersion?: string;
+    appVersion: string | null;
   }
 
-  let { activeView, onSelect, runningInstances, runningServers, appVersion = '0.3.0' }: Props = $props();
+  let { activeView, onSelect, runningInstances, runningServers, appVersion }: Props = $props();
 
   interface RailItem {
     id: NavView;
@@ -99,5 +99,7 @@
   {/each}
 
   <div class="rail-spacer"></div>
-  <div class="rail-ver">v{appVersion}</div>
+  {#if appVersion}
+    <div class="rail-ver">v{appVersion}</div>
+  {/if}
 </aside>

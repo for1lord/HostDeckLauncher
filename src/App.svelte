@@ -42,7 +42,7 @@
   const catalogDownloads = new CatalogDownloads();
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
-  let appVersion = $state('0.3.5');
+  let appVersion = $state<string | null>(null);
   let dataDir = $state('');
   let network = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let refreshingNetwork = $state(false);
@@ -337,7 +337,7 @@
 
     try {
       const boot = await api.getBootstrap();
-      appVersion = boot.appVersion || '0.3.1';
+      appVersion = boot.appVersion?.trim() || null;
       dataDir = boot.dataDir;
       accounts = boot.accounts;
       instances = boot.instances.map((x) => {

@@ -1320,11 +1320,8 @@ input[type='range']::-webkit-slider-thumb {
   color: var(--text-primary);
   line-height: 1.25;
 }
-.prop-key {
-  font-size: 10.5px;
-  color: var(--accent-primary);
-  opacity: 0.85;
-  margin-top: 2px;
+.prop-label + .inp {
+  margin-top: 6px;
 }
 .prop-hint {
   font-size: 11px;
