@@ -54,7 +54,7 @@ pub struct ServerManager {
 
 // Reserve one server across the entire operation, including HTTP awaits / JVM
 // startup and shutdown. No mutex guard is held across an await.
-struct ServerOperation<'a> {
+pub(crate) struct ServerOperation<'a> {
     manager: &'a ServerManager,
     id: u32,
 }
@@ -94,7 +94,7 @@ impl ServerManager {
         }
     }
 
-    fn begin_operation(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
+    pub(crate) fn begin_operation(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
         if !self.operations.lock().unwrap().insert(sid) {
             return Err("Сервер занят: дождитесь завершения текущей операции".into());
         }
@@ -104,7 +104,7 @@ impl ServerManager {
         })
     }
 
-    fn reserve_stopped(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
+    pub(crate) fn reserve_stopped(&self, sid: u32) -> Result<ServerOperation<'_>, String> {
         let op = self.begin_operation(sid)?;
         if self.running.lock().unwrap().contains_key(&sid) {
             return Err("Сначала остановите сервер".into());
@@ -211,7 +211,7 @@ impl ServerManager {
             .await
     }
 
-    fn server(&self, sid: u32) -> Result<ServerEntry, String> {
+    pub(crate) fn server(&self, sid: u32) -> Result<ServerEntry, String> {
         self.servers
             .lock()
             .unwrap()

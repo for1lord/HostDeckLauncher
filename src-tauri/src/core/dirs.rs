@@ -93,6 +93,10 @@ impl AppDirs {
         self.servers.join(sid.to_string())
     }
 
+    pub fn world_history_dir(&self, sid: u32) -> PathBuf {
+        self.server_backup_dir(sid).join("worlds-before-transfer")
+    }
+
     pub fn server_backup_dir(&self, sid: u32) -> PathBuf {
         self.backups.join(format!("srv-{sid}"))
     }

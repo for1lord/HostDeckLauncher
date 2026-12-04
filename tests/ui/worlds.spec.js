@@ -6,6 +6,7 @@ test.use({ locale: 'ru-RU', timezoneId: 'UTC' });
 const configure = () => {
   window.configureFixture = (f) => {
     const [first, second] = f.boot.servers;
+    f.boot.instances.find(i => i.id === 'forge').companionServerId = 2;
     second.name = 'Sodium Plus 2.2.11 (Сервер) — длинное название сборки';
     const makeWorld = (owner, name, root, parts) => {
       const serverPath = `D:/HostDeckData/servers/${owner.id}/`;
@@ -25,7 +26,13 @@ const configure = () => {
       makeWorld(second, 'Arena', 'arena', [['overworld', 'arena', 10], ['end', 'arena/DIM1', 5]]),
     ];
     Object.assign(f.defaults, { open_external_target: null, backup_server_world_cmd: 'dimension.zip',
-      backup_world_cmd: 'client.zip', transfer_server_world_to_instance_cmd: 'copied', transfer_world_to_server_cmd: null });
+      backup_world_cmd: 'client.zip', transfer_server_world_to_instance_cmd: 'copied', transfer_world_to_server_cmd: { unchanged: false, previousPath: null } });
+    f.handlers.preview_world_transfer_cmd = ({ serverId }) => ({
+      target: serverId === 1 ? { levelFolder: 'island', replaceFolders: [] }
+        : { levelFolder: 'world', replaceFolders: ['world', 'world_nether', 'world_the_end'] },
+      serverPath: `D:/HostDeckData/servers/${serverId}`, historyPath: `D:/HostDeckData/backups/srv-${serverId}/worlds-before-transfer`,
+      hasHistory: false, legacyFolders: serverId === 2 ? ['world-old-1796364280'] : [],
+    });
     f.handlers.get_server_properties_cmd = ({ serverId }) => ({ ...f.defaults.get_server_properties_cmd, 'server-port': String(25560 + serverId) });
   };
 };
@@ -64,13 +71,21 @@ test('compact cards count logical maps; a long server badge cannot split or disp
   await expect(page.getByRole('article', { name: 'Arena' })).toBeVisible();
   await button(page, 'Одиночные • Клиенты (1)').click();
   await expect(page.getByRole('article')).toHaveCount(1);
-  await button(client, 'Открыть папку мира').click();
+  await expect(client.getByRole('button')).toHaveCount(1);
+  await expect(page.getByRole('combobox', { name: /На сервер|Сервер назначения/ })).toHaveCount(0);
+  const opener = button(client, 'На сервер'); await opener.click();
+  const dialog = page.getByRole('dialog', { name: 'На сервер: New World' });
+  await expect(dialog.getByLabel('Сервер назначения')).toHaveValue('2'); // save's profile, not the active profile
+  await button(dialog, 'Открыть папку мира').click();
   expect(await calls(page, 'open_external_target')).toEqual([{ target: 'D:/forge/saves/New World' }]);
-  await button(client, 'Бэкап мира').click();
+  await button(dialog, 'Бэкап мира').click();
   expect(await calls(page, 'backup_world_cmd')).toEqual([{ instanceId: 'forge', worldFolder: 'New World' }]);
-  await page.getByRole('combobox', { name: /На сервер/ }).selectOption('2');
-  await button(client, 'На сервер').click();
-  expect(await calls(page, 'transfer_world_to_server_cmd')).toEqual([{ instanceId: 'forge', worldFolder: 'New World', serverId: 2 }]);
+  await dialog.getByLabel('Сервер назначения').selectOption('1');
+  await expect(dialog).toContainText('island');
+  await button(dialog, 'Отмена').click(); await expect(opener).toBeFocused();
+  await opener.click(); await button(dialog, 'Настройки сервера').click();
+  await expect(page.getByLabel('Порт сервера (TCP / UDP)')).toHaveValue('25562');
+  expect(await calls(page, 'transfer_world_to_server_cmd')).toHaveLength(0);
   expect(await calls(page, 'backup_server_world_cmd')).toHaveLength(0);
 });
 
@@ -155,4 +170,71 @@ test('details still offer folder backups and settings without a client profile; 
   await expect(button(detail, 'Бэкап измерения')).toBeEnabled();
   await expect(button(detail, 'Настройки сервера')).toBeEnabled();
   await button(detail, 'Закрыть').click(); await expect(opener).toBeFocused();
+});
+
+
+test('client transfer confirms the exact target and displaced folders once, even on repeated clicks', async ({ page }) => {
+  await page.addInitScript(configure); await start(page); await nav(page, 'Миры');
+  await page.evaluate(() => window.fixture.hold('transfer_world_to_server_cmd'));
+  const opener = button(page.getByRole('article', { name: 'New World' }), 'На сервер'); await opener.click();
+  const d = page.getByRole('dialog'), submit = button(d, 'Скопировать на сервер');
+  await expect(d).toContainText('world, world_nether, world_the_end');
+  await expect(submit).toBeDisabled(); await expect(d.getByRole('checkbox')).not.toBeChecked();
+  await d.getByText('Где предыдущие версии?').click();
+  await expect(d).toContainText('world-old-1796364280'); await button(d, 'Папка сервера').click();
+  expect(await calls(page, 'open_external_target')).toEqual([{ target: 'D:/HostDeckData/servers/2' }]);
+  await d.getByRole('checkbox').check(); await tickServers(page);
+  await expect(submit).toBeEnabled(); expect(await calls(page, 'preview_world_transfer_cmd')).toHaveLength(1);
+  await d.getByLabel('Сервер назначения').selectOption('1'); await expect(d).toContainText('island');
+  await d.getByLabel('Сервер назначения').selectOption('2'); await expect(d.getByRole('checkbox')).not.toBeChecked();
+  expect(await calls(page, 'transfer_world_to_server_cmd')).toEqual([]);
+  await d.getByRole('checkbox').check(); await submit.evaluate(el => { el.click(); el.click(); });
+  await expect(button(d, 'Копирование…')).toBeDisabled(); await expect(d.getByRole('combobox')).toBeDisabled();
+  await page.keyboard.press('Escape'); await expect(d).toBeVisible();
+  expect(await calls(page, 'transfer_world_to_server_cmd')).toEqual([{ instanceId: 'forge', worldFolder: 'New World', serverId: 2,
+    expected: { levelFolder: 'world', replaceFolders: ['world', 'world_nether', 'world_the_end'] } }]);
+  await page.evaluate(() => window.fixture.pending.transfer_world_to_server_cmd[0].resolve({ unchanged: false, previousPath: 'D:/backups/previous' }));
+  await expect(d.getByRole('status')).toContainText('Мир скопирован'); await expect(submit).toHaveCount(0);
+  await button(d, 'Открыть предыдущую версию').click();
+  expect((await calls(page, 'open_external_target')).at(-1)).toEqual({ target: 'D:/backups/previous' });
+  await button(d, 'Готово').click(); await expect(opener).toBeFocused();
+  expect(await calls(page, 'list_all_worlds_cmd')).toHaveLength(2);
+});
+
+test('late previews cannot authorize another destination; running, removed and missing targets never submit', async ({ page }) => {
+  await page.addInitScript(configure); await start(page); await nav(page, 'Миры');
+  await page.evaluate(() => window.fixture.hold('preview_world_transfer_cmd'));
+  await button(page.getByRole('article', { name: 'New World' }), 'На сервер').click();
+  const d = page.getByRole('dialog'), select = d.getByLabel('Сервер назначения'), submit = button(d, 'Скопировать на сервер');
+  await expect(select).toHaveValue('2'); await select.selectOption('1'); await expect(submit).toBeDisabled();
+  await expect.poll(async () => (await calls(page, 'preview_world_transfer_cmd')).length).toBe(2);
+  await page.evaluate(() => {
+    const pending = window.fixture.pending.preview_world_transfer_cmd;
+    const p = { target: { levelFolder: 'island', replaceFolders: [] }, historyPath: 'hist', hasHistory: false, serverPath: 'srv', legacyFolders: [] };
+    pending[1].resolve(p); pending[0].resolve({ ...p, target: { levelFolder: 'wrong', replaceFolders: ['wrong'] } });
+  });
+  await expect(submit).toBeEnabled(); await expect(d).toContainText('island'); await expect(d).not.toContainText('wrong');
+  await page.evaluate(() => { window.fixture.boot.servers[0].status = 'running'; }); await tickServers(page);
+  await expect(submit).toBeDisabled(); await expect(d).toContainText('Сначала остановите сервер');
+  await page.evaluate(() => window.fixture.boot.servers.shift()); await tickServers(page);
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => { window.fixture.boot.servers = []; }); await tickServers(page);
+  await expect(d).toContainText('сначала создайте сервер'); await expect(submit).toBeDisabled();
+  await expect(button(d, 'Бэкап мира')).toBeEnabled(); await page.keyboard.press('Escape');
+  expect(await calls(page, 'transfer_world_to_server_cmd')).toEqual([]);
+});
+
+test('a refused replacement refreshes its preview and approval; an identical copy has a clear no-op result', async ({ page }) => {
+  await page.addInitScript(configure); await start(page); await nav(page, 'Миры');
+  await page.evaluate(() => { window.fixture.handlers.transfer_world_to_server_cmd = () => { throw Error('Назначение изменилось'); }; });
+  await button(page.getByRole('article', { name: 'New World' }), 'На сервер').click();
+  const d = page.getByRole('dialog'), submit = button(d, 'Скопировать на сервер');
+  await d.getByRole('checkbox').check(); await submit.click();
+  await expect(d.getByRole('alert')).toContainText('Назначение изменилось');
+  await expect(d.getByRole('checkbox')).not.toBeChecked(); await expect(submit).toBeDisabled();
+  await page.evaluate(() => { window.fixture.handlers.transfer_world_to_server_cmd = () => ({ unchanged: true, previousPath: null }); });
+  await d.getByRole('checkbox').check(); await submit.click();
+  await expect(d.getByRole('status')).toContainText('Новая копия не создана');
+  await expect(button(d, 'Открыть предыдущую версию')).toHaveCount(0);
+  expect(await calls(page, 'list_all_worlds_cmd')).toHaveLength(1); // unchanged disk needs no rescan
 });

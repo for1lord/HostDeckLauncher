@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import ClientWorldDetails from './ClientWorldDetails.svelte';
   import ServerWorldDetails from './ServerWorldDetails.svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
@@ -27,18 +28,7 @@
     ++loadRequest;
   });
   let sourceFilter = $state<'all' | 'instance' | 'server'>('all');
-  let targetServerId = $state<number>(0);
   let targetInstanceId = $state<string>('');
-
-  $effect(() => {
-    const srvs = servers;
-    const compId = activeInstance?.companionServerId;
-    untrack(() => {
-      if (!srvs.some((s) => s.id === targetServerId)) {
-        targetServerId = srvs.find((s) => s.id === compId)?.id ?? srvs[0]?.id ?? 0;
-      }
-    });
-  });
 
   $effect(() => {
     const insts = instances;
@@ -77,6 +67,7 @@
 
   let detailWorld = $derived(detailsKey ? allWorlds.find((w) => worldKey(w) === detailsKey) : null);
   let detailOwner = $derived(detailWorld ? servers.find((s) => s.id === Number(detailWorld.sourceId)) : null);
+  let sourceProfile = $derived(detailWorld && detailWorld.sourceKind !== 'server' ? instances.find((i) => i.id === detailWorld.sourceId) : null);
   let clientCount = $derived(allWorlds.filter((w) => w.sourceKind !== 'server').length);
   let serverCount = $derived(allWorlds.filter((w) => w.sourceKind === 'server').length);
 
@@ -85,39 +76,6 @@
     if (sourceFilter === 'server') return allWorlds.filter((w) => w.sourceKind === 'server');
     return allWorlds;
   });
-
-  async function backup(w: WorldInfo) {
-    try {
-      const path = await api.backupWorld(w.sourceId || activeInstance?.id || '', w.folder);
-      onToast(`Бэкап мира сохранён: ${path}`, 'ok');
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
-
-  async function transferToServer(w: WorldInfo) {
-    const instId = w.sourceId || activeInstance?.id;
-    if (!instId || !targetServerId) {
-      onToast('Выберите целевой сервер для переноса', 'err');
-      return;
-    }
-    try {
-      await api.transferWorldToServer(instId, w.folder, targetServerId);
-      onToast(`Мир «${w.name}» перенесён на сервер #${targetServerId}`, 'ok');
-      await reload();
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
-
-  async function openFolder(path?: string) {
-    if (!path) return;
-    try {
-      await api.openExternalTarget(path);
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
 
   async function copySeed(text: string) {
     try {
@@ -138,23 +96,10 @@
       </p>
     </div>
 
-    <div class="world-tools">
-      {#if sourceFilter !== 'server' && clientCount > 0 && servers.length > 0}
-        <label class="target-server">
-          <span class="hint">На сервер:</span>
-          <select class="inp" bind:value={targetServerId}>
-            {#each servers as srv}
-              <option value={srv.id}>{srv.name} (:{srv.port})</option>
-            {/each}
-          </select>
-        </label>
-      {/if}
-
-      <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
-        {@html ICONS.sync}
-        <span>{loading ? 'Поиск...' : 'Обновить'}</span>
-      </button>
-    </div>
+    <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
+      {@html ICONS.sync}
+      <span>{loading ? 'Поиск...' : 'Обновить'}</span>
+    </button>
   </div>
 
   <div class="seg" style="flex-shrink:0">
@@ -229,15 +174,11 @@
           {#if w.seed !== null && w.seed !== undefined}
             <div class="kv">
               <span>Seed</span>
-              <button
-                type="button"
-                class="mono"
-                style="background:none;border:none;color:var(--accent-primary);padding:0;font-size:11px"
-                data-tip="Нажмите, чтобы скопировать сид мира"
-                onclick={() => copySeed(w.seed!)}
-              >
-                {w.seed}
-              </button>
+              {#if isServer}
+                <button type="button" class="mono seed" data-tip="Нажмите, чтобы скопировать сид мира" onclick={() => copySeed(w.seed!)}>{w.seed}</button>
+              {:else}
+                <span class="mono seed">{w.seed}</span>
+              {/if}
             </div>
           {/if}
 
@@ -248,39 +189,9 @@
                 {@html ICONS.chevRight}
               </button>
             {:else}
-              {#if w.path}
-                <button
-                  type="button"
-                  class="btn-secondary"
-                  style="height:32px;padding:0 10px;font-size:11.5px"
-                  aria-label="Открыть папку мира"
-                  data-tip="Открыть папку мира в проводнике"
-                  onclick={() => openFolder(w.path)}
-                >
-                  {@html ICONS.folder}
-                </button>
-              {/if}
-
-              <button
-                type="button"
-                class="btn-secondary"
-                style="flex:1;height:32px;font-size:11.5px"
-                onclick={() => backup(w)}
-              >
-                {@html ICONS.download}
-                <span>Бэкап мира</span>
-              </button>
-
-              <button
-                type="button"
-                class="btn-primary"
-                style="flex:1;height:32px;font-size:11.5px"
-                disabled={!targetServerId}
-                data-tip="Копирует одиночный мир на выбранный выделенный сервер (сервер должен быть остановлен)"
-                onclick={() => transferToServer(w)}
-              >
-                {@html ICONS.upload}
-                <span>На сервер</span>
+              <button type="button" class="btn-primary details-link" aria-haspopup="dialog" onclick={() => (detailsKey = worldKey(w))}>
+                На сервер
+                {@html ICONS.chevRight}
               </button>
             {/if}
           </div>
@@ -290,10 +201,15 @@
   {/if}
 </div>
 
-{#if detailWorld && detailOwner}
+{#if detailWorld}
   {#key worldKey(detailWorld)}
-    <ServerWorldDetails world={detailWorld} server={detailOwner}
-      {instances} bind:targetInstanceId onClose={() => (detailsKey = null)} {onOpenServerSettings} onCopied={reload} {onToast} />
+    {#if detailWorld.sourceKind === 'server' && detailOwner}
+      <ServerWorldDetails world={detailWorld} server={detailOwner}
+        {instances} bind:targetInstanceId onClose={() => (detailsKey = null)} {onOpenServerSettings} onCopied={reload} {onToast} />
+    {:else if sourceProfile}
+      <ClientWorldDetails world={detailWorld} profile={sourceProfile} {servers}
+        onClose={() => (detailsKey = null)} onCopySeed={copySeed} onCopied={reload} {onOpenServerSettings} {onToast} />
+    {/if}
   {/key}
 {/if}
 
@@ -305,11 +221,7 @@
   .world-byline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
   .source-badge { display: block; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
   .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 10px; }
-  .world-tools, .world-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-  .world-tools, .target-server { min-width: 0; max-width: 100%; }
-  .target-server { display: flex; align-items: center; gap: 6px; }
-  .target-server span { white-space: nowrap; }
-  .target-server select { width: auto; min-width: 0; height: 32px; }
-  .world-actions { margin-top: 8px; }
+  .kv .seed { background: none; border: none; color: var(--accent-primary); padding: 0; font-size: 11px; }
+  .world-actions { display: flex; margin-top: 8px; }
   .details-link { flex: 1; height: 32px; justify-content: space-between; }
 </style>
