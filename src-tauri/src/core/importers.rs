@@ -6,16 +6,16 @@ use crate::core::catalog::{
 };
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::{sanitize_id, AppDirs};
-use crate::core::fs_ops::sha1_file;
 use crate::core::java::emit_progress;
 use crate::core::mc_meta::download_file_verified;
+use crate::core::pack_archive::{extract_files, new_profile, safe_rel_path, PackFormat};
 use crate::models::{CatalogProvider, Instance, LoaderKind};
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -53,56 +53,47 @@ pub struct ImportReport {
     pub skipped_warnings: Vec<String>,
 }
 
-fn safe_rel_path(raw: &str) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in Path::new(raw).components() {
-        if let Component::Normal(s) = c {
-            let st = s.to_string_lossy();
-            if st != "." && st != ".." && !st.is_empty() {
-                out.push(s);
-            }
-        }
-    }
-    if out.as_os_str().is_empty() { None } else { Some(out) }
-}
-
 pub async fn import_archive_as_instance(
     app: Option<&AppHandle>,
     dirs: &AppDirs,
     archive_path: &Path,
+    format: PackFormat,
     custom_name: Option<&str>,
     default_ram_mb: u32,
     default_cpu_limit: u32,
     curseforge_api_key: Option<&str>,
     progress: &CatalogProgress,
 ) -> Result<ImportReport, String> {
-    let f = File::open(archive_path).map_err(|e| format!("Не открыть архив: {e}"))?;
-    let mut za = ZipArchive::new(f).map_err(|e| format!("Некорректный ZIP/MRPACK: {e}"))?;
-
-    if za.by_name("modrinth.index.json").is_ok() {
-        drop(za);
-        return import_mrpack(app, dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit, progress).await;
+    match format {
+        PackFormat::Modrinth => {
+            import_mrpack(
+                app,
+                dirs,
+                archive_path,
+                custom_name,
+                default_ram_mb,
+                default_cpu_limit,
+                progress,
+            )
+            .await
+        }
+        PackFormat::CurseForge => {
+            import_curseforge_zip(
+                app,
+                dirs,
+                archive_path,
+                custom_name,
+                default_ram_mb,
+                default_cpu_limit,
+                curseforge_api_key,
+                progress,
+            )
+            .await
+        }
+        PackFormat::Prism => {
+            import_prism_zip(dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit)
+        }
     }
-    if za.by_name("manifest.json").is_ok() {
-        drop(za);
-        return import_curseforge_zip(
-            app,
-            dirs,
-            archive_path,
-            custom_name,
-            default_ram_mb,
-            default_cpu_limit,
-            curseforge_api_key,
-            progress,
-        )
-        .await;
-    }
-    if za.by_name("mmc-pack.json").is_ok() {
-        drop(za);
-        return import_prism_zip(dirs, archive_path, custom_name, default_ram_mb, default_cpu_limit);
-    }
-
-    Err("Неподдерживаемый формат сборки (ожидается .mrpack, CurseForge manifest.json или Prism mmc-pack.json)".to_owned())
 }
 
 async fn import_mrpack(
@@ -146,30 +137,9 @@ async fn import_mrpack(
         .or(idx.name.as_deref())
         .unwrap_or("Modrinth Pack")
         .to_owned();
-    let inst_id = format!("{}-{}", sanitize_id(&inst_name), &Uuid::new_v4().simple().to_string()[..6]);
-    let mc_dir = dirs.instance_mc_dir(&inst_id);
-    fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
+    let (staging, inst_id, mc_dir) = new_profile(dirs, &inst_name)?;
 
-    // Extract overrides/ and client-overrides/
-    for i in 0..za.len() {
-        let mut ent = za.by_index(i).map_err(|e| e.to_string())?;
-        let name = ent.name().replace('\\', "/");
-        if ent.is_dir() {
-            continue;
-        }
-        let rel_opt = name
-            .strip_prefix("overrides/")
-            .or_else(|| name.strip_prefix("client-overrides/"))
-            .and_then(safe_rel_path);
-        if let Some(rel) = rel_opt {
-            let dst = mc_dir.join(rel);
-            if let Some(p) = dst.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            let mut out = File::create(&dst).map_err(|e| e.to_string())?;
-            std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
-        }
-    }
+    extract_files(&mut za, &mc_dir, &["overrides/", "client-overrides/"])?;
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
@@ -232,6 +202,7 @@ async fn import_mrpack(
     emit_progress(app, "mrpack", "Импорт завершён", total, total, true, None);
 
     let ok_cnt_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
+    let _ = staging.keep();
     Ok(ImportReport {
         instance: Instance {
             id: inst_id,
@@ -668,8 +639,8 @@ async fn import_curseforge_zip(
 
     let mc_ver = man
         .pointer("/minecraft/version")
-        .and_then(|v| v.as_str())
-        .unwrap_or("1.20.1")
+        .and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+        .ok_or("manifest.json не содержит версию Minecraft сборки CurseForge")?
         .to_owned();
     let mut loader = LoaderKind::Vanilla;
     let mut loader_ver = None;
@@ -702,26 +673,10 @@ async fn import_curseforge_zip(
         .or_else(|| man.get("name").and_then(|v| v.as_str()))
         .unwrap_or("CurseForge Pack")
         .to_owned();
-    let inst_id = format!("{}-{}", sanitize_id(&inst_name), &Uuid::new_v4().simple().to_string()[..6]);
-    let mc_dir = dirs.instance_mc_dir(&inst_id);
-    fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
+    let (staging, inst_id, mc_dir) = new_profile(dirs, &inst_name)?;
 
     let overrides_prefix = format!("{}/", man.get("overrides").and_then(|v| v.as_str()).unwrap_or("overrides"));
-    for i in 0..za.len() {
-        let mut ent = za.by_index(i).map_err(|e| e.to_string())?;
-        let name = ent.name().replace('\\', "/");
-        if ent.is_dir() {
-            continue;
-        }
-        if let Some(rel) = name.strip_prefix(&overrides_prefix).and_then(safe_rel_path) {
-            let dst = mc_dir.join(rel);
-            if let Some(p) = dst.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            let mut out = File::create(&dst).map_err(|e| e.to_string())?;
-            std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
-        }
-    }
+    extract_files(&mut za, &mc_dir, &[&overrides_prefix])?;
     let cf_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     drop(za);
 
@@ -1072,6 +1027,7 @@ async fn import_curseforge_zip(
         }
     }
 
+    let _ = staging.keep();
     Ok(ImportReport {
         instance: Instance {
             id: inst_id,
@@ -1148,7 +1104,9 @@ fn import_prism_zip(
             let ver = c.get("version").and_then(|v| v.as_str()).map(|s| s.to_owned());
             match uid {
                 "net.minecraft" => {
-                    if let Some(v) = ver { mc_ver = v; }
+                    if let Some(v) = ver {
+                        mc_ver = v;
+                    }
                 }
                 "net.fabricmc.fabric-loader" => {
                     loader = LoaderKind::Fabric;
@@ -1171,60 +1129,41 @@ fn import_prism_zip(
         }
     }
 
-    let inst_name = custom_name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Prism Instance")
-        .to_owned();
-    let inst_id = format!("{}-{}", sanitize_id(&inst_name), &Uuid::new_v4().simple().to_string()[..6]);
-    let mc_dir = dirs.instance_mc_dir(&inst_id);
-    fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
-
-    let mut copied = 0usize;
-    let mut cfg_icon_key: Option<String> = None;
-    for i in 0..za.len() {
-        let mut ent = za.by_index(i).map_err(|e| e.to_string())?;
-        let name = ent.name().replace('\\', "/");
-        if ent.is_dir() {
-            continue;
-        }
-        if name.eq_ignore_ascii_case("instance.cfg") {
-            let mut cfg_txt = String::new();
-            if ent.read_to_string(&mut cfg_txt).is_ok() {
-                for line in cfg_txt.lines() {
-                    if let Some(k) = line.strip_prefix("iconKey=") {
-                        let clean = k.trim();
-                        if !clean.is_empty() {
-                            cfg_icon_key = Some(clean.to_owned());
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        let rel_opt = name
-            .strip_prefix(".minecraft/")
-            .or_else(|| name.strip_prefix("minecraft/"))
-            .and_then(safe_rel_path);
-        if let Some(rel) = rel_opt {
-            let dst = mc_dir.join(rel);
-            if let Some(p) = dst.parent() {
-                let _ = fs::create_dir_all(p);
-            }
-            let mut out = File::create(&dst).map_err(|e| e.to_string())?;
-            std::io::copy(&mut ent, &mut out).map_err(|e| e.to_string())?;
-            copied += 1;
+    let mut cfg = String::new();
+    let cfg_name = za
+        .file_names()
+        .find(|n| n.eq_ignore_ascii_case("instance.cfg"))
+        .map(str::to_owned);
+    if let Some(name) = cfg_name {
+        if let Ok(entry) = za.by_name(&name) {
+            let _ = entry.take(128 * 1024).read_to_string(&mut cfg);
         }
     }
+    let setting = |prefix: &str| {
+        cfg.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let inst_name = custom_name
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| setting("name="))
+        .unwrap_or("Prism Instance")
+        .to_owned();
+    let (staging, inst_id, mc_dir) = new_profile(dirs, &inst_name)?;
+    let copied = extract_files(&mut za, &mc_dir, &[".minecraft/", "minecraft/"])?;
     let mut prism_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     if prism_icon.is_none() {
-        if let Some(key) = cfg_icon_key {
+        if let Some(key) = setting("iconKey=") {
             for ext in ["png", "jpg", "jpeg", "webp"] {
                 let cand = format!("{key}.{ext}");
                 if let Ok(mut ent) = za.by_name(&cand) {
                     if ent.size() > 0 && ent.size() <= 512 * 1024 {
                         let mut buf = Vec::with_capacity(ent.size() as usize);
                         if ent.read_to_end(&mut buf).is_ok() {
-                            if let Some(url) = save_instance_icon_bytes(&dirs.instance_dir(&inst_id), &buf) {
+                            if let Some(url) =
+                                save_instance_icon_bytes(&dirs.instance_dir(&inst_id), &buf)
+                            {
                                 prism_icon = Some(url);
                                 break;
                             }
@@ -1234,8 +1173,8 @@ fn import_prism_zip(
             }
         }
     }
-    let _ = sha1_file(zip_path);
 
+    let _ = staging.keep();
     Ok(ImportReport {
         instance: Instance {
             id: inst_id,
@@ -1259,4 +1198,47 @@ fn import_prism_zip(
         downloaded_files: copied,
         skipped_warnings: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use crate::core::{drop_files::DropSlot, pack_archive};
+
+    #[test]
+    fn staged_prism_zip_imports_its_name_versions_and_game_files_without_an_existing_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(temp.path()));
+        let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            (
+                "mmc-pack.json",
+                r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.10"}]}"#,
+            ),
+            ("instance.cfg", "name=My Prism Pack\n"),
+            ("minecraft/config/pack.txt", "from Prism"),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let slot = DropSlot::default();
+        let token = slot.begin("My Pack.zip", bytes.len() as u64).unwrap();
+        for chunk in bytes.chunks(64) {
+            slot.append(&token, chunk).unwrap();
+        }
+        let staged = slot.take(&token).unwrap();
+        assert_eq!(pack_archive::required(&staged.path).unwrap(), PackFormat::Prism);
+        let report = import_prism_zip(&dirs, &staged.path, None, 4096, 80).unwrap();
+        let inst = report.instance;
+        assert_eq!(inst.name, "My Prism Pack");
+        assert_eq!(inst.mc_version, "1.21.1");
+        assert_eq!(inst.loader, LoaderKind::Fabric);
+        assert_eq!(inst.loader_version.as_deref(), Some("0.16.10"));
+        assert_eq!(
+            fs::read(dirs.instance_mc_dir(&inst.id).join("config/pack.txt")).unwrap(),
+            b"from Prism"
+        );
+        assert_eq!(report.downloaded_files, 1);
+    }
 }

@@ -3,6 +3,7 @@
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import { CLIENT_JVM_PRESETS, detectJvmPresetId } from '../lib/jvmPresets';
+  import { copyProjectLink, installedPageUrl } from '../lib/projectLinks';
   import { installedDescriptionRef } from '../lib/installedProject';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type {
@@ -86,6 +87,10 @@
   let openedContent = $state.raw<{
     item: InstalledMod; reference: CatalogDescriptionRef | null; opener: HTMLButtonElement; scrollTop: number;
   } | null>(null);
+
+  function copyLink(e: MouseEvent, item: InstalledMod) {
+    return copyProjectLink(e, () => installedPageUrl(item, contentTab), onToast);
+  }
 
   function openDescription(item: InstalledMod, opener: HTMLButtonElement) {
     openedContent = { item, reference: installedDescriptionRef(item), opener, scrollTop: contentList?.scrollTop ?? 0 };
@@ -935,7 +940,7 @@
               </button>
               <div style="min-width:0;flex:1">
                 <div class="nm">
-                  <button type="button" class="project-name" onclick={(e) => openDescription(item, e.currentTarget)}>{item.title || item.file}</button>
+                  <button type="button" class="project-name" data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={e => copyLink(e, item)} onclick={(e) => openDescription(item, e.currentTarget)}>{item.title || item.file}</button>
                   {#if item.versionNumber}
                     <span class="mono" style="color:var(--text-muted);font-weight:500;font-size:11px;margin-left:5px">{item.versionNumber}</span>
                   {/if}
@@ -974,7 +979,7 @@
     </div>
     {#if openedContent}
       {@const item = openedContent.item}
-      <CatalogProjectPage
+      <CatalogProjectPage onCopy={e => copyLink(e, item)}
         project={{ title: item.title || item.file, iconUrl: item.iconData }}
         reference={openedContent.reference} typeLabel="Контент профиля"
         backLabel="Назад к контенту профиля" destination={`Профиль: ${instance.name}`}

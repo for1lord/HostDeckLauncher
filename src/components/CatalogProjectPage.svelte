@@ -11,11 +11,12 @@
     backLabel?: string;
     destination: string;
     installHint?: string;
+    onCopy: (event: MouseEvent) => void;
     onBack: () => void;
     onToast: (msg: string, kind: 'err') => void;
     children: Snippet;
   }
-  let { project, reference, typeLabel, backLabel = 'Назад к результатам', destination, installHint, onBack, onToast, children }: Props = $props();
+  let { project, reference, typeLabel, backLabel = 'Назад к результатам', destination, installHint, onCopy, onBack, onToast, children }: Props = $props();
   let back: HTMLButtonElement;
   onMount(() => back.focus({ preventScroll: true }));
 
@@ -64,7 +65,7 @@
           {#if project.iconUrl}<img class="mod-ico" src={project.iconUrl} alt="" onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
           <span>{project.title.slice(0, 1).toUpperCase()}</span>
         </div>
-        <div class="identity"><h1>{project.title}</h1>{#if project.author}<p>{project.author}</p>{/if}</div>
+        <div class="identity"><h1 data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={onCopy}>{project.title}</h1>{#if project.author}<p>{project.author}</p>{/if}</div>
         <div class="install">
           <div class="actions">{@render children()}</div>
           {#if installHint || destination}<span>{installHint || destination}</span>{/if}

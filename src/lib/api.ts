@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { PackLink } from './packDrop';
 import { version as packageVersion } from '../../package.json';
 import type {
   Account,
@@ -251,11 +252,34 @@ export const api = {
     }),
   getInstanceLogs: (instanceId: string) =>
     call<string>('get_instance_logs', { instanceId }, () => ''),
-  importModpack: (archivePath: string, customName?: string | null) =>
+  importModpack: (archivePath: string, customName?: string | null, report?: OnCatalogProgress) =>
     call<ImportReport>('import_modpack_cmd', {
       archivePath,
       customName: customName ?? null,
+      onProgress: catalogChannel(report),
     }),
+  resolvePackLink: (link: PackLink) => call<{ projectId: string; versionId: string | null }>('resolve_pack_link', link),
+  installDroppedFile: async (file: File, instanceId: string | null, report: OnCatalogProgress) => {
+    const token = await call<string>('begin_dropped_file', { name: file.name, size: file.size });
+    try {
+      const chunkSize = 1024 * 1024;
+      let lastUpdate = 0;
+      report({ kind: 'staging', file: file.name, copied: 0, total: file.size });
+      for (let i = 0; i < file.size; i += chunkSize) {
+        const bytes = await file.slice(i, i + chunkSize).arrayBuffer();
+        await invoke('append_dropped_file', bytes, { headers: { 'x-drop-token': token } });
+        const copied = i + bytes.byteLength, now = performance.now();
+        if (copied === file.size || now - lastUpdate > 150) {
+          report({ kind: 'staging', file: file.name, copied, total: file.size });
+          lastUpdate = now;
+        }
+      }
+      return await call<{ kind: 'pack'; result: ImportReport } | { kind: 'pending'; result: CollectPendingResp }>(
+        'install_dropped_file', { token, instanceId, onProgress: catalogChannel(report) });
+    } finally {
+      await call<void>('discard_dropped_file', { token }).catch(() => {});
+    }
+  },
   installModpack: (params: {
     source?: CatalogSource;
     projectId: string;
@@ -317,6 +341,7 @@ export const api = {
       },
       () => ({ hits: [], totalHits: 0 })
     ),
+  findModrinthProjectByHash: (sha1: string) => call<string | null>('find_modrinth_project_by_hash', { sha1 }),
   getCatalogDescription: (reference: CatalogDescriptionRef) =>
     call<string | null>('get_catalog_description', reference),
   getCatalogVersions: (
@@ -412,8 +437,6 @@ export const api = {
     call<CollectPendingResp>('collect_pending_cf_from_downloads_cmd', { instanceId, recentHashesOnly }),
   collectAllPendingCfFromDownloads: (recentHashesOnly = true) =>
     call<PendingInstanceUpdate[]>('collect_all_pending_cf_from_downloads_cmd', { recentHashesOnly }, () => []),
-  importDroppedCfFiles: (instanceId: string, paths: string[]) =>
-    call<CollectPendingResp>('import_dropped_cf_files_cmd', { instanceId, paths }),
   openCfWebviewDownloader: (instanceId: string, startFileId?: number | null) =>
     call<void>('open_cf_webview_downloader', { instanceId, startFileId: startFileId ?? null }),
   dismissPendingCfFiles: (instanceId: string) =>

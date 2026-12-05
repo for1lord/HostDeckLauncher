@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CatalogDownload, CatalogDownloads } from '../lib/catalogDownloads.svelte';
+  import { unfinished, type CatalogDownload, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import { ICONS } from '../lib/icons';
 
   let { downloads }: { downloads: CatalogDownloads } = $props();
@@ -14,6 +14,7 @@
 
   interface Status { label: string; detail?: string; amount?: string; percent?: number }
   function describe({ state }: CatalogDownload): Status {
+    if (state.kind === 'queued') return { label: 'В очереди' };
     if (state.kind !== 'active') {
       const labels = { installed: 'Установлено', warning: 'С предупреждениями', error: 'Ошибка' };
       return { label: labels[state.kind], detail: state.detail };
@@ -21,6 +22,8 @@
     const t = state.transfer;
     if (!t) return { label: 'Подготовка' };
     switch (t.kind) {
+      case 'staging': return { label: 'Чтение файла', detail: t.file, amount: `${bytes(t.copied)} из ${bytes(t.total)}`,
+        percent: t.total ? Math.floor(t.copied / t.total * 100) : undefined };
       case 'dependency': return { label: 'Подбор зависимости', detail: t.project };
       case 'importing': return { label: 'Установка сборки' };
       case 'packFiles': return { label: 'Установка сборки', detail: `Обработано файлов: ${t.processed} из ${t.total}`,
@@ -40,7 +43,7 @@
 <section class="downloads" aria-labelledby="catalog-downloads-title">
   <div class="heading">
     <h3 id="catalog-downloads-title"><span aria-hidden="true">{@html ICONS.download}</span> Загрузки</h3>
-    {#if downloads.entries.some((entry) => entry.state.kind !== 'active')}
+    {#if downloads.entries.some(entry => !unfinished(entry))}
       <button type="button" class="clear" aria-label="Очистить завершённые загрузки" onclick={() => downloads.clearFinished()}>Очистить</button>
     {/if}
   </div>
@@ -52,8 +55,11 @@
         {@const status = describe(entry)}
         <li data-state={entry.state.kind}>
           <strong>{entry.title}{entry.version ? ` · ${entry.version}` : ''}</strong>
-          <div class="meta">{entry.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} · {entry.destination}</div>
+          <div class="meta">{entry.source === 'local' ? 'Локальный файл' : entry.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} · {entry.destination}</div>
           <div class="status"><span aria-live="polite">{status.label}</span>
+            {#if entry.state.kind === 'queued'}
+              <button type="button" class="clear" aria-label={`Убрать из очереди: ${entry.title}`} onclick={() => downloads.cancelWaiting(entry.id)}>Убрать</button>
+            {/if}
             {#if status.percent !== undefined}<span class="tnum">{status.percent}%</span>{/if}
           </div>
           {#if status.percent !== undefined}

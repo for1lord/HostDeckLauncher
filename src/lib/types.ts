@@ -275,6 +275,7 @@ export interface CatalogVersion {
 // Messages belong to the IPC channel of a single catalog install. File totals
 // are response-body bytes (null for unknown length); pack totals count files.
 export type CatalogTransfer =
+  | { kind: 'staging'; file: string; copied: number; total: number }
   | { kind: 'file'; file: string; stage: 'checking' | 'saving' }
   | { kind: 'file'; file: string; stage: 'downloading'; received: number; total: number | null }
   | { kind: 'dependency'; project: string }
