@@ -25,6 +25,7 @@
       case 'staging': return { label: 'Чтение файла', detail: t.file, amount: `${bytes(t.copied)} из ${bytes(t.total)}`,
         percent: t.total ? Math.floor(t.copied / t.total * 100) : undefined };
       case 'dependency': return { label: 'Подбор зависимости', detail: t.project };
+      case 'serverSetup': return { label: 'Укажите версию и загрузчик сервера' };
       case 'importing': return { label: 'Установка сборки' };
       case 'packFiles': return { label: 'Установка сборки', detail: `Обработано файлов: ${t.processed} из ${t.total}`,
         percent: t.total > 0 ? Math.floor(t.processed / t.total * 100) : undefined };

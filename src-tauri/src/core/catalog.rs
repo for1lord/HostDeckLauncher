@@ -1132,10 +1132,7 @@ pub async fn get_curseforge_versions(
         .parse()
         .map_err(|_| format!("Некорректный ID проекта CurseForge: {mod_id}"))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = catalog_client()?;
 
     let mut qp: Vec<(&str, String)> = vec![("pageSize", "50".to_owned())];
     if let Some(v) = mc_ver.map(str::trim).filter(|s| !s.is_empty()) {
@@ -1184,6 +1181,15 @@ pub async fn get_curseforge_file(
     mod_id: &str,
     file_id: &str,
 ) -> Result<CatalogVersion, String> {
+    let data = get_curseforge_file_data(api_key, mod_id, file_id).await?;
+    parse_cf_file(&data).ok_or_else(|| "Файл CurseForge не найден".to_owned())
+}
+
+pub(crate) async fn get_curseforge_file_data(
+    api_key: &str,
+    mod_id: &str,
+    file_id: &str,
+) -> Result<Value, String> {
     let key = require_cf_key(api_key)?;
     let mid: u64 = mod_id
         .trim()
@@ -1194,11 +1200,7 @@ pub async fn get_curseforge_file(
         .parse()
         .map_err(|_| format!("Некорректный ID файла CurseForge: {file_id}"))?;
 
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
-
+    let client = catalog_client()?;
     let raw_resp = client
         .get(format!("{CURSEFORGE_API_BASE}/mods/{mid}/files/{fid}"))
         .header("x-api-key", key)
@@ -1211,7 +1213,11 @@ pub async fn get_curseforge_file(
         .await
         .map_err(|e| format!("CurseForge file JSON: {e}"))?;
 
-    parse_cf_file(&resp["data"]).ok_or_else(|| "Файл CurseForge не найден".to_owned())
+    let data = resp
+        .get("data")
+        .filter(|f| f["id"].as_u64() == Some(fid) && f["modId"].as_u64() == Some(mid))
+        .ok_or("Ответ CurseForge не соответствует выбранному файлу сборки")?;
+    Ok(data.clone())
 }
 
 pub async fn install_curseforge_item(

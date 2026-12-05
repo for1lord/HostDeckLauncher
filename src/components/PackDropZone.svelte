@@ -32,7 +32,7 @@
 {#if hovering}
   <div class="drop-zone" role="status"><div><strong>Отпустите сборку для импорта</strong>
     <p>Файл .mrpack, ZIP-сборка или ссылка на сборку Modrinth / CurseForge</p>
-    <small>Сборка создаст новый профиль. Ожидаемые файлы CurseForge попадут в выбранный профиль.</small>
+    <small>После перетаскивания выберите: профиль одиночной игры или новый сервер.</small>
   </div></div>
 {/if}
 

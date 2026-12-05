@@ -1,5 +1,6 @@
 pub mod core;
 pub mod models;
+mod server_import;
 
 use crate::core::auth::{
     make_offline_account, now_unix, open_live_webview_login, poll_azure_device_code,
@@ -892,6 +893,7 @@ async fn install_dropped_file(
     slot: State<'_, core::drop_files::DropSlot>,
     token: String,
     instance_id: Option<String>,
+    pending_only: Option<bool>,
 ) -> Result<DropResult, String> {
     let file = slot.take(&token)?; // TempDir stays alive through import; all exits clean up.
     let ext = file
@@ -901,6 +903,7 @@ async fn install_dropped_file(
         .unwrap_or("")
         .to_ascii_lowercase();
     let format = match ext.as_str() {
+        _ if pending_only == Some(true) => Ok(None),
         "mrpack" => pack_archive::required(&file.path).map(Some),
         "zip" => pack_archive::detect(&file.path),
         _ => Ok(None),
@@ -923,7 +926,13 @@ async fn install_dropped_file(
         }
     }
     Err(format.err().unwrap_or_else(|| {
-        "Это не сборка Modrinth, CurseForge или Prism и не ожидаемый файл CurseForge".into()
+        if pending_only == Some(true) {
+            "Этот файл не ожидается выбранным профилем CurseForge".into()
+        } else if ext == "zip" {
+            "В ZIP нет клиентского манифеста Modrinth, CurseForge или Prism. Если это Server Pack, перетащите его снова и выберите «Новый сервер».".into()
+        } else {
+            "Это не сборка Modrinth, CurseForge или Prism и не ожидаемый файл CurseForge".into()
+        }
     }))
 }
 
@@ -2060,6 +2069,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(app_state)
         .manage(core::drop_files::DropSlot::default())
+        .manage(core::server_pack::Slot::default())
         .setup(move |app| {
             *app_handle_for_setup.lock().unwrap() = Some(app.handle().clone());
             apply_ui_scale(app.handle(), initial_scale);
@@ -2208,6 +2218,10 @@ pub fn run() {
             begin_dropped_file,
             append_dropped_file,
             install_dropped_file,
+            server_import::prepare_dropped_server_pack,
+            server_import::prepare_catalog_server_pack,
+            server_import::create_server_from_pack,
+            server_import::discard_server_pack,
             install_repair_jar,
             discard_dropped_file,
             install_modpack_from_catalog,

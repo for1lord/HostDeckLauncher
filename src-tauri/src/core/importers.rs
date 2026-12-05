@@ -8,10 +8,10 @@ use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::java::emit_progress;
 use crate::core::mc_meta::download_file_verified;
-use crate::core::pack_archive::{extract_files, new_profile, safe_rel_path, PackFormat};
+use crate::core::pack_archive::{extract_files, new_profile, safe_rel_path, MrpackIndex, PackFormat};
 use crate::models::{CatalogProvider, Instance, LoaderKind};
 use futures_util::stream::{self, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -21,29 +21,6 @@ use uuid::Uuid;
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MrpackIndex {
-    name: Option<String>,
-    dependencies: std::collections::HashMap<String, String>,
-    files: Vec<MrpackFile>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MrpackFile {
-    path: String,
-    hashes: std::collections::HashMap<String, String>,
-    downloads: Vec<String>,
-    env: Option<MrpackEnv>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MrpackEnv {
-    client: Option<String>,
-    server: Option<String>,
-}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,29 +85,9 @@ async fn import_mrpack(
     let f = File::open(mrpack_path).map_err(|e| e.to_string())?;
     let mut za = ZipArchive::new(f).map_err(|e| e.to_string())?;
 
-    let mut idx_str = String::new();
-    za.by_name("modrinth.index.json")
-        .map_err(|_| "Нет modrinth.index.json")?
-        .read_to_string(&mut idx_str)
-        .map_err(|e| e.to_string())?;
-    let idx: MrpackIndex = serde_json::from_str(&idx_str).map_err(|e| format!("Ошибка JSON mrpack: {e}"))?;
-
-    let mc_ver = idx
-        .dependencies
-        .get("minecraft")
-        .cloned()
-        .ok_or("В сборке не указана версия minecraft")?;
-    let (loader, loader_ver) = if let Some(v) = idx.dependencies.get("fabric-loader") {
-        (LoaderKind::Fabric, Some(v.clone()))
-    } else if let Some(v) = idx.dependencies.get("quilt-loader") {
-        (LoaderKind::Quilt, Some(v.clone()))
-    } else if let Some(v) = idx.dependencies.get("neoforge") {
-        (LoaderKind::NeoForge, Some(v.clone()))
-    } else if let Some(v) = idx.dependencies.get("forge") {
-        (LoaderKind::Forge, Some(v.clone()))
-    } else {
-        (LoaderKind::Vanilla, None)
-    };
+    let idx = MrpackIndex::read(&mut za)?;
+    let mc_ver = idx.dependencies.get("minecraft").cloned().ok_or("В сборке не указана версия Minecraft")?;
+    let (loader, loader_ver) = idx.loader();
 
     let inst_name = custom_name
         .filter(|s| !s.trim().is_empty())

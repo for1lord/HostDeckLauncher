@@ -190,9 +190,20 @@ pub async fn download_file_with_progress(
     url: &str,
     dest: &Path,
     expected_sha1: Option<&str>,
+    progress: impl FnMut(FileProgress),
+) -> Result<(), String> {
+    download_bounded(client, url, dest, expected_sha1, u64::MAX, progress).await
+}
+
+pub async fn download_bounded(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    limit: u64,
     mut progress: impl FnMut(FileProgress),
 ) -> Result<(), String> {
-    if dest.is_file() {
+    if dest.is_file() && fs::metadata(dest).is_ok_and(|m| m.len() <= limit) {
         progress(FileProgress::Checking);
         if let Some(want) = expected_sha1 {
             if let Ok(got) = sha1_file(dest) {
@@ -205,9 +216,15 @@ pub async fn download_file_with_progress(
         }
     }
 
-    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-    progress(FileProgress::Downloading { received: 0, total: None });
+    progress(FileProgress::Downloading {
+        received: 0,
+        total: None,
+    });
     let mut response = client
         .get(url)
         .send()
@@ -216,16 +233,23 @@ pub async fn download_file_with_progress(
         .error_for_status()
         .map_err(|e| format!("HTTP {url}: {e}"))?;
     let total = response.content_length();
+    if total.is_some_and(|n| n > limit) {
+        return Err("Файл превышает допустимый размер".into());
+    }
     let mut received = 0;
     progress(FileProgress::Downloading { received, total });
 
     // Stream to a private sibling of the destination. An interrupted transfer or
     // a failed verification drops the temporary file, never a previously installed file.
-    let mut tmp = NamedTempFile::new_in(parent).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    let mut tmp =
+        NamedTempFile::new_in(parent).map_err(|e| format!("create {}: {e}", dest.display()))?;
     {
         let mut out = BufWriter::new(tmp.as_file_mut());
         let mut last_update = Instant::now();
         while let Some(chunk) = response.chunk().await.map_err(|e| format!("read {url}: {e}"))? {
+            if chunk.len() as u64 > limit - received {
+                return Err("Файл превышает допустимый размер".into());
+            }
             out.write_all(&chunk).map_err(|e| format!("write: {e}"))?;
             let first_chunk = received == 0;
             received += chunk.len() as u64;
@@ -247,7 +271,8 @@ pub async fn download_file_with_progress(
         }
     }
     progress(FileProgress::Saving);
-    tmp.persist(dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
+    tmp.persist(dest)
+        .map_err(|e| format!("rename {}: {e}", dest.display()))?;
     Ok(())
 }
 
@@ -701,6 +726,20 @@ mod download_tests {
             download_file_with_progress(&client, "not a URL", &dest, Some(TEST_SHA1), |e| events.push(e))
                 .await.unwrap();
             assert!(matches!(events.as_slice(), [FileProgress::Checking]));
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_pack_download_rejects_both_known_and_streamed_oversize_files() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mod.jar");
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n",
+        ] {
+            assert!(download_bounded(&client, &serve(reply).await, &dest, None, 3, |_| {}).await.is_err());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         }
     }
 

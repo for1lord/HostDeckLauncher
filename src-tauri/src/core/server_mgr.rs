@@ -136,15 +136,10 @@ impl ServerManager {
         let _ = save_json_atomic(&dirs.servers_file, &*list);
     }
 
-    pub fn next_free_port(&self, preferred: u16) -> u16 {
-        let list = self.servers.lock().unwrap();
-        let used: std::collections::HashSet<u16> = list.iter().map(|s| s.port).collect();
-        for p in preferred..preferred.saturating_add(40) {
-            if !used.contains(&p) && TcpListener::bind(("127.0.0.1", p)).is_ok() {
-                return p;
-            }
-        }
-        preferred
+    // Pick and assign the port under the same registry lock for all new servers.
+    fn next_free_port(list: &[ServerEntry], preferred: u16) -> Option<u16> {
+        (preferred..=u16::MAX)
+            .find(|p| !list.iter().any(|s| s.port == *p) && TcpListener::bind(("127.0.0.1", *p)).is_ok())
     }
 
     pub fn create_server(
@@ -158,10 +153,30 @@ impl ServerManager {
         cpu_limit: u32,
         linked_instance_id: Option<String>,
     ) -> ServerEntry {
-        let chosen_port = port.unwrap_or_else(|| self.next_free_port(25565));
         let mut list = self.servers.lock().unwrap();
+        let chosen_port = port.or_else(|| Self::next_free_port(&list, 25565)).unwrap_or(25565);
         let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = fs::remove_file(dirs.logs.join(format!("srv-{id}.log"))); // May belong to a previous session.
+        let mut entry = Self::new_entry(id, name, core, mc_version, chosen_port, ram_gb, cpu_limit, linked_instance_id);
+        let srv_dir = dirs.server_dir(id);
+        let _ = fs::create_dir_all(&srv_dir);
+        write_server_properties(&srv_dir, &entry);
+        refresh_backups(dirs, &mut entry);
+        list.push(entry.clone());
+        let _ = save_json_atomic(&dirs.servers_file, &*list);
+        entry
+    }
+
+    fn new_entry(
+        id: u32,
+        name: String,
+        core: String,
+        mc_version: String,
+        chosen_port: u16,
+        ram_gb: f64,
+        cpu_limit: u32,
+        linked_instance_id: Option<String>,
+    ) -> ServerEntry {
         let mut sw = HashMap::new();
         sw.insert("onlineMode".into(), false);
         sw.insert("whitelist".into(), false);
@@ -169,9 +184,13 @@ impl ServerManager {
         sw.insert("commandBlocks".into(), false);
         sw.insert("flight".into(), false);
 
-        let mut entry = ServerEntry {
+        ServerEntry {
             id,
-            name: if name.trim().is_empty() { format!("Minecraft Server #{id}") } else { name },
+            name: if name.trim().is_empty() {
+                format!("Minecraft Server #{id}")
+            } else {
+                name
+            },
             core: core.to_lowercase(),
             mc_version,
             loader_version: None,
@@ -206,14 +225,64 @@ impl ServerManager {
             cpu_limit_applied: None,
             cpu_limit_check: None,
             jvm_args: String::new(),
+        }
+    }
+
+    /// Publish a fully staged pack. Reserve a fresh directory (even an orphaned
+    /// directory from an older session is not ours). Readers see the new entry
+    /// only after both the files and the registry have been saved successfully.
+    pub fn publish_server_pack(
+        &self,
+        dirs: &AppDirs,
+        pack: super::server_pack::Prepared,
+        choice: super::server_pack::Versions,
+        ram_mb: u32,
+        cpu_limit: u32,
+    ) -> Result<ServerEntry, String> {
+        let (core, mc, loader) = pack.info.versions.confirmed(choice)?;
+        let mut list = self.servers.lock().unwrap();
+        let port = Self::next_free_port(&list, 25565).ok_or("Нет свободного порта для сервера")?;
+        let (id, dest) = loop {
+            let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
+            let dest = dirs.server_dir(id);
+            if dirs.server_backup_dir(id).exists() {
+                continue;
+            }
+            match fs::create_dir(&dest) {
+                Ok(()) => break (id, dest),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
         };
-        let srv_dir = dirs.server_dir(id);
-        let _ = fs::create_dir_all(&srv_dir);
-        write_server_properties(&srv_dir, &entry);
-        refresh_backups(dirs, &mut entry);
-        list.push(entry.clone());
-        let _ = save_json_atomic(&dirs.servers_file, &*list);
-        entry
+        let mut entry = Self::new_entry(
+            id,
+            pack.info.name,
+            core,
+            mc,
+            port,
+            f64::from(ram_mb) / 1024.0,
+            cpu_limit,
+            None,
+        );
+        entry.loader_version = loader;
+        let result = (|| {
+            for file in fs::read_dir(pack.dir.path()).map_err(|e| e.to_string())? {
+                let file = file.map_err(|e| e.to_string())?;
+                fs::rename(file.path(), dest.join(file.file_name())).map_err(|e| e.to_string())?;
+            }
+            try_write_server_properties(&dest, &entry).map_err(|e| e.to_string())?;
+            list.push(entry.clone());
+            if let Err(e) = save_json_atomic(&dirs.servers_file, &*list) {
+                list.pop();
+                return Err(e);
+            }
+            let _ = fs::remove_file(dirs.logs.join(format!("srv-{id}.log")));
+            Ok(entry)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dest);
+        }
+        result
     }
 
     pub async fn install_core(
@@ -227,6 +296,11 @@ impl ServerManager {
         eula: bool,
     ) -> Result<ServerEntry, String> {
         let op = self.reserve_stopped(sid)?;
+        let srv = self.server(sid)?;
+        // A pack can pin a loader before its core has been installed.
+        let loader = loader.or_else(|| srv.loader_version.as_deref().filter(|_| {
+            srv.core == core && srv.mc_version == mc && matches!(inspect(&dirs.server_dir(sid), &srv), CoreStatus::Missing)
+        }));
         self.install_reserved(&op, app, dirs, core, mc, loader, eula)
             .await
     }
@@ -970,7 +1044,11 @@ fn java_prop_unescape(val: &str) -> String {
 }
 
 pub fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
-    let _ = fs::create_dir_all(srv_dir);
+    let _ = try_write_server_properties(srv_dir, s);
+}
+
+fn try_write_server_properties(srv_dir: &Path, s: &ServerEntry) -> std::io::Result<()> {
+    fs::create_dir_all(srv_dir)?;
     let path = srv_dir.join("server.properties");
     let mut lines: Vec<String> = fs::read_to_string(&path)
         .unwrap_or_default()
@@ -1014,7 +1092,7 @@ pub fn write_server_properties(srv_dir: &Path, s: &ServerEntry) {
             lines.push(format!("{k}={v}"));
         }
     }
-    let _ = fs::write(path, lines.join("\n") + "\n");
+    fs::write(path, lines.join("\n") + "\n")
 }
 
 pub fn read_server_properties_map(srv_dir: &Path, s: &ServerEntry) -> HashMap<String, String> {
