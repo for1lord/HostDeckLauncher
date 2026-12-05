@@ -3,6 +3,7 @@
   import { coreNames, serverStatusLabel } from '../lib/serverStatus';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
+  import { isModLoader } from '../lib/catalogBrowse';
   import { ICONS } from '../lib/icons';
   import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
@@ -36,6 +37,8 @@
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
     installingCore: boolean;
+    creatingClient: boolean;
+    onCreateClient: (serverId: number) => void;
     onInstallCore: (id: number, core: string, mc: string, eula: boolean) => Promise<void>;
     onDeleted: (id: number) => void;
     onOpenCatalogForServer: (projectType: string) => void;
@@ -59,6 +62,8 @@
     onClearLogs,
     onRefreshServer,
     installingCore,
+    creatingClient,
+    onCreateClient,
     onInstallCore,
     onDeleted,
     onOpenCatalogForServer,
@@ -86,6 +91,9 @@
   let inspectError = $derived(currentInspection?.error ?? '');
   let actualCore = $derived(coreStatus?.state === 'detected' || coreStatus?.state === 'mismatch' ? coreStatus.core : null);
   let catalogBlocked = $derived(installingCore || !coreStatus || coreStatus.state === 'mismatch' || coreStatus.state === 'invalid');
+  let moddedClient = $derived(isModLoader(actualCore?.name ?? server?.core ?? ''));
+  let needsLoaderPin = $derived(moddedClient && !(actualCore?.loaderVersion || server?.loaderVersion));
+  let serverBusy = $derived(installingCore || creatingClient);
   let saving = $state(false);
   let toggling = $state(false);
   let restarting = $state(false);
@@ -232,7 +240,7 @@
 
   async function toggleRun() {
     const srv = server;
-    if (!srv || installingCore || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
+    if (!srv || serverBusy || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
     if (srv.status === 'stopped' && !coreAllowsStart()) return;
     toggling = true;
     try {
@@ -266,7 +274,7 @@
 
   async function restartServer() {
     const srv = server;
-    if (!srv || installingCore || restarting || toggling || srv.status !== 'running') return;
+    if (!srv || serverBusy || restarting || toggling || srv.status !== 'running') return;
     if (!coreAllowsStart()) return;
     restarting = true;
     try {
@@ -318,7 +326,7 @@
 
   async function installCore() {
     const id = server?.id;
-    if (id === undefined || server?.status !== 'stopped' || installingCore || toggling || restarting) return;
+    if (id === undefined || server?.status !== 'stopped' || serverBusy || toggling || restarting) return;
     await onInstallCore(id, coreChoice, coreMc.trim(), acceptEula);
   }
 
@@ -435,7 +443,7 @@
         <div class="card">
           <header class="card-header">
             <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
-            <button type="button" class="btn-secondary mini" disabled={backingUp || installingCore} onclick={makeBackup}>
+            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup}>
               {@html ICONS.download}
               <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
             </button>
@@ -534,7 +542,7 @@
           <button
             type="button"
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
-            disabled={installingCore || toggling || restarting || !['stopped', 'running'].includes(server.status)}
+            disabled={serverBusy || toggling || restarting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
           >
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
@@ -542,7 +550,7 @@
           </button>
 
           {#if server.status === 'running'}
-            <button type="button" class="btn-secondary" disabled={installingCore || toggling || restarting} onclick={restartServer}>
+            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting} onclick={restartServer}>
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
             </button>
@@ -553,7 +561,7 @@
           <button
             type="button"
             class="btn-danger"
-            disabled={installingCore}
+            disabled={serverBusy}
             onclick={removeServer}
             data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить сервер и его файлы'}
             aria-label="Удалить сервер"
@@ -562,6 +570,27 @@
             {#if confirmDelete}
               <span>Точно удалить?</span>
             {/if}
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Клиент для этого сервера</h3>
+        <div class="companion-strip">
+          <div class="hint" style="flex:1 1 280px">
+            {#if installingCore}Дождитесь окончания установки ядра.
+            {:else if coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'}Проверьте файл запуска ядра перед созданием клиента.
+            {:else if inspectError}Не удалось проверить ядро. Подробности — в разделе «Выбор ядра» ниже.
+            {:else if !coreStatus}Проверка файла запуска…
+            {:else if needsLoaderPin}Для клиента нужна точная версия загрузчика. Установите ядро сервера.
+            {:else if moddedClient}Отдельный профиль с версиями модов из папки этого сервера. Моды, которых нет на сервере, можно добавить в профиль вручную.
+            {:else}Отдельный профиль Vanilla той же версии Minecraft. Серверные плагины клиенту не нужны.
+            {/if}
+          </div>
+          <button type="button" class="btn-secondary" disabled={creatingClient || backingUp || catalogBlocked || needsLoaderPin || toggling || restarting}
+            onclick={() => server && onCreateClient(server.id)}>
+            {@html ICONS.sync}
+            <span>{creatingClient ? 'Создание клиента…' : 'Создать клиент из сборки'}</span>
           </button>
         </div>
       </div>
@@ -693,7 +722,7 @@
             <button
               type="button"
               class="btn-secondary"
-              disabled={installingCore || backingUp || toggling || restarting || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
+              disabled={serverBusy || backingUp || toggling || restarting || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
               data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Скачивает выбранное ядро и обновляет команду запуска'}
               onclick={installCore}
             >

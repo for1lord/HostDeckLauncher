@@ -38,6 +38,7 @@
   let loaded = $state(false);
   let activeView = $state<NavView>('instances');
   let installingCoreIds = $state<number[]>([]);
+  let creatingClientIds = $state<number[]>([]);
   let serverSubTab = $state<ServerTab>('overview');
   let configuringCatalogKey = $state(false);
   let catalogProjectType = $state('mod');
@@ -142,6 +143,8 @@
       ? servers.find((s) => s.id === activeInstance.companionServerId) ?? null
       : null
   );
+  // A snapshot can share its source's invitation without becoming a sync target.
+  let inviteServer = $derived(companionServer ?? servers.find(s => s.id === activeInstance?.sourceServerId) ?? null);
   let runningInstances = $derived(instances.filter((i) => i.status === 'running').length);
   let runningServers = $derived(servers.filter((s) => s.status === 'running').length);
 
@@ -203,6 +206,20 @@
       addToast(String(err), 'err');
     } finally {
       installingCoreIds = installingCoreIds.filter((sid) => sid !== id);
+    }
+  }
+
+  async function createClientFromServer(id: number) {
+    if (creatingClientIds.includes(id)) return;
+    creatingClientIds = [...creatingClientIds, id];
+    try {
+      const { instance, copiedMods, skippedServerMods } = await api.createClientFromServer(id);
+      addPack(instance, activeView === 'servers' && activeServer?.id === id && serverSubTab === 'overview');
+      addToast(`Создан профиль «${instance.name}». Модов скопировано: ${copiedMods}; пропущено серверных: ${skippedServerMods}.`, 'ok');
+    } catch (err) {
+      addToast(`Не удалось создать клиент из S${id}: ${err}`, 'err');
+    } finally {
+      creatingClientIds = creatingClientIds.filter(sid => sid !== id);
     }
   }
 
@@ -593,7 +610,8 @@
         dragHovering={dragOverWindow}
         {companionServer}
         {network}
-        companionWanOpen={wanOpenFor(companionServer)}
+        {inviteServer}
+        inviteWanOpen={wanOpenFor(inviteServer)}
         {javas}
         logs={activeInstance ? (instanceLogs[activeInstance.id] ?? '') : ''}
         onClearLogs={() => {
@@ -653,6 +671,8 @@
         onRefreshServer={refreshServer}
         installingCore={activeServer !== null && installingCoreIds.includes(activeServer.id)}
         onInstallCore={installCore}
+        creatingClient={activeServer !== null && creatingClientIds.includes(activeServer.id)}
+        onCreateClient={createClientFromServer}
         onDeleted={(id) => {
           servers = servers.filter((s) => s.id !== id);
           if (selectedServerId === id) selectedServerId = servers[0]?.id ?? null;

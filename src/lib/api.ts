@@ -14,6 +14,7 @@ import type {
   CatalogSource,
   CatalogTransfer,
   CatalogVersion,
+  ClientSnapshot,
   CollectPendingResp,
   CompanionSyncResp,
   CrashDiagnosis,
@@ -553,6 +554,8 @@ export const api = {
       loaderVersion,
       eula,
     }),
+  createClientFromServer: (serverId: number) =>
+    call<ClientSnapshot>('create_client_from_server_cmd', { serverId }),
   syncCompanionServer: (instanceId: string) =>
     call<CompanionSyncResp>('sync_companion_server_cmd', { instanceId }),
   startServer: (serverId: number) => call<void>('start_server_cmd', { serverId }),

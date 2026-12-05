@@ -10,6 +10,18 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const SMALL_FILE_THRESHOLD: u64 = 16 * 1024 * 1024;
 
+// On Windows junctions and other reparse points can redirect traversal too.
+pub(super) fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
 pub fn sha1_file(path: &Path) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("open failed: {e}"))?;
     let mut r = BufReader::with_capacity(64 * 1024, f);

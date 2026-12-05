@@ -181,6 +181,7 @@ async fn import_mrpack(
             cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
+            source_server_id: None,
             companion_mod_enabled: false,
             status: "stopped".to_owned(),
             last_played: None,
@@ -441,9 +442,19 @@ pub fn export_instance_mrpack_with_server(
     zw.write_all(serde_json::to_string_pretty(&index_json).unwrap().as_bytes())
         .map_err(|e| e.to_string())?;
 
-    for folder in ["mods", "config", "resourcepacks", "shaderpacks"] {
-        let root = mc_dir.join(folder);
-        if !root.is_dir() {
+    let resources: &[&str] = if inst.source_server_id.is_some() {
+        super::pack_archive::CLIENT_RESOURCE_TREES
+    } else {
+        &["resourcepacks"]
+    };
+    for folder in ["mods", "config", "shaderpacks"].into_iter().chain(resources.iter().copied()) {
+        // A snapshot can contain nested KubeJS directories. Never follow an
+        // intermediate link if the user has since changed their profile.
+        let mut root = mc_dir.clone();
+        if !Path::new(folder).iter().all(|part| {
+            root.push(part);
+            super::mod_repair::physical_directory(&root)
+        }) {
             continue;
         }
         for ent in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
@@ -465,7 +476,8 @@ pub fn export_instance_mrpack_with_server(
         let nbt = encode_servers_dat_nbt(srv_name, srv_ip);
         zw.start_file("overrides/servers.dat", opts).map_err(|e| e.to_string())?;
         zw.write_all(&nbt).map_err(|e| e.to_string())?;
-    } else if mc_dir.join("servers.dat").is_file() {
+    } else if inst.source_server_id.is_none() && mc_dir.join("servers.dat").is_file() {
+        // Preserve existing profile lists, but never export a snapshot's implicit localhost invitation.
         if let Ok(mut src) = File::open(mc_dir.join("servers.dat")) {
             if zw.start_file("overrides/servers.dat", opts).is_ok() {
                 let _ = std::io::copy(&mut src, &mut zw);
@@ -544,6 +556,7 @@ pub fn clone_instance(
         cpu_limit: src.cpu_limit,
         java_path: src.java_path.clone(),
         companion_server_id: None,
+        source_server_id: src.source_server_id,
         companion_mod_enabled: src.companion_mod_enabled,
         status: "stopped".to_owned(),
         last_played: None,
@@ -1013,6 +1026,7 @@ async fn import_curseforge_zip(
             cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
+            source_server_id: None,
             companion_mod_enabled: false,
             status: "stopped".to_owned(),
             last_played: None,
@@ -1161,6 +1175,7 @@ fn import_prism_zip(
             cpu_limit: default_cpu_limit.clamp(15, 100),
             java_path: None,
             companion_server_id: None,
+            source_server_id: None,
             companion_mod_enabled: false,
             status: "stopped".to_owned(),
             last_played: None,

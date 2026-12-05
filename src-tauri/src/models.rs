@@ -68,6 +68,9 @@ pub struct Instance {
     pub cpu_limit: u32,
     pub java_path: Option<String>,
     pub companion_server_id: Option<u32>,
+    /// Origin of a read-only pack snapshot, never a destination for companion sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_server_id: Option<u32>,
     pub companion_mod_enabled: bool,
     pub status: String, // "stopped" | "preparing" | "running"
     pub last_played: Option<i64>,

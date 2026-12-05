@@ -383,11 +383,24 @@ pub struct InstalledModMeta {
 }
 
 pub fn load_content_meta(root: &Path) -> HashMap<String, InstalledModMeta> {
-    let p = root.join(".hostdeck-mods.json");
-    match fs::read_to_string(p) {
-        Ok(txt) => serde_json::from_str(&txt).unwrap_or_default(),
-        Err(_) => HashMap::new(),
+    read_content_meta(root).unwrap_or_default()
+}
+
+/// Snapshotting must distinguish a missing record from an unreadable one: silently
+/// discarding a manual side override could put a server-only JAR in a client.
+pub(super) fn read_content_meta(root: &Path) -> Result<HashMap<String, InstalledModMeta>, String> {
+    const LIMIT: u64 = 16 << 20;
+    let path = root.join(".hostdeck-mods.json");
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        result => result.map_err(|e| e.to_string())?,
+    };
+    if !meta.is_file() || super::fs_ops::is_link(&meta) || meta.len() > LIMIT {
+        return Err("Недопустимый файл .hostdeck-mods.json".into());
     }
+    let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+    serde_json::from_reader(std::io::BufReader::new(file.take(LIMIT + 1)))
+        .map_err(|e| format!("Не прочитать .hostdeck-mods.json: {e}"))
 }
 
 pub fn save_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) {
@@ -395,7 +408,7 @@ pub fn save_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) 
 }
 
 // Replace the server's record, not the contents of a linked file in another profile.
-fn write_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) -> Result<(), String> {
+pub(super) fn write_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) -> Result<(), String> {
     use std::io::Write;
     let body = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
     let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;

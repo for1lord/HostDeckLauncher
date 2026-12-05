@@ -154,6 +154,9 @@ fn mrpack_plans_server_downloads_and_layers_server_overrides_independent_of_zip_
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].rel, Path::new("mods/server.jar"));
     assert_eq!(files[0].size, 42);
+    let sides = crate::core::catalog::load_content_meta(p.dir.path());
+    assert_eq!(sides.len(), 1);
+    assert_eq!(sides["server.jar"].client_side.as_deref(), Some("unsupported"));
     assert_eq!(p.info.files, 3);
     assert_eq!(
         fs::read(p.dir.path().join("config/test.json")).unwrap(),

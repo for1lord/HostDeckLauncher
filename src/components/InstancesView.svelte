@@ -30,7 +30,8 @@
     dragHovering?: boolean;
     companionServer: ServerEntry | null;
     network: NetworkInfo;
-    companionWanOpen?: boolean | null;
+    inviteServer: ServerEntry | null;
+    inviteWanOpen?: boolean | null;
     javas: JavaRuntime[];
     logs: string;
     onClearLogs: () => void;
@@ -51,7 +52,8 @@
     dragHovering = false,
     companionServer,
     network,
-    companionWanOpen = null,
+    inviteServer,
+    inviteWanOpen = null,
     javas,
     logs,
     onClearLogs,
@@ -187,7 +189,7 @@
 
   let otherInstances = $derived(allInstances.filter((x) => x.id !== instance?.id));
 
-  let friendAddrOptions = $derived(companionServer ? serverInvites(companionServer.port, network, companionWanOpen) : []);
+  let friendAddrOptions = $derived(inviteServer ? serverInvites(inviteServer.port, network, inviteWanOpen) : []);
 
   function formatPlayTime(sec: number): string {
     const m = Math.floor(sec / 60);
@@ -304,7 +306,7 @@
     if (!inst || inst.status !== 'stopped' || launching) return;
     launching = true;
     try {
-      if (autoUpdateMods) {
+      if (autoUpdateMods && inst.sourceServerId == null) {
         await autoUpdateModsBeforeLaunch({
           targetKind: 'instance',
           targetId: inst.id,
@@ -339,7 +341,7 @@
   function openFriendExport() {
     moreMenuOpen = false;
     friendModalOpen = true;
-    friendEmbedServer = Boolean(companionServer);
+    friendEmbedServer = Boolean(inviteServer);
     friendAddrChoice = friendAddrOptions[0]?.address ?? '';
   }
 
@@ -350,7 +352,7 @@
       const dest = await api.pickExportMrpack(instance.name);
       if (!dest) return;
       const addr = friendEmbedServer && friendAddrChoice.trim() ? friendAddrChoice.trim() : null;
-      const sname = companionServer?.name ?? instance.name;
+      const sname = inviteServer?.name ?? instance.name;
       const outPath = await api.exportModpack(instance.id, dest, sname, addr);
       friendModalOpen = false;
       onToast(addr ? `Пакет для друга сохранён (с servers.dat): ${outPath}` : `Сборка экспортирована: ${outPath}`, 'ok');
@@ -660,6 +662,9 @@
                 Minecraft {instance.mcVersion} • {instance.loader}
                 {#if instance.loaderVersion}
                   {instance.loaderVersion}
+                {/if}
+                {#if instance.sourceServerId != null}
+                  <div>Копия сборки S{instance.sourceServerId} · Моды не обновляются автоматически</div>
                 {/if}
               </div>
               <button
@@ -1164,7 +1169,7 @@
   <Modal label="Пакет для друга" onClose={() => (friendModalOpen = false)}>
       <h2>Экспорт «Пакет для друга» (.mrpack)</h2>
       <div class="sub">Собирает моды, конфиги, ресурспаки и шейдеры профиля «{instance.name}» в архив .mrpack</div>
-      {#if companionServer}
+      {#if inviteServer}
         <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer">
           <input type="checkbox" bind:checked={friendEmbedServer} />
           <span>Вшить адрес сервера в список серверов игры (servers.dat)</span>

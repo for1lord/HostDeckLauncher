@@ -1,9 +1,10 @@
 //! Import data into a *new*, stopped server. An author's Server Pack ZIP is a
 //! distribution directory, not necessarily a CurseForge client manifest. Never
 //! take its launch command, installer, EULA, network settings or saved world.
-use super::pack_archive::{safe_component, safe_rel_path, MrpackFile, MrpackIndex};
+use super::catalog::{write_content_meta, InstalledModMeta};
+use super::pack_archive::{safe_rel_path, MrpackFile, MrpackIndex};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,13 +37,7 @@ impl Versions {
             return Err("Для Vanilla не указывается версия загрузчика".into());
         }
         for value in self.mc_version.iter().chain(self.loader_version.iter()) {
-            if value.len() > 80
-                || !value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-                || !safe_component(value)
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
-            {
+            if !super::pack_archive::valid_version_id(value) {
                 return Err("Некорректная версия Minecraft или загрузчика".into());
             }
         }
@@ -82,6 +77,7 @@ pub struct Download {
     pub rel: PathBuf,
     pub sha1: String,
     pub size: u64,
+    client_unsupported: bool,
 }
 
 // Only a fully prepared private directory gets a short-lived confirmation token.
@@ -275,7 +271,7 @@ fn plan_downloads(members: &Members, entries: Vec<MrpackFile>) -> Result<Vec<Dow
     }
     let mut seen = HashSet::new();
     for f in entries {
-        if f.env.and_then(|e| e.server).as_deref() == Some("unsupported") {
+        if f.env.as_ref().and_then(|e| e.server.as_deref()) == Some("unsupported") {
             continue;
         }
         let rel = safe_rel_path(&f.path).ok_or("Недопустимый путь в модпаке")?;
@@ -305,7 +301,8 @@ fn plan_downloads(members: &Members, entries: Vec<MrpackFile>) -> Result<Vec<Dow
             .into_iter()
             .find(|s| s.starts_with("https://"))
             .ok_or_else(|| format!("Нет HTTPS-ссылки: {}", f.path))?;
-        downloads.push(Download { rel, url, sha1, size });
+        let client_unsupported = f.env.and_then(|e| e.client).as_deref() == Some("unsupported");
+        downloads.push(Download { rel, url, sha1, size, client_unsupported });
     }
     Ok(downloads)
 }
@@ -372,6 +369,21 @@ pub fn unpack(path: &Path, parent: &Path) -> Result<(Prepared, Vec<Download>), S
         if std::io::copy(&mut ent.take(m.size + 1), &mut out).map_err(|e| e.to_string())? != m.size {
             return Err("Размер файла в ZIP не совпадает с заявленным".into());
         }
+    }
+    // Keep explicit client exclusions on the server. Only indexed downloads
+    // carry this flag; an override at the same path is a different file.
+    let mut sides = HashMap::new();
+    for d in &downloads {
+        if d.client_unsupported && d.rel.parent() == Some(Path::new("mods")) {
+            let name = d.rel.file_name().unwrap().to_string_lossy().into_owned();
+            sides.insert(name, InstalledModMeta {
+                client_side: Some("unsupported".into()),
+                ..Default::default()
+            });
+        }
+    }
+    if !sides.is_empty() {
+        write_content_meta(dir.path(), &sides)?;
     }
     let token = dir.path().file_name().unwrap().to_string_lossy().into_owned();
     Ok((
