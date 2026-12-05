@@ -36,10 +36,11 @@ export async function copyProjectLink(event: MouseEvent, getLink: () => Link | P
     if (result instanceof Promise && typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard?.write === 'function') {
       // WebKit needs the clipboard write to begin during the contextmenu gesture,
       // even if resolving an installed file by hash takes several seconds.
-      const text = result.then(found);
       const type = 'text/plain';
-      const item = new ClipboardItem({ [type]: text.then(url => new Blob([url], { type })) });
-      await Promise.all([text, navigator.clipboard.write([item])]);
+      const payload = result.then(found).then(url => new Blob([url], { type }));
+      const item = new ClipboardItem({ [type]: payload });
+      // Observe the actual payload: the WebView may not read it until after a lookup miss.
+      await Promise.all([payload, navigator.clipboard.write([item])]);
     } else {
       const url = found(result instanceof Promise ? await result : result);
       await navigator.clipboard.writeText(url);

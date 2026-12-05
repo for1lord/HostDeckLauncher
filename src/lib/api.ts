@@ -1,5 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { ModRepair } from './missingMods';
 import type { PackLink } from './packDrop';
 import { version as packageVersion } from '../../package.json';
 import type {
@@ -156,6 +157,27 @@ function catalogChannel(handler?: OnCatalogProgress) {
   return handler && isTauriEnv() ? new Channel<CatalogTransfer>(handler) : null;
 }
 
+async function withDroppedFile<T>(file: File, report: OnCatalogProgress, finish: (token: string) => Promise<T>): Promise<T> {
+  const token = await call<string>('begin_dropped_file', { name: file.name, size: file.size });
+  try {
+    const chunkSize = 1024 * 1024;
+    let lastUpdate = 0;
+    report({ kind: 'staging', file: file.name, copied: 0, total: file.size });
+    for (let i = 0; i < file.size; i += chunkSize) {
+      const bytes = await file.slice(i, i + chunkSize).arrayBuffer();
+      await invoke('append_dropped_file', bytes, { headers: { 'x-drop-token': token } });
+      const copied = i + bytes.byteLength, now = performance.now();
+      if (copied === file.size || now - lastUpdate > 150) {
+        report({ kind: 'staging', file: file.name, copied, total: file.size });
+        lastUpdate = now;
+      }
+    }
+    return await finish(token);
+  } finally {
+    await call<void>('discard_dropped_file', { token }).catch(() => {});
+  }
+}
+
 export const api = {
   getBootstrap: () => call<BootstrapData>('get_bootstrap', undefined, previewBootstrap),
 
@@ -259,27 +281,13 @@ export const api = {
       onProgress: catalogChannel(report),
     }),
   resolvePackLink: (link: PackLink) => call<{ projectId: string; versionId: string | null }>('resolve_pack_link', link),
-  installDroppedFile: async (file: File, instanceId: string | null, report: OnCatalogProgress) => {
-    const token = await call<string>('begin_dropped_file', { name: file.name, size: file.size });
-    try {
-      const chunkSize = 1024 * 1024;
-      let lastUpdate = 0;
-      report({ kind: 'staging', file: file.name, copied: 0, total: file.size });
-      for (let i = 0; i < file.size; i += chunkSize) {
-        const bytes = await file.slice(i, i + chunkSize).arrayBuffer();
-        await invoke('append_dropped_file', bytes, { headers: { 'x-drop-token': token } });
-        const copied = i + bytes.byteLength, now = performance.now();
-        if (copied === file.size || now - lastUpdate > 150) {
-          report({ kind: 'staging', file: file.name, copied, total: file.size });
-          lastUpdate = now;
-        }
-      }
-      return await call<{ kind: 'pack'; result: ImportReport } | { kind: 'pending'; result: CollectPendingResp }>(
-        'install_dropped_file', { token, instanceId, onProgress: catalogChannel(report) });
-    } finally {
-      await call<void>('discard_dropped_file', { token }).catch(() => {});
-    }
-  },
+  installDroppedFile: (file: File, instanceId: string | null, report: OnCatalogProgress) =>
+    withDroppedFile(file, report, token => call<{ kind: 'pack'; result: ImportReport } | { kind: 'pending'; result: CollectPendingResp }>(
+      'install_dropped_file', { token, instanceId, onProgress: catalogChannel(report) })),
+  installRepairJar: (file: File, { target, missing }: ModRepair, report: OnCatalogProgress) =>
+    withDroppedFile(file, report, token => call<string>('install_repair_jar', {
+      token, serverId: target.id, loader: target.loader, mcVersion: target.mcVersion, requiredId: missing.id,
+    })),
   installModpack: (params: {
     source?: CatalogSource;
     projectId: string;
@@ -364,6 +372,7 @@ export const api = {
     targetId: string;
     projectId: string;
     projectType: string;
+    repairFor?: string;
     versionId?: string | null;
     loader?: string | null;
     mcVersion?: string | null;
@@ -371,6 +380,7 @@ export const api = {
     call<CatalogInstallReport>('install_catalog_item', {
       onProgress: catalogChannel(onProgress),
       source: params.source || 'modrinth',
+      ...(params.repairFor ? { repairFor: params.repairFor } : {}),
       targetKind: params.targetKind,
       targetId: params.targetId,
       projectId: params.projectId,
@@ -575,6 +585,7 @@ export async function subscribeEvents(handlers: {
   onLaunchError?: (err: string) => void;
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
+  onServerLogReset?: (id: number) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
   onServerNetProbe?: (ev: ServerNetProbeEvent) => void;
   onDiagSwitchView?: (view: string) => void;
@@ -612,6 +623,9 @@ export async function subscribeEvents(handlers: {
         handlers.onInstanceExit?.(e.payload)
       )
     );
+  }
+  if (handlers.onServerLogReset) {
+    unsubs.push(await listen<number>('server-log-reset', (e) => handlers.onServerLogReset?.(e.payload)));
   }
   if (handlers.onServerLog) {
     unsubs.push(

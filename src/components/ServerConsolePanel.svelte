@@ -1,13 +1,16 @@
 <script lang="ts">
+  import type { RepairActions } from '../lib/missingMods';
   import { serverStatusLabel } from '../lib/serverStatus';
   import { tick } from 'svelte';
   import { api } from '../lib/api';
   import type { ServerEntry } from '../lib/types';
+  import MissingModHelp from './MissingModHelp.svelte';
   import CrashBanner from './CrashBanner.svelte';
   import ServerCommandLine from './ServerCommandLine.svelte';
   import { hasPaperCommands } from '../lib/serverCommands';
 
   interface Props {
+    repairActions: RepairActions;
     server: ServerEntry;
     core: string;
     logs: string;
@@ -15,7 +18,7 @@
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { server, core, logs, onClearLogs, onToast }: Props = $props();
+  let { repairActions, server, core, logs, onClearLogs, onToast }: Props = $props();
 
   let searchQuery = $state('');
   let levelFilter = $state<'all' | 'warn' | 'players'>('all');
@@ -184,6 +187,8 @@
 
   <div style="padding:8px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-surface)">
     <CrashBanner kind="server" targetId={String(server.id)} {logs} {onToast} />
+    <MissingModHelp {logs} {onToast} actions={repairActions} stopped={server.status === 'stopped'}
+      target={{ id: server.id, name: server.name, loader: server.core.toLowerCase(), mcVersion: server.mcVersion }} />
   </div>
 
   <div class="console-body console-body-lg" bind:this={bodyEl}>

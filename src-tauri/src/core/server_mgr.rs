@@ -22,7 +22,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +50,7 @@ pub struct ServerManager {
     pub servers: Mutex<Vec<ServerEntry>>,
     pub running: Mutex<HashMap<u32, RunningServer>>,
     operations: Mutex<HashSet<u32>>,
+    last_id: AtomicU32, // Never recycle a queued installation's destination during this session.
 }
 
 // Reserve one server across the entire operation, including HTTP awaits / JVM
@@ -89,6 +90,7 @@ impl ServerManager {
             refresh_backups(dirs, s);
         }
         Self {
+            last_id: AtomicU32::new(list.iter().map(|s| s.id).max().unwrap_or(0)),
             servers: Mutex::new(list),
             ..Self::default()
         }
@@ -108,6 +110,23 @@ impl ServerManager {
         let op = self.begin_operation(sid)?;
         if self.running.lock().unwrap().contains_key(&sid) {
             return Err("Сначала остановите сервер".into());
+        }
+        Ok(op)
+    }
+
+    pub(crate) fn reserve_mod_repair(
+        &self,
+        sid: u32,
+        loader: &str,
+        mc: &str,
+    ) -> Result<ServerOperation<'_>, String> {
+        let op = self.reserve_stopped(sid)?;
+        let server = self.server(sid)?;
+        if !matches!(loader, "fabric" | "quilt" | "forge" | "neoforge") {
+            return Err("Выберите сервер с загрузчиком модов".into());
+        }
+        if !server.core.eq_ignore_ascii_case(loader) || mc.is_empty() || server.mc_version != mc {
+            return Err("Загрузчик или версия Minecraft изменились. Проверьте новый лог сервера.".into());
         }
         Ok(op)
     }
@@ -141,7 +160,8 @@ impl ServerManager {
     ) -> ServerEntry {
         let chosen_port = port.unwrap_or_else(|| self.next_free_port(25565));
         let mut list = self.servers.lock().unwrap();
-        let id = list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = fs::remove_file(dirs.logs.join(format!("srv-{id}.log"))); // May belong to a previous session.
         let mut sw = HashMap::new();
         sw.insert("onlineMode".into(), false);
         sw.insert("whitelist".into(), false);
@@ -392,6 +412,7 @@ impl ServerManager {
 
         write_server_properties(&srv_dir, &s);
         let _ = fs::write(dirs.logs.join(format!("srv-{sid}.log")), "");
+        let _ = app.emit("server-log-reset", sid);
 
         let mut cmd_parts = apply_ram_flags(&s.command, s.ram_gb);
         if !cmd_parts.iter().any(|a| a == "-Dfile.encoding=UTF-8") {
@@ -519,7 +540,7 @@ impl ServerManager {
         let _op = self.begin_operation(sid)?;
         self.server(sid)?;
         self.stop_server_inner(dirs, sid)?;
-        // Keep the ID allocated until the directory is gone: create_server may reuse it.
+        // Keep the entry until its directory has been removed successfully.
         if let Err(e) = fs::remove_dir_all(dirs.server_dir(sid)) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(e.to_string());

@@ -927,6 +927,28 @@ async fn install_dropped_file(
     }))
 }
 
+#[tauri::command]
+async fn install_repair_jar(
+    st: State<'_, AppState>,
+    slot: State<'_, core::drop_files::DropSlot>,
+    token: String,
+    server_id: u32,
+    required_id: String,
+    loader: String,
+    mc_version: String,
+) -> Result<String, String> {
+    let staged = slot.take(&token)?;
+    let manager = Arc::clone(&st.server_mgr);
+    let root = st.dirs.server_dir(server_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let staged = staged; // Keep the temporary directory with the blocking worker.
+        let _op = manager.reserve_mod_repair(server_id, &loader, &mc_version)?;
+        core::mod_repair::install(&root, &staged.path, &loader, &mc_version, &required_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Downloads a Modrinth (`.mrpack`) or CurseForge (`.zip`) modpack and turns it into a new profile.
 #[tauri::command]
 async fn install_modpack_from_catalog(
@@ -1193,8 +1215,41 @@ async fn install_catalog_item(
     version_id: Option<String>,
     loader: Option<String>,
     mc_version: Option<String>,
+    repair_for: Option<String>,
 ) -> Result<CatalogInstallReport, String> {
     let progress = CatalogProgress::new(webview, on_progress);
+    if let Some(required) = repair_for {
+        if target_kind != "server" || project_type != "mod" {
+            return Err("Подсказка относится только к модам этого сервера".into());
+        }
+        let sid = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+        let (loader, mc) = (loader.unwrap_or_default(), mc_version.unwrap_or_default());
+        let manager = Arc::clone(&st.server_mgr);
+        let root = st.dirs.server_dir(sid);
+        // Fail early, but don't block starting/removing a server for the duration of an HTTP download.
+        drop(manager.reserve_mod_repair(sid, &loader, &mc)?);
+        let provider = match source.as_deref() {
+            Some("curseforge") => CatalogProvider::CurseForge,
+            Some("modrinth") | None => CatalogProvider::Modrinth,
+            _ => return Err("Неизвестный каталог".into()),
+        };
+        let download = core::catalog::repair::download(
+            &loader,
+            &mc,
+            provider,
+            &resolve_cf_key(&st),
+            &project_id,
+            version_id.as_deref(),
+            &progress,
+        )
+        .await?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            let _op = manager.reserve_mod_repair(sid, &loader, &mc)?;
+            download.install(&root, &loader, &mc, &required)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     // A queued target can be deleted before its turn. Never recreate it as an orphan.
     let root = match target_kind.as_str() {
         "server" => {
@@ -2153,6 +2208,7 @@ pub fn run() {
             begin_dropped_file,
             append_dropped_file,
             install_dropped_file,
+            install_repair_jar,
             discard_dropped_file,
             install_modpack_from_catalog,
             export_modpack_cmd,
@@ -2292,6 +2348,39 @@ mod tests {
             Some(NbtVal::Long(n)) => assert_eq!(*n, 42),
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn repair_can_only_reserve_the_original_compatible_server() {
+        use crate::core::{dirs::AppDirs, server_mgr::ServerManager};
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let manager = ServerManager::load(&dirs);
+        let create = |mgr: &ServerManager| {
+            mgr.create_server(
+                &dirs,
+                "SMP".into(),
+                "fabric".into(),
+                "1.20.1".into(),
+                Some(25577),
+                2.,
+                80,
+                None,
+            )
+            .id
+        };
+        let sid = create(&manager);
+        let manager = ServerManager::load(&dirs); // Existing installations also seed the session ID counter.
+        assert!(manager.reserve_mod_repair(sid, "forge", "1.20.1").is_err());
+        assert!(manager.reserve_mod_repair(sid, "fabric", "1.21.1").is_err());
+        let write = manager.reserve_mod_repair(sid, "fabric", "1.20.1").unwrap();
+        assert!(manager.begin_operation(sid).is_err());
+        assert!(manager.delete_server(&dirs, sid).is_err());
+        drop(write);
+        manager.delete_server(&dirs, sid).unwrap();
+        assert_ne!(create(&manager), sid);
+        assert!(manager.reserve_mod_repair(sid, "fabric", "1.20.1").is_err());
+        assert!(!dirs.server_dir(sid).exists());
     }
 
     #[test]

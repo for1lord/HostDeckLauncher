@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { RepairActions } from '../lib/missingMods';
   import { isPluginCore } from '../lib/catalogBrowse';
   import { serverStatusLabel } from '../lib/serverStatus';
   import { untrack } from 'svelte';
@@ -20,6 +21,8 @@
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
 
   interface Props {
+    repairActions: RepairActions;
+    contentRevision: number;
     server: ServerEntry | null;
     network: NetworkInfo;
     refreshingNetwork: boolean;
@@ -40,6 +43,8 @@
   }
 
   let {
+    repairActions,
+    contentRevision,
     server,
     network,
     refreshingNetwork,
@@ -151,7 +156,7 @@
       cpuHistory = [...cpuHistory.slice(-49), cpuVal];
     });
 
-    const mSig = `${sid}|${savedCore}`;
+    const mSig = `${sid}|${savedCore}|${contentRevision}`;
     const now = Date.now();
     if (mSig !== modsSig || now - modsLoadedAt > 20000) {
       if (mSig !== modsSig) serverMods = [];
@@ -447,7 +452,7 @@
     <NetworkView {server} {network} {wanOpen} {refreshingNetwork} {onRefreshNetwork} {onProbeUpdated} {onToast} />
   {:else if activeTab === 'console'}
     {#key server.id}
-      <ServerConsolePanel {server} core={actualCore?.name ?? server.core} {logs} {onClearLogs} {onToast} />
+      <ServerConsolePanel {repairActions} {server} core={actualCore?.name ?? server.core} {logs} {onClearLogs} {onToast} />
     {/key}
   {:else if activeTab === 'properties'}
     <ServerPropertiesPanel

@@ -7,11 +7,14 @@
   function accepts(e: DragEvent) {
     return !internal && e.dataTransfer?.types.some(t => ['Files', 'text/uri-list', 'text/x-moz-url', 'text/plain'].includes(t));
   }
+  function localFiles(e: DragEvent) {
+    return e.dataTransfer?.types.includes('Files') && e.target instanceof Element && e.target.closest('[data-repair-files]');
+  }
   function reset() { depth = 0; hovering = false; internal = false; }
   function drop(e: DragEvent) {
     const external = !internal;
     reset();
-    if (!e.dataTransfer) return;
+    if (!e.dataTransfer || e.defaultPrevented) return;
     if (!external) {
       if (e.dataTransfer.types.includes('text/uri-list')) e.preventDefault();
       return;
@@ -22,8 +25,8 @@
 </script>
 
 <svelte:window ondragstart={() => internal = true} ondragend={reset} onblur={reset}
-  ondragenter={e => { if (accepts(e)) { e.preventDefault(); depth++; hovering = true; } }}
-  ondragover={e => { if (accepts(e) && e.dataTransfer) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+  ondragenter={e => { if (accepts(e)) { e.preventDefault(); depth++; hovering = !localFiles(e); } }}
+  ondragover={e => { if (accepts(e) && e.dataTransfer) { e.preventDefault(); hovering = !localFiles(e); e.dataTransfer.dropEffect = 'copy'; } }}
   ondragleave={() => { if (depth > 0 && --depth === 0) hovering = false; }} ondrop={drop} />
 
 {#if hovering}
