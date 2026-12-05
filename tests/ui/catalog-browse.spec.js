@@ -32,7 +32,7 @@ for (const [source, provider] of [['modrinth', 'Modrinth'], ['curseforge', 'Curs
   });
 }
 
-test('selecting a theme replaces only that filter; count and page numbers describe the entire filtered search', async ({ page }) => {
+test('selecting a theme replaces only that filter; page numbers describe the entire filtered search', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = ({ defaults, handlers, hit }) => {
     defaults.list_catalog_categories = ['magic', 'adventure'].map(name => ({ id: name, name }));
     handlers.search_catalog = ({ query, category, offset, limit }) => {
@@ -48,7 +48,7 @@ test('selecting a theme replaces only that filter; count and page numbers descri
   await size(page).selectOption('12');
   const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
   await button(topics, 'Магия').click();
-  await expect(page.getByText('Найдено проектов: 55')).toBeVisible();
+  await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
   await button(page, 'Страница 5').click();
   await expect(cards(page)).toHaveCount(7);
   await expect(cards(page).first()).toContainText('forest 49');
@@ -56,14 +56,15 @@ test('selecting a theme replaces only that filter; count and page numbers descri
   await expect(button(page, 'Страница 5')).toHaveAttribute('aria-current', 'page');
   await button(topics, 'Приключения').click();
   await expect(button(topics, 'Магия')).toHaveAttribute('aria-pressed', 'false');
-  await expect(page.getByText('Найдено проектов: 37')).toBeVisible();
+  await expect(button(page, 'Страница 4')).toBeVisible();
+  await expect(button(page, 'Страница 5')).toHaveCount(0);
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'adventure', offset: 0 });
   await button(page, 'Категории: Приключения').click();
   await expect(topics).toHaveCount(0);
   await button(page, 'Категории: Приключения').click();
   await button(topics, 'Все категории').click();
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: null, offset: 0 });
-  await expect(page.getByText('Найдено проектов: 101')).toBeVisible();
+  await expect(button(page, 'Страница 9')).toBeVisible();
   expect(await calls(page, 'list_catalog_categories')).toHaveLength(1);
 });
 
@@ -88,13 +89,13 @@ test('typing waits for a pause; Enter flushes once, and clearing the text search
   expect(await lastSearch(page)).toMatchObject({ query: '', offset: 0 });
 });
 
-test('changing page size resets to page one; last CurseForge page is truncated without losing the actual total', async ({ page }) => {
+test('changing page size resets to page one; last CurseForge page is truncated without showing a result count', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = ({ boot, handlers, hit }) => {
     boot.hasEmbeddedCfKey = true;
     handlers.search_catalog = ({ offset, limit }) => ({ totalHits: 12_345, hits: Array.from({ length: limit }, (_, i) => hit(`Project ${offset + i + 1}`)) });
   }; });
   await open(page); await button(page, 'CurseForge').click();
-  await expect(page.getByText(/Найдено проектов: 12\s?345/)).toBeVisible();
+  await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
   await expect(size(page)).toHaveValue('24');
   await button(page, 'Страница 417').click();
   await expect(cards(page)).toHaveCount(16);
@@ -114,7 +115,7 @@ test('changing page size resets to page one; last CurseForge page is truncated w
   await button(page, 'Страница 834').click();
   await expect(cards(page)).toHaveText(/Remaining project/);
   await expect(button(page, 'Страница 2')).toHaveAttribute('aria-current', 'page');
-  await expect(page.getByText('Найдено проектов: 13')).toBeVisible();
+  await expect(button(page, 'Вперёд')).toBeDisabled();
 });
 
 test('late topics and category errors do not contaminate other sources or block browsing and retry', async ({ page }) => {
