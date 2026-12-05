@@ -118,7 +118,7 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 11px 8px 10px;
+  padding: 11px 1px 10px;
   gap: 4px;
   user-select: none;
   overflow-y: auto;
@@ -150,8 +150,8 @@ textarea:focus-visible {
 }
 
 .rail-btn {
-  width: 60px;
-  padding: 6px 4px;
+  width: min(100%, 60px);
+  padding: 6px 0;
   border-radius: 10px;
   background: transparent;
   border: 1px solid transparent;
@@ -164,10 +164,15 @@ textarea:focus-visible {
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .rail-btn span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 10px;
   font-weight: 700;
   line-height: 1.1;
   text-align: center;
+}
+.rail-btn:focus-visible {
+  outline-offset: -2px;
 }
 .rail-btn:hover {
   color: var(--text-primary);
@@ -182,6 +187,9 @@ textarea:focus-visible {
   flex: 1;
 }
 .rail-ver {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: center;
   font-size: 10px;
   font-family: var(--mono);
   color: var(--text-muted);
@@ -1069,6 +1077,20 @@ input[type='range']::-webkit-slider-thumb {
   flex-wrap: wrap;
 }
 
+/* Project titles in both the catalog and a profile's installed content. */
+.project-name {
+  background: none;
+  border: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+  text-decoration: inherit;
+}
+.project-name:hover,
+.project-name:focus-visible {
+  color: var(--accent-primary);
+  text-decoration: underline;
+}
+
 .inst-item {
   display: flex;
   gap: 8px;
@@ -1195,7 +1217,6 @@ input[type='range']::-webkit-slider-thumb {
   border-radius: 9px;
   background: #1a1c1e;
   border: 1px solid var(--border-strong);
-  border-left: 2.5px solid var(--accent-primary);
   color: var(--text-primary);
   font-size: 11.5px;
   font-weight: 600;

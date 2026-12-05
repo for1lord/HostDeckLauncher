@@ -6,6 +6,7 @@ import type {
   BackupResp,
   BootstrapData,
   CatalogCategory,
+  CatalogDescriptionRef,
   CatalogHit,
   CatalogInstallReport,
   CatalogSource,
@@ -316,8 +317,8 @@ export const api = {
       },
       () => ({ hits: [], totalHits: 0 })
     ),
-  getCatalogDescription: (source: CatalogSource, projectId: string) =>
-    call<string>('get_catalog_description', { source, projectId }),
+  getCatalogDescription: (reference: CatalogDescriptionRef) =>
+    call<string | null>('get_catalog_description', reference),
   getCatalogVersions: (
     projectId: string,
     loader?: string | null,

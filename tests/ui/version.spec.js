@@ -27,3 +27,35 @@ browserTest('the browser preview displays the package version', async ({ page })
   await page.goto('/');
   await expect(page.locator('.rail-ver')).toHaveText(`v${version}`);
 });
+
+test('at 100% the version rail fits across width breakpoints and can still scroll vertically', async ({ page }) => {
+  await start(page);
+  await page.evaluate(() => document.fonts.ready);
+  const rail = page.locator('.rail');
+  for (const [width, height] of [[1380, 860], [1200, 720], [960, 640], [640, 310]]) {
+    await page.setViewportSize({ width, height });
+    const sizes = await rail.evaluate(el => ({ width: el.clientWidth, scrollWidth: el.scrollWidth,
+      height: el.clientHeight, scrollHeight: el.scrollHeight }));
+    expect(sizes.scrollWidth, `rail at ${width}px`).toBe(sizes.width);
+    if (height === 310) {
+      expect(sizes.scrollHeight).toBeGreaterThan(sizes.height);
+      await rail.locator('.rail-ver').scrollIntoViewIfNeeded();
+    } else {
+      const label = rail.getByText('Настройки', { exact: true });
+      expect(await label.evaluate(el => el.clientHeight)).toBe(await label.evaluate(el => parseFloat(getComputedStyle(el).lineHeight)));
+    }
+    await expect(rail.locator('.rail-ver')).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test('profile action hints are readable without a separate accent edge', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: 'Дополнительные действия' }).focus();
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('Клонировать');
+  const borders = await tip.evaluate(el => {
+    const { borderLeft, borderRight } = getComputedStyle(el);
+    return { left: borderLeft, right: borderRight };
+  });
+  expect(borders.left).toBe(borders.right);
+});

@@ -10,6 +10,7 @@ export type InstanceTab = 'overview' | 'content' | 'logs' | 'settings';
 export type ServerTab = 'overview' | 'console' | 'properties' | 'mods' | 'network';
 export type ModSideOverride = 'auto' | 'client' | 'server' | 'both';
 export type CatalogSource = 'modrinth' | 'curseforge';
+export type CatalogDescriptionRef = { source: CatalogSource; projectId: string } | { source: 'modrinth'; sha1: string };
 
 export type AccountKind = 'microsoft' | 'offline';
 export type LoaderKind = 'vanilla' | 'fabric' | 'quilt' | 'forge' | 'neoforge';
@@ -52,6 +53,7 @@ export interface InstalledMod {
   sizeBytes: number;
   enabled: boolean;
   sha1?: string | null;
+  source?: CatalogSource | null;
   projectId?: string | null;
   slug?: string | null;
   title?: string | null;

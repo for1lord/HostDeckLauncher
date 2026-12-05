@@ -13,7 +13,7 @@ use crate::core::catalog::{
     list_catalog_topics, list_installed_content_with_cache, load_pending_cf, sanitize_filename,
     save_pending_cf, search_curseforge, search_modrinth, set_content_enabled_batch,
     set_mod_side_override, toggle_installed_file, CatalogCategory, CatalogHit, CatalogInstallReport,
-    CatalogProvider, CatalogQuery, CatalogVersion, CollectPendingResp, PendingCfFile,
+    CatalogQuery, CatalogVersion, CollectPendingResp, PendingCfFile,
 };
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
@@ -40,7 +40,7 @@ use crate::core::worlds::{
     transfer_server_world_to_instance, transfer_world_to_server, TransferPreview, TransferResult, TransferTarget,
 };
 use crate::models::{
-    Account, AccountKind, BackupItem, InstalledMod, Instance, JavaRuntime, LauncherSettings,
+    Account, AccountKind, BackupItem, CatalogProvider, InstalledMod, Instance, JavaRuntime, LauncherSettings,
     LoaderKind, ServerEntry, ServerResources, WorldInfo,
 };
 use base64::Engine;
@@ -1009,14 +1009,15 @@ async fn search_catalog(
 async fn get_catalog_description(
     st: State<'_, AppState>,
     source: CatalogProvider,
-    project_id: String,
-) -> Result<String, String> {
+    project_id: Option<String>,
+    sha1: Option<String>,
+) -> Result<Option<String>, String> {
     let key = if source == CatalogProvider::CurseForge {
         resolve_cf_key(&st)
     } else {
         String::new()
     };
-    fetch_catalog_description(source, &project_id, &key).await
+    fetch_catalog_description(source, project_id.as_deref(), sha1.as_deref(), &key).await
 }
 
 #[tauri::command]

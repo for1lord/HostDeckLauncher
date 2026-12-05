@@ -1,11 +1,15 @@
-use serde::Deserialize;
+use crate::models::CatalogProvider;
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum CatalogProvider {
-    Modrinth,
-    CurseForge,
+/// Untracked pack files can only be identified by the exact bytes installed.
+pub(super) fn modrinth_version_file_path(sha1: &str) -> Result<String, String> {
+    if sha1.len() != 40 || !sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Некорректный SHA-1 файла".into());
+    }
+    Ok(format!(
+        "/version_file/{}?algorithm=sha1",
+        sha1.to_ascii_lowercase()
+    ))
 }
 
 impl CatalogProvider {
@@ -44,6 +48,24 @@ impl CatalogProvider {
 mod tests {
     use super::CatalogProvider::*;
     use serde_json::json;
+
+    #[test]
+    fn only_exact_sha1_hashes_can_address_a_modrinth_version_file() {
+        let hash = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+        assert_eq!(
+            super::modrinth_version_file_path(hash).unwrap(),
+            format!("/version_file/{}?algorithm=sha1", hash.to_lowercase())
+        );
+        for invalid in [
+            "",
+            "abcdef",
+            "some.jar",
+            &"x".repeat(40),
+            &format!("{hash}/other"),
+        ] {
+            assert!(super::modrinth_version_file_path(invalid).is_err());
+        }
+    }
 
     #[test]
     fn description_endpoints_use_the_provider_id_not_a_url_or_content_type() {
