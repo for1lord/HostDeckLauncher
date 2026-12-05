@@ -1,6 +1,6 @@
 [package]
 name = "hostdeck-launcher"
-version = "0.4.9"
+version = "0.5.0"
 description = "HostDeck Launcher — лаунчер Minecraft со встроенным выделенным сервером"
 authors = ["HostDeck contributors"]
 license = "MIT"
