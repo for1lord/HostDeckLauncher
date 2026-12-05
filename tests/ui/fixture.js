@@ -28,6 +28,7 @@ const handlers = {
     hits: Array.from({ length: Math.min(limit, 26 - offset) }, (_, i) => hit(`${query || 'Project'} ${offset + i + 1}`, projectType)),
     totalHits: 26,
   }),
+  get_catalog_description: ({ projectId, source }) => source === 'modrinth' ? `## About ${projectId}` : `<h2>About ${projectId}</h2>`,
   get_catalog_versions: ({ projectId }) => [{ id: `v-${projectId}`, versionNumber: '1.0', name: projectId, gameVersions: ['1.21.4'], loaders: ['fabric'] }],
   update_settings: ({ settings }) => (boot.settings = settings),
 };

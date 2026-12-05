@@ -7,7 +7,6 @@
     expanded: boolean;
     inlinePicker: boolean;
     onCategories: () => void;
-    total: number | null;
     page: number;
     pages: number;
     pageSize: number;
@@ -17,7 +16,7 @@
     onSize: (size: number) => void;
     onLayout: (layout: CatalogLayout) => void;
   }
-  let { theme, expanded, inlinePicker, onCategories, total, page, pages, pageSize, limited, layout, onPage, onSize, onLayout }: Props = $props();
+  let { theme, expanded, inlinePicker, onCategories, page, pages, pageSize, limited, layout, onPage, onSize, onLayout }: Props = $props();
   let numbers = $derived(pageLinks(page, pages));
 </script>
 
@@ -26,7 +25,6 @@
     aria-haspopup={inlinePicker ? undefined : 'dialog'} onclick={onCategories}>
     {@html ICONS.sliders} <span>Категории{theme ? `: ${theme}` : ''}</span>
   </button>
-  <span class="total" aria-live="polite">Найдено проектов: <b class="tnum">{total?.toLocaleString('ru-RU') ?? '—'}</b></span>
 
   {#if pages > 1}
     <nav aria-label="Страницы каталога" class="pages">
@@ -57,7 +55,6 @@
   .trigger { max-width: min(100%, 260px); }
   .trigger span { overflow: hidden; text-overflow: ellipsis; }
   .trigger :global(svg) { width: 15px; height: 15px; flex-shrink: 0; }
-  .total b { color: var(--text-primary); }
   .display-options { margin-inline-start: auto; }
   label { gap: 5px; font-size: 11px; }
   select.inp { width: auto; height: 30px; padding: 3px 7px; }

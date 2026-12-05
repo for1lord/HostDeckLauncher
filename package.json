@@ -13,7 +13,9 @@
   },
   "dependencies": {
     "@fontsource-variable/nunito-sans": "^5.2.5",
-    "@tauri-apps/api": "^2.2.0"
+    "@tauri-apps/api": "^2.2.0",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0"
   },
   "devDependencies": {
     "@playwright/test": "~1.60.0",

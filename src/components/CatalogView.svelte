@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
   import { api, isTauriEnv } from '../lib/api';
   import Modal from './Modal.svelte';
   import CatalogCategories from './CatalogCategories.svelte';
   import CatalogResult from './CatalogResult.svelte';
+  import CatalogProjectPage from './CatalogProjectPage.svelte';
   import CatalogResultsBar from './CatalogResultsBar.svelte';
   import { categoryTitle, isPluginCore, readCatalogLayout, saveCatalogLayout, type CatalogLayout } from '../lib/catalogBrowse';
   import CatalogDownloadList from './CatalogDownloadList.svelte';
@@ -118,6 +119,29 @@
   }
   let totalPages = $derived(pagesFor(totalHits ?? 0));
   let gridEl = $state<HTMLDivElement | null>(null);
+  let catalogEl = $state<HTMLDivElement | null>(null);
+  let openedProject = $state<CatalogHit | null>(null);
+  let returnPoint: { opener: HTMLButtonElement; grid: number; view: number } | null = null;
+
+  function openProject(hit: CatalogHit, opener: HTMLButtonElement) {
+    returnPoint = { opener, grid: gridEl?.scrollTop ?? 0, view: catalogEl?.scrollTop ?? 0 };
+    openedProject = hit;
+  }
+
+  async function backToResults() {
+    const point = returnPoint;
+    openedProject = null;
+    returnPoint = null;
+    await tick();
+    if (!point || !catalogEl?.isConnected) return;
+    gridEl?.scrollTo({ top: point.grid });
+    catalogEl.scrollTo({ top: point.view }); // At high UI scale the whole catalog scrolls.
+    if (point.opener.isConnected) {
+      point.opener.focus({ preventScroll: true });
+      point.opener.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // also handles a resized window
+    }
+  }
+
   let searching = $state(false);
   let mcVersions = $state<McVersionItem[]>([]);
   let installedItems = $state<InstalledMod[]>([]);
@@ -231,7 +255,7 @@
   }
 
   $effect(() => {
-    if (suspended || !desktop || needsCfKey || query.trim() === submittedQuery) return;
+    if (suspended || openedProject || !desktop || needsCfKey || query.trim() === submittedQuery) return;
     const timer = setTimeout(submitSearch, 300);
     return () => clearTimeout(timer); // Enter or a filter change flushes the draft immediately.
   });
@@ -246,6 +270,8 @@
       loaderFilter = defaultLoader(type, core);
       mcFilter = mc;
       pickedProject = null;
+      openedProject = null;
+      returnPoint = null;
       submitSearch();
     });
   });
@@ -386,8 +412,18 @@
   {/key}
 {/snippet}
 
+{#snippet projectActions(hit: CatalogHit)}
+  {@const installed = isHitInstalled(hit)}
+  <button type="button" class="project-action {installed ? 'btn-secondary installed' : 'btn-primary'}"
+    disabled={installing || loadingInstalled || installed || Boolean(installHint)} title={installHint || undefined} onclick={() => quickInstall(hit)}>
+    {@html ICONS.download}
+    {installingProject === hit.projectId ? 'Загрузка...' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
+  </button>
+  <button type="button" class="project-action btn-secondary mini" disabled={installing} onclick={() => pickedProject = hit}>Версии</button>
+{/snippet}
+
 {#if !suspended}
-<div class="view-host catalog-view">
+<div class="view-host catalog-view" bind:this={catalogEl} hidden={openedProject !== null}>
   <div class="card" style="padding:12px">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
       <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
@@ -483,7 +519,7 @@
       <CatalogResultsBar theme={selectedCategory ? categoryTitle(selectedCategory.name) : ''}
         expanded={showPanel || categoryDialog} inlinePicker={wide.current}
         onCategories={() => { if (wide.current) panelExpanded = !panelExpanded; else categoryDialog = true; }}
-        total={totalHits} limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
+        limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
         {page} pages={totalPages} {pageSize} {layout} onPage={goToPage}
         onSize={(size) => { pageSize = size; submitSearch(); }} onLayout={(next) => { layout = next; saveCatalogLayout(next); }} />
     {/if}
@@ -514,9 +550,9 @@
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
-          <CatalogResult {hit} {layout} isPack={projectType === 'modpack'} installed={isHitInstalled(hit)}
-            {installing} downloading={installingProject === hit.projectId} {loadingInstalled} {installHint}
-            onInstall={() => quickInstall(hit)} onVersions={() => pickedProject = hit} />
+          <CatalogResult {hit} {layout} onOpen={(opener) => openProject(hit, opener)}>
+            {@render projectActions(hit)}
+          </CatalogResult>
         {/each}
       {/if}
     </div>
@@ -579,6 +615,14 @@
   </div>
 </div>
 
+{#if openedProject}
+  <CatalogProjectPage hit={openedProject} {source} typeLabel={PROJECT_TABS.find(([pt]) => pt === projectType)?.[1] ?? ''}
+    destination={projectType === 'modpack' ? 'Новый профиль' : target ? `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target.name}` : ''}
+    {installHint} onBack={backToResults} {onToast}>
+    {@render projectActions(openedProject)}
+  </CatalogProjectPage>
+{/if}
+
 {#if categoryDialog && !wide.current}
   <Modal label="Категории каталога" onClose={() => categoryDialog = false}>
     <div class="topic-dialog">{@render categoryPicker()}</div>
@@ -633,6 +677,9 @@
 {/if}
 
 <style>
+  .catalog-view[hidden] { display: none; }
+  .project-action { height: 30px; font-size: 11.5px; }
+  .project-action.installed { color: var(--semantic-success); }
   .catalog-search, .query-row, .search-filters { display: flex; align-items: center; gap: 8px; }
   .catalog-search, .search-filters { flex-wrap: wrap; }
   .search-filters select { width: auto; max-width: 100%; }

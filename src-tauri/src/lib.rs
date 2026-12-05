@@ -8,12 +8,12 @@ use crate::core::auth::{
 };
 use crate::core::catalog::{
     collect_pending_cf_from_downloads, delete_content_batch, delete_installed_file,
-    get_curseforge_file, get_curseforge_versions, get_modrinth_version, get_modrinth_versions,
-    import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
+    fetch_catalog_description, get_curseforge_file, get_curseforge_versions, get_modrinth_version,
+    get_modrinth_versions, import_paths_for_pending_cf, install_curseforge_item, install_modrinth_item,
     list_catalog_topics, list_installed_content_with_cache, load_pending_cf, sanitize_filename,
     save_pending_cf, search_curseforge, search_modrinth, set_content_enabled_batch,
     set_mod_side_override, toggle_installed_file, CatalogCategory, CatalogHit, CatalogInstallReport,
-    CatalogQuery, CatalogVersion, CollectPendingResp, PendingCfFile,
+    CatalogProvider, CatalogQuery, CatalogVersion, CollectPendingResp, PendingCfFile,
 };
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
@@ -1003,6 +1003,20 @@ async fn search_catalog(
         search_modrinth(&q).await?
     };
     Ok(CatalogSearchResp { hits, total_hits })
+}
+
+#[tauri::command]
+async fn get_catalog_description(
+    st: State<'_, AppState>,
+    source: CatalogProvider,
+    project_id: String,
+) -> Result<String, String> {
+    let key = if source == CatalogProvider::CurseForge {
+        resolve_cf_key(&st)
+    } else {
+        String::new()
+    };
+    fetch_catalog_description(source, &project_id, &key).await
 }
 
 #[tauri::command]
@@ -2005,6 +2019,7 @@ pub fn run() {
             export_modpack_cmd,
             list_catalog_categories,
             search_catalog,
+            get_catalog_description,
             get_catalog_versions,
             install_catalog_item,
             list_installed_content_cmd,

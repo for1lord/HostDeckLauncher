@@ -1,4 +1,6 @@
 mod browse;
+mod description;
+pub use description::CatalogProvider;
 use browse::{cf_class_id, cf_loader_type, MINECRAFT_GAME_ID};
 pub use browse::{CatalogCategory, CatalogQuery};
 
@@ -63,7 +65,9 @@ pub fn content_subdir(project_type: &str) -> &'static str {
 }
 
 fn catalog_client() -> Result<reqwest::Client, String> {
+    // These JSON endpoints are fixed. Don't forward the CurseForge API key to a redirect.
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())
@@ -855,6 +859,36 @@ fn check_cf_status(resp: reqwest::Response, context: &str) -> Result<reqwest::Re
     }
     resp.error_for_status()
         .map_err(|e| format!("CurseForge {context} HTTP: {e}"))
+}
+
+pub async fn fetch_catalog_description(
+    provider: CatalogProvider,
+    project_id: &str,
+    cf_key: &str,
+) -> Result<String, String> {
+    let path = provider.description_path(project_id)?;
+    let client = catalog_client()?;
+    let request = match provider {
+        CatalogProvider::Modrinth => client.get(format!("https://api.modrinth.com/v2{path}")),
+        CatalogProvider::CurseForge => client
+            .get(format!("{CURSEFORGE_API_BASE}{path}"))
+            .header("x-api-key", require_cf_key(cf_key)?),
+    };
+    let response = request
+        .send()
+        .await
+        .map_err(|e| format!("{provider:?}: {e}"))?;
+    let response = match provider {
+        CatalogProvider::Modrinth => response
+            .error_for_status()
+            .map_err(|e| format!("Modrinth: {e}"))?,
+        CatalogProvider::CurseForge => check_cf_status(response, "description")?,
+    };
+    let payload = response
+        .json()
+        .await
+        .map_err(|e| format!("{provider:?} JSON: {e}"))?;
+    provider.description_body(payload)
 }
 
 pub async fn list_catalog_topics(

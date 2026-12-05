@@ -316,6 +316,8 @@ export const api = {
       },
       () => ({ hits: [], totalHits: 0 })
     ),
+  getCatalogDescription: (source: CatalogSource, projectId: string) =>
+    call<string>('get_catalog_description', { source, projectId }),
   getCatalogVersions: (
     projectId: string,
     loader?: string | null,
