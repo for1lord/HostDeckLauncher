@@ -184,12 +184,26 @@ test('one profile launch control serves the overview and 50/50 workflow; QuickPl
     f.handlers.set_content_enabled_batch_cmd = ({ files }) => files.length;
   }; });
   await start(page);
-  await expect(button(page.locator('.srv-tabs-bar'), 'Играть')).toHaveCount(1);
+  const play = button(page.locator('.stage-head'), 'Играть');
+  await expect(play).toBeVisible();
+  await expect(button(page.locator('.srv-tabs-bar'), 'Играть')).toHaveCount(0);
+  const name = await page.locator('.stage-title').boundingBox(), action = await play.boundingBox();
+  expect(action.x).toBeCloseTo(name.x, 0);
+  expect(action.y).toBeGreaterThan(name.y + name.height);
   await button(page, /Зайти на :/).click();
   await button(page, /Контент \(/).click(); await button(page, 'Поиск вылета 50/50').click();
   await expect(button(page, 'Крашится')).toBeVisible();
   await expect(button(page, 'Запустить тест')).toHaveCount(0);
-  await button(page.locator('.srv-tabs-bar'), 'Играть').click();
+  await expect(page.locator('.bisect-box')).toContainText('На вкладке «Обзор»');
+  await button(page, 'Обзор').click(); await play.click();
+  await button(page, /Контент \(/).click(); await button(page, 'Работает').click();
+  await expect(page.locator('.bisect-box')).toContainText('two.jar');
+  await button(page, 'Обзор').click();
+  for (const [status, label] of [['preparing', 'Подготовка...'], ['running', 'Запущено']]) {
+    await page.evaluate(status => window.fixture.emit('instance-status', { id: 'fabric-smp-1', status }), status);
+    await expect(button(page.locator('.stage-head'), label)).toBeDisabled();
+    await expect(button(page, /Зайти на :/)).toBeDisabled();
+  }
   expect(await calls(page, 'launch_instance_cmd')).toEqual([
     { instanceId: 'fabric-smp-1', quickPlayServerId: 1 }, { instanceId: 'fabric-smp-1', quickPlayServerId: null },
   ]);

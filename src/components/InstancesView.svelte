@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import { CLIENT_JVM_PRESETS, detectJvmPresetId } from '../lib/jvmPresets';
+  import { installedDescriptionRef } from '../lib/installedProject';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type {
+    CatalogDescriptionRef,
     InstalledMod,
     Instance,
     InstanceTab,
@@ -17,6 +19,7 @@
   import { serverInvites } from '../lib/serverInvites';
   import Modal from './Modal.svelte';
   import CrashBanner from './CrashBanner.svelte';
+  import CatalogProjectPage from './CatalogProjectPage.svelte';
 
   interface Props {
     instance: Instance | null;
@@ -79,6 +82,26 @@
   let loadingContent = $state(false);
   let selectedFiles = $state<string[]>([]);
   let batchBusy = $state(false);
+  let contentList = $state<HTMLDivElement | null>(null);
+  let openedContent = $state.raw<{
+    item: InstalledMod; reference: CatalogDescriptionRef | null; opener: HTMLButtonElement; scrollTop: number;
+  } | null>(null);
+
+  function openDescription(item: InstalledMod, opener: HTMLButtonElement) {
+    openedContent = { item, reference: installedDescriptionRef(item), opener, scrollTop: contentList?.scrollTop ?? 0 };
+  }
+
+  async function backToContent() {
+    const point = openedContent;
+    openedContent = null;
+    await tick();
+    if (!contentList?.isConnected || !point) return;
+    contentList.scrollTop = point.scrollTop;
+    if (point.opener.isConnected) {
+      point.opener.focus({ preventScroll: true });
+      point.opener.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
 
   // CurseForge manual queue
   let pendingCf = $state<PendingCfFile[]>([]);
@@ -117,6 +140,7 @@
       jvmPreset = detectJvmPresetId(instance?.jvmArgs, CLIENT_JVM_PRESETS);
       moreMenuOpen = false;
       pendingCf = [];
+      openedContent = null;
       installed = [];
       bisectActive = false;
       bisectCulprit = null;
@@ -586,7 +610,7 @@
     <p class="hint">Используйте «Создать профиль» (+) или «Импорт сборки» в списке профилей слева.</p>
   </div>
 {:else}
-  <div class="srv-tabs-bar" style="gap:8px;flex-wrap:wrap">
+  <div class="srv-tabs-bar" hidden={openedContent !== null}>
     <div class="seg" style="flex:1">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
         Обзор
@@ -601,22 +625,13 @@
         Настройки профиля
       </button>
     </div>
-    <button
-      type="button"
-      class="btn-primary"
-      disabled={launching || instance.status !== 'stopped'}
-      onclick={() => launch(null)}
-    >
-      {@html ICONS.play}
-      <span>{instance.status === 'running' ? 'Запущено' : instance.status === 'preparing' ? 'Подготовка...' : 'Играть'}</span>
-    </button>
   </div>
 
   {#if activeTab === 'overview'}
     <div class="view-scroll">
       <div class="card">
         <div class="stage-head">
-          <div class="stage-head-left">
+          <div class="stage-head-left profile-identity">
             <div class="stage-emblem">
               {#if instance.icon}
                 <img src={instance.icon} alt={instance.name} />
@@ -642,6 +657,15 @@
                   {instance.loaderVersion}
                 {/if}
               </div>
+              <button
+                type="button"
+                class="btn-primary profile-play"
+                disabled={launching || instance.status !== 'stopped'}
+                onclick={() => launch(null)}
+              >
+                {@html ICONS.play}
+                <span>{instance.status === 'running' ? 'Запущено' : instance.status === 'preparing' ? 'Подготовка...' : 'Играть'}</span>
+              </button>
             </div>
           </div>
 
@@ -763,7 +787,7 @@
       </div>
     </div>
   {:else if activeTab === 'content'}
-    <div class="view-scroll">
+    <div class="view-scroll" bind:this={contentList} hidden={openedContent !== null}>
       <div class="card">
         <h3>
           <span>Контент профиля ({filteredInstalled.length})</span>
@@ -858,7 +882,7 @@
                 </div>
               </div>
               <div class="hint" style="margin-top:4px">
-                Половина модов временно отключена. Нажмите «Играть» рядом с вкладками профиля, затем отметьте результат проверки.
+                Половина модов временно отключена. На вкладке «Обзор» нажмите «Играть» под названием профиля. Затем вернитесь в «Контент» и отметьте результат.
               </div>
             {/if}
           </div>
@@ -901,16 +925,17 @@
                 checked={selectedFiles.includes(item.file)}
                 onchange={() => toggleSelectFile(item.file)}
               />
-              <div class="mod-row-ico">
+              <button type="button" class="mod-row-ico" aria-label={`Открыть описание: ${item.title || item.file}`}
+                onclick={(e) => openDescription(item, e.currentTarget)}>
                 {#if item.iconData}
                   <img src={item.iconData} alt="" />
                 {:else}
                   {(item.title || item.file).slice(0, 2).toUpperCase()}
                 {/if}
-              </div>
+              </button>
               <div style="min-width:0;flex:1">
                 <div class="nm">
-                  {item.title || item.file}
+                  <button type="button" class="project-name" onclick={(e) => openDescription(item, e.currentTarget)}>{item.title || item.file}</button>
                   {#if item.versionNumber}
                     <span class="mono" style="color:var(--text-muted);font-weight:500;font-size:11px;margin-left:5px">{item.versionNumber}</span>
                   {/if}
@@ -947,6 +972,17 @@
         {/if}
       </div>
     </div>
+    {#if openedContent}
+      {@const item = openedContent.item}
+      <CatalogProjectPage
+        project={{ title: item.title || item.file, iconUrl: item.iconData }}
+        reference={openedContent.reference} typeLabel="Контент профиля"
+        backLabel="Назад к контенту профиля" destination={`Профиль: ${instance.name}`}
+        onBack={backToContent} {onToast}
+      >
+        <span class="hint">{item.enabled ? 'Включён' : 'Отключён'}{item.versionNumber ? ` · ${item.versionNumber}` : ''}</span>
+      </CatalogProjectPage>
+    {/if}
   {:else if activeTab === 'logs'}
     <div class="console-full-card">
       <div class="console-toolbar">
@@ -1166,3 +1202,10 @@
       </div>
   </Modal>
 {/if}
+
+<style>
+  [hidden] { display: none; }
+  .mod-row-ico:hover { border-color: var(--accent-primary); }
+  .profile-identity { align-items: flex-start; }
+  .profile-play { margin-top: 8px; }
+</style>

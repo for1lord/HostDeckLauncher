@@ -9,7 +9,7 @@ use crate::core::dirs::{sanitize_id, AppDirs};
 use crate::core::fs_ops::sha1_file;
 use crate::core::java::emit_progress;
 use crate::core::mc_meta::download_file_verified;
-use crate::models::{Instance, LoaderKind};
+use crate::models::{CatalogProvider, Instance, LoaderKind};
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -807,6 +807,7 @@ async fn import_curseforge_zip(
                         meta.insert(
                             safe_fname,
                             InstalledModMeta {
+                                source: Some(CatalogProvider::CurseForge),
                                 project_id: Some(pid.to_string()),
                                 version_id: Some(fid.to_string()),
                                 version_number: Some(cv.version_number.clone()),
@@ -935,10 +936,15 @@ async fn import_curseforge_zip(
                                 let dst_dir = mc_dir.join(r.sub);
                                 let _ = fs::create_dir_all(&dst_dir);
                                 let dst = dst_dir.join(&mr_fname);
+                                let (source, project_id) = match mr.project_id {
+                                    Some(id) => (CatalogProvider::Modrinth, id),
+                                    None => (CatalogProvider::CurseForge, r.pid.to_string()),
+                                };
                                 meta.insert(
                                     mr_fname.clone(),
                                     InstalledModMeta {
-                                        project_id: mr.project_id.or_else(|| Some(r.pid.to_string())),
+                                        source: Some(source),
+                                        project_id: Some(project_id),
                                         version_id: mr.version_id.or_else(|| Some(r.fid.to_string())),
                                         version_number: Some(r.cv.version_number.clone()),
                                         title: Some(mod_title),
@@ -961,6 +967,7 @@ async fn import_curseforge_zip(
                                         meta.insert(
                                             r.safe_fname.clone(),
                                             InstalledModMeta {
+                                                source: Some(CatalogProvider::CurseForge),
                                                 project_id: Some(r.pid.to_string()),
                                                 slug: if cf_slug.is_empty() { None } else { Some(cf_slug) },
                                                 title: Some(mod_title),

@@ -1,13 +1,15 @@
 mod browse;
 mod description;
-pub use description::CatalogProvider;
+#[cfg(test)]
+mod installed_tests;
+
 use browse::{cf_class_id, cf_loader_type, MINECRAFT_GAME_ID};
 pub use browse::{CatalogCategory, CatalogQuery};
 
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::AppDirs;
 use crate::core::fs_ops::sha1_file;
-use crate::models::InstalledMod;
+use crate::models::{CatalogProvider, InstalledMod};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -315,6 +317,7 @@ async fn install_recursive(
     meta.insert(
         safe_fname.clone(),
         InstalledModMeta {
+            source: Some(CatalogProvider::Modrinth),
             project_id: proj_info["id"].as_str().map(|s| s.to_owned()),
             slug: proj_info["slug"].as_str().map(|s| s.to_owned()),
             title: proj_info["title"].as_str().map(|s| s.to_owned()),
@@ -362,6 +365,8 @@ async fn install_recursive(
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InstalledModMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CatalogProvider>,
     pub project_id: Option<String>,
     pub slug: Option<String>,
     pub title: Option<String>,
@@ -581,6 +586,7 @@ pub fn list_installed_content_with_cache(
             size_bytes,
             enabled,
             sha1,
+            source: rec.and_then(|r| r.source),
             project_id: rec.and_then(|r| r.project_id.clone()),
             slug: rec.and_then(|r| r.slug.clone()),
             title: rec.and_then(|r| r.title.clone()),
@@ -863,13 +869,41 @@ fn check_cf_status(resp: reqwest::Response, context: &str) -> Result<reqwest::Re
 
 pub async fn fetch_catalog_description(
     provider: CatalogProvider,
-    project_id: &str,
+    project_id: Option<&str>,
+    sha1: Option<&str>,
     cf_key: &str,
-) -> Result<String, String> {
-    let path = provider.description_path(project_id)?;
+) -> Result<Option<String>, String> {
+    const MR_BASE: &str = "https://api.modrinth.com/v2";
     let client = catalog_client()?;
+    let path = match (project_id, sha1) {
+        (Some(id), None) => provider.description_path(id)?,
+        (None, Some(hash)) if provider == CatalogProvider::Modrinth => {
+            #[derive(Deserialize)]
+            struct VersionProject {
+                project_id: String,
+            }
+            let lookup = description::modrinth_version_file_path(hash)?;
+            let response = client
+                .get(format!("{MR_BASE}{lookup}"))
+                .send()
+                .await
+                .map_err(|e| format!("Modrinth: {e}"))?;
+            // An unpublished/local file is not a network error or an empty author body.
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let version: VersionProject = response
+                .error_for_status()
+                .map_err(|e| format!("Modrinth: {e}"))?
+                .json()
+                .await
+                .map_err(|e| format!("Modrinth JSON: {e}"))?;
+            provider.description_path(&version.project_id)?
+        }
+        _ => return Err("Укажите ID проекта или SHA-1 файла Modrinth".into()),
+    };
     let request = match provider {
-        CatalogProvider::Modrinth => client.get(format!("https://api.modrinth.com/v2{path}")),
+        CatalogProvider::Modrinth => client.get(format!("{MR_BASE}{path}")),
         CatalogProvider::CurseForge => client
             .get(format!("{CURSEFORGE_API_BASE}{path}"))
             .header("x-api-key", require_cf_key(cf_key)?),
@@ -888,7 +922,7 @@ pub async fn fetch_catalog_description(
         .json()
         .await
         .map_err(|e| format!("{provider:?} JSON: {e}"))?;
-    provider.description_body(payload)
+    provider.description_body(payload).map(Some)
 }
 
 pub async fn list_catalog_topics(
@@ -1260,6 +1294,7 @@ async fn install_cf_recursive(
     let mut final_fname = safe_fname.clone();
     let mut download_url = chosen_ver.url.clone();
     let mut download_sha1 = chosen_ver.sha1.clone();
+    let mut resolved_source = CatalogProvider::CurseForge;
     let mut resolved_project_id = mod_id.to_owned();
     let mut resolved_version_id = chosen_ver.id.clone();
     let mut resolved_slug = cf_slug.map(str::to_owned);
@@ -1283,6 +1318,7 @@ async fn install_cf_recursive(
                 final_fname = fname;
             }
             if let Some(pid) = mr.project_id {
+                resolved_source = CatalogProvider::Modrinth;
                 resolved_project_id = pid;
                 resolved_slug = None;
             }
@@ -1327,6 +1363,7 @@ async fn install_cf_recursive(
     meta.insert(
         final_fname,
         InstalledModMeta {
+            source: Some(resolved_source),
             project_id: Some(resolved_project_id),
             slug: resolved_slug,
             title: proj_info["name"].as_str().map(str::to_owned),
@@ -2390,6 +2427,7 @@ fn match_and_install_pending_files(
                     meta.insert(
                         safe_fname,
                         InstalledModMeta {
+                            source: Some(CatalogProvider::CurseForge),
                             project_id: Some(item.project_id.to_string()),
                             slug: if item.slug.is_empty() { None } else { Some(item.slug.clone()) },
                             title: Some(item.mod_name.clone()),

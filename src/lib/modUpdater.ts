@@ -1,5 +1,5 @@
 import { api } from './api';
-import type { CatalogSource } from './types';
+import { installedProjectSource } from './installedProject';
 
 export interface AutoUpdateModsOptions {
   targetKind: 'instance' | 'server';
@@ -7,10 +7,6 @@ export interface AutoUpdateModsOptions {
   mcVersion: string;
   loader?: string | null;
   onToast?: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
-}
-
-function guessSource(projectId: string): CatalogSource {
-  return /^\d+$/.test(projectId.trim()) ? 'curseforge' : 'modrinth';
 }
 
 export async function autoUpdateModsBeforeLaunch(opts: AutoUpdateModsOptions): Promise<number> {
@@ -38,7 +34,7 @@ export async function autoUpdateModsBeforeLaunch(opts: AutoUpdateModsOptions): P
       batch.map(async (mod) => {
         const projectId = mod.projectId!;
         const currentVersionId = mod.versionId!;
-        const source = guessSource(projectId);
+        const source = installedProjectSource(mod);
         try {
           const versions = await api.getCatalogVersions(
             projectId,

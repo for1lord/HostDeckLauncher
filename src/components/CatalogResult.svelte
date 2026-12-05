@@ -52,8 +52,6 @@
   .mod-card { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: 'icon head' 'desc desc' 'tags tags' 'actions actions'; grid-template-rows: auto auto 1fr auto; gap: 7px 11px; align-items: start; }
   .mod-ico-letter { grid-area: icon; padding: 0; }
   .mod-ico-letter:hover { border-color: var(--accent-primary); }
-  .project-name { background: none; border: 0; text-align: left; overflow-wrap: anywhere; }
-  .project-name:hover, .project-name:focus-visible { color: var(--accent-primary); text-decoration: underline; }
   header { grid-area: head; min-width: 0; align-self: center; }
   header h3 { display: block; margin: 0; }
   .byline { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 12px; margin-top: 3px; font-size: 11px; color: var(--text-secondary); }

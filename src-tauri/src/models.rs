@@ -75,6 +75,13 @@ pub struct Instance {
     pub icon: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogProvider {
+    Modrinth,
+    CurseForge,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledMod {
@@ -82,6 +89,7 @@ pub struct InstalledMod {
     pub size_bytes: u64,
     pub enabled: bool,
     pub sha1: Option<String>,
+    pub source: Option<CatalogProvider>,
     pub project_id: Option<String>,
     pub slug: Option<String>,
     pub title: Option<String>,

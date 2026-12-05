@@ -616,7 +616,8 @@
 </div>
 
 {#if openedProject}
-  <CatalogProjectPage hit={openedProject} {source} typeLabel={PROJECT_TABS.find(([pt]) => pt === projectType)?.[1] ?? ''}
+  <CatalogProjectPage project={openedProject} reference={{ source, projectId: openedProject.projectId }}
+    typeLabel={PROJECT_TABS.find(([pt]) => pt === projectType)?.[1] ?? ''}
     destination={projectType === 'modpack' ? 'Новый профиль' : target ? `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target.name}` : ''}
     {installHint} onBack={backToResults} {onToast}>
     {@render projectActions(openedProject)}

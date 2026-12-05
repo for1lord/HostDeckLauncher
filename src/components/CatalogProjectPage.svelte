@@ -2,23 +2,24 @@
   import { onMount, type Snippet } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
-  import type { CatalogHit, CatalogSource } from '../lib/types';
+  import type { CatalogDescriptionRef } from '../lib/types';
 
   interface Props {
-    hit: CatalogHit;
-    source: CatalogSource;
+    project: { title: string; iconUrl?: string | null; author?: string; description?: string };
+    reference: CatalogDescriptionRef | null;
     typeLabel: string;
+    backLabel?: string;
     destination: string;
-    installHint: string;
+    installHint?: string;
     onBack: () => void;
     onToast: (msg: string, kind: 'err') => void;
     children: Snippet;
   }
-  let { hit, source, typeLabel, destination, installHint, onBack, onToast, children }: Props = $props();
+  let { project, reference, typeLabel, backLabel = 'Назад к результатам', destination, installHint, onBack, onToast, children }: Props = $props();
   let back: HTMLButtonElement;
   onMount(() => back.focus({ preventScroll: true }));
 
-  type Description = { kind: 'loading' | 'empty' } | { kind: 'ready'; fragment: DocumentFragment } | { kind: 'error'; message: string };
+  type Description = { kind: 'loading' | 'empty' | 'unmatched' } | { kind: 'ready'; fragment: DocumentFragment } | { kind: 'error'; message: string };
   let description = $state.raw<Description>({ kind: 'loading' });
   let attempt = $state(0);
   async function openAuthorLink(url: string) {
@@ -26,18 +27,24 @@
     catch (e) { onToast(`Не удалось открыть ссылку: ${e}`, 'err'); }
   }
   $effect(() => {
-    const provider = source, id = hit.projectId;
+    const ref = reference;
     void attempt;
+    if (!ref) { description = { kind: 'unmatched' }; return; }
     let current = true;
     description = { kind: 'loading' };
-    Promise.all([api.getCatalogDescription(provider, id), import('../lib/catalogDescription')])
+    Promise.all([api.getCatalogDescription(ref), import('../lib/catalogDescription')])
       .then(([body, { descriptionContent }]) => {
         if (!current) return;
-        const fragment = descriptionContent(provider, body, openAuthorLink);
+        if (body === null) { description = { kind: 'unmatched' }; return; }
+        const fragment = descriptionContent(ref.source, body, openAuthorLink);
         description = fragment ? { kind: 'ready', fragment } : { kind: 'empty' };
       }).catch(e => { if (current) description = { kind: 'error', message: String(e) }; });
     return () => { current = false; };
   });
+
+  // With a hash, the provider is only known after an exact match.
+  let provider = $derived(reference && ('projectId' in reference || description.kind === 'ready' || description.kind === 'empty')
+    ? (reference.source === 'modrinth' ? 'Modrinth' : 'CurseForge') : null);
 
   function insertDescription(node: HTMLDivElement, fragment: DocumentFragment) {
     node.replaceChildren(fragment);
@@ -45,24 +52,24 @@
   }
 </script>
 
-<section class="view-host project-page" aria-label={`Страница проекта: ${hit.title}`}>
+<section class="view-host project-page" aria-label={`Страница проекта: ${project.title}`}>
   <div class="page-bar">
-    <button type="button" class="btn-secondary mini" bind:this={back} onclick={onBack}>{@html ICONS.chevLeft} Назад к результатам</button>
-    <span>{source === 'modrinth' ? 'Modrinth' : 'CurseForge'} · {typeLabel}</span>
+    <button type="button" class="btn-secondary mini" bind:this={back} onclick={onBack}>{@html ICONS.chevLeft} {backLabel}</button>
+    <span>{provider ? `${provider} · ` : ''}{typeLabel}</span>
   </div>
   <div class="reader">
     <article class="sheet">
       <header class="hero">
         <div class="mod-ico-letter" aria-hidden="true">
-          {#if hit.iconUrl}<img class="mod-ico" src={hit.iconUrl} alt="" onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
-          <span>{hit.title.slice(0, 1).toUpperCase()}</span>
+          {#if project.iconUrl}<img class="mod-ico" src={project.iconUrl} alt="" onerror={e => e.currentTarget.setAttribute('hidden', '')} />{/if}
+          <span>{project.title.slice(0, 1).toUpperCase()}</span>
         </div>
-        <div class="identity"><h1>{hit.title}</h1>{#if hit.author}<p>{hit.author}</p>{/if}</div>
+        <div class="identity"><h1>{project.title}</h1>{#if project.author}<p>{project.author}</p>{/if}</div>
         <div class="install">
           <div class="actions">{@render children()}</div>
           {#if installHint || destination}<span>{installHint || destination}</span>{/if}
         </div>
-        {#if hit.description}<p class="summary">{hit.description}</p>{/if}
+        {#if project.description}<p class="summary">{project.description}</p>{/if}
       </header>
       <section class="description" aria-label="Описание проекта" aria-busy={description.kind === 'loading'}>
         {#if description.kind === 'loading'}
@@ -72,6 +79,8 @@
           <button type="button" class="btn-secondary mini retry" onclick={() => attempt++}>Повторить</button>
         {:else if description.kind === 'ready'}
           <div class="prose" use:insertDescription={description.fragment}></div>
+        {:else if description.kind === 'unmatched'}
+          <p class="hint">Для этого файла не найден проект в каталоге. Подробное описание недоступно.</p>
         {:else}
           <p class="hint">Автор пока не добавил подробное описание.</p>
         {/if}
