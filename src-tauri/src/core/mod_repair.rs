@@ -1,5 +1,6 @@
 //! Confirm a loader's *declared* mod ID before publishing a JAR. A filename,
 //! project slug, dependency or mention in a description isn't a provided ID.
+use super::mod_metadata::{manifest, read_mod_json};
 use super::pack_archive::{safe_component, safe_rel_path};
 use serde::Deserialize;
 use serde_json::Value;
@@ -7,26 +8,6 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, Read, Seek, Write};
 use std::path::Path;
 use zip::ZipArchive;
-
-const MAX_MANIFEST: u64 = 1024 * 1024;
-
-pub(super) fn manifest<R: Read + Seek>(jar: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
-    let entry = jar
-        .by_name(name)
-        .map_err(|_| format!("В .jar не найден {name}"))?;
-    if entry.size() > MAX_MANIFEST {
-        return Err(format!("Слишком большой {name}"));
-    }
-    let mut text = String::new();
-    entry
-        .take(MAX_MANIFEST + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Не прочитать {name}: {e}"))?;
-    if text.len() as u64 > MAX_MANIFEST {
-        return Err(format!("Слишком большой {name}"));
-    }
-    Ok(text)
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,8 +53,7 @@ fn fabric_provides<R: Read + Seek>(
     } else {
         "fabric.mod.json"
     };
-    let meta: Value =
-        serde_json::from_str(&manifest(jar, name)?).map_err(|e| format!("Некорректный {name}: {e}"))?;
+    let meta = read_mod_json(jar, name)?;
     let env = if quilt {
         meta.pointer("/minecraft/environment")
     } else {
@@ -179,8 +159,7 @@ pub(super) fn client_jar_ids(path: &Path, loader: &str) -> Result<Vec<String>, S
         } else {
             "fabric.mod.json"
         };
-        let v: Value =
-            serde_json::from_str(&manifest(&mut jar, desc)?).map_err(|e| e.to_string())?;
+        let v = read_mod_json(&mut jar, desc)?;
         let decl = if quilt { &v["quilt_loader"] } else { &v };
         ids.extend(decl["id"].as_str().map(str::to_owned));
         ids.extend(
@@ -296,6 +275,7 @@ pub fn install(root: &Path, staged: &Path, loader: &str, mc: &str, id: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::mod_metadata::MAX_MANIFEST;
     use zip::{write::SimpleFileOptions, ZipWriter};
 
     fn jar(path: &Path, name: &str, body: &str) {

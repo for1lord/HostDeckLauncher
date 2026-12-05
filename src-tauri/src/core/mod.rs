@@ -11,6 +11,7 @@ pub mod java;
 pub mod launch;
 pub mod loaders;
 pub mod mc_meta;
+mod mod_metadata;
 pub mod mod_repair;
 pub mod pack_archive;
 pub(crate) mod server_client;
