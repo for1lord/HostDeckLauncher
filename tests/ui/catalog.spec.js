@@ -95,7 +95,7 @@ test('returning from key settings without saving keeps the server and project ca
 test('contextual server target, manual filters and category survive server ticks; install uses the shown destination', async ({ page }) => {
   await start(page); await nav(page, 'Серверы');
   await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
-  await button(page, /Плагины .* и бэкапы/).click();
+  await button(page, 'Моды, плагины и бэкапы').click();
   await button(page, 'Из каталога').click();
   await expect(page.getByLabel('Выбранная цель')).toHaveValue('2');
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('paper');

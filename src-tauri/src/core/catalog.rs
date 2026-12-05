@@ -1528,12 +1528,25 @@ fn pick_modrinth_version_match(ver_obj: &Value) -> Option<ModrinthMatch> {
         .iter()
         .find(|f| f.get("primary").and_then(|b| b.as_bool()) == Some(true))
         .or_else(|| files.first())?;
-    let url = primary.get("url").and_then(|u| u.as_str())?.to_owned();
-    let sha1 = primary
+    modrinth_match(ver_obj, primary)
+}
+
+fn exact_modrinth_match(ver_obj: &Value, sha1: &str) -> Option<ModrinthMatch> {
+    let file = ver_obj["files"].as_array()?.iter().find(|f| {
+        f.pointer("/hashes/sha1")
+            .and_then(Value::as_str)
+            .is_some_and(|h| h.eq_ignore_ascii_case(sha1))
+    })?;
+    modrinth_match(ver_obj, file)
+}
+
+fn modrinth_match(ver_obj: &Value, file: &Value) -> Option<ModrinthMatch> {
+    let url = file.get("url").and_then(|u| u.as_str())?.to_owned();
+    let sha1 = file
         .pointer("/hashes/sha1")
         .and_then(|s| s.as_str())
         .map(str::to_owned);
-    let file_name = primary
+    let file_name = file
         .get("filename")
         .and_then(|s| s.as_str())
         .map(str::to_owned);
@@ -1585,7 +1598,7 @@ pub async fn fetch_modrinth_versions_by_hashes(
         };
         if let Some(obj) = map.as_object() {
             for (hash, ver_obj) in obj {
-                if let Some(m) = pick_modrinth_version_match(ver_obj) {
+                if let Some(m) = exact_modrinth_match(ver_obj, hash) {
                     out.insert(hash.to_ascii_lowercase(), m);
                 }
             }

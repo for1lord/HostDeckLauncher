@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod catalog;
 pub mod catalog_progress;
+pub(crate) mod client_repair;
 pub mod diagnostics;
 pub mod dirs;
 pub mod drop_files;

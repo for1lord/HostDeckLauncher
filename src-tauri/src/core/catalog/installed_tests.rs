@@ -44,3 +44,20 @@ fn installed_rows_keep_provider_ids_for_disabled_files_and_exact_hashes_for_untr
         Some("a9993e364706816aba3e25717850c26c9cd0d89d")
     );
 }
+
+#[test]
+fn hash_lookup_repairs_the_exact_file_not_the_primary_jar_of_a_multi_file_version() {
+    use serde_json::json;
+    let h = "a".repeat(40);
+    let ver = json!({"id":"same-version", "files":[
+        {"primary":true,"filename":"forge.jar", "url":"forge", "hashes":{"sha1":"b".repeat(40)}},
+        {"filename":"fabric.jar", "url":"fabric", "hashes":{"sha1":h}}
+    ]});
+    assert_eq!(
+        super::exact_modrinth_match(&ver, &h.to_uppercase())
+            .unwrap()
+            .url,
+        "fabric"
+    );
+    assert!(super::exact_modrinth_match(&ver, &"c".repeat(40)).is_none());
+}

@@ -1,0 +1,139 @@
+import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+
+const pack = 'Prominence_II_Hasturian_Era_Server_Pack_v3.9.6';
+const filesTab = (page) => button(page, 'Моды, плагины и бэкапы');
+const panel = (page) => page.getByRole('region', { name: 'Файлы сервера' });
+const serverReads = async (page) => (await calls(page, 'list_installed_content_cmd')).filter(c => c.targetKind === 'server');
+const target = (targetId, projectType) => ({ targetKind: 'server', targetId, projectType });
+
+async function openPackServer(page) {
+  await page.addInitScript((name) => { window.configureFixture = f => {
+    Object.assign(f.boot.servers[1], { id: 3, name, core: 'paper', mcVersion: '1.20.1', port: 25566, status: 'running', linkedInstanceId: null });
+    f.handlers.inspect_server_core_cmd = ({ serverId }) => serverId === 3
+      ? { state: 'detected', core: { name: 'paper', mcVersion: '1.20.1', loaderVersion: null } } : { state: 'unknown' };
+  }; }, pack);
+  await start(page); await nav(page, /^Серверы/);
+  await button(page.locator('.sidebar'), /^S3 Prominence_/).click();
+}
+
+test('an online Paper pack can show mods on disk even with zero plugins, without changing its core', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.modFiles = [{ file: 'pack-mod.jar', enabled: true, sizeBytes: 5120 }, { file: 'other.jar.disabled', enabled: false, sizeBytes: 1024 }];
+    f.handlers.list_installed_content_cmd = ({ targetKind, targetId, projectType }) =>
+      targetKind === 'server' && targetId === '3' && projectType === 'mod' ? f.modFiles : [];
+  });
+  expect(await serverReads(page)).toEqual([]); // no JAR hashing on the Overview tab
+  await filesTab(page).click();
+  const files = panel(page), catalog = button(files, 'Из каталога');
+  await expect(button(files, 'Плагины')).toHaveAttribute('aria-pressed', 'true');
+  await expect(files).toContainText('servers/3/plugins/ · Файлов на диске: 0');
+  await expect(catalog).toBeEnabled();
+  await button(files, 'Моды').click();
+  await expect(files).toContainText('servers/3/mods/ · Файлов на диске: 2');
+  await expect(files.getByRole('listitem')).toHaveCount(2);
+  await expect(files.getByRole('listitem').last()).toContainText('other.jar.disabled');
+  await expect(files).toContainText('Paper не загружает моды из mods/');
+  await expect(catalog).toBeDisabled();
+  await expect(page.getByRole('heading', { name: /^ZIP-бэкапы сервера/ })).toBeVisible();
+  await tickServers(page);
+  await expect(files.getByRole('listitem').first()).toContainText('pack-mod.jar');
+  expect(await serverReads(page)).toEqual([target('3', 'plugin'), target('3', 'mod')]);
+  await page.evaluate(() => window.fixture.modFiles.push({ file: 'added.jar', enabled: true, sizeBytes: 2048 }));
+  await button(files, 'Обновить').click();
+  await expect(files).toContainText('servers/3/mods/ · Файлов на диске: 3');
+  await expect(files.getByRole('listitem').last()).toContainText('added.jar');
+  for (const cmd of ['install_server_core_cmd', 'stop_server_cmd', 'start_server_cmd', 'install_catalog_item']) {
+    expect(await calls(page, cmd)).toHaveLength(0);
+  }
+});
+
+test('file actions use the visible folder on the selected server even when names coincide', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.boot.servers[1].status = 'stopped';
+    const jar = title => ({ file: 'shared.jar', title, enabled: true, sizeBytes: 1024 });
+    const disk = { 1: { mod: [jar('S1 mod')], plugin: [] }, 3: { mod: [jar('S3 mod')], plugin: [jar('S3 plugin')] } };
+    f.handlers.list_installed_content_cmd = ({ targetId, projectType }) => disk[targetId][projectType];
+    f.handlers.toggle_content_cmd = ({ targetId, projectType, file }) => {
+      const row = disk[targetId][projectType].find(r => r.file === file);
+      row.enabled = false; row.file += '.disabled'; return false;
+    };
+    f.handlers.delete_content_cmd = ({ targetId, projectType, file }) => {
+      disk[targetId][projectType] = disk[targetId][projectType].filter(r => r.file !== file);
+    };
+  });
+  await tickServers(page); await filesTab(page).click();
+  const files = panel(page), row = files.getByRole('listitem');
+  await expect(row).toContainText('S3 plugin');
+  await button(row, 'Выкл').click();
+  await expect(row).toContainText('shared.jar.disabled');
+  expect(await calls(page, 'toggle_content_cmd')).toEqual([{ ...target('3', 'plugin'), file: 'shared.jar' }]);
+  await button(files, 'Моды').click();
+  await expect(row).toContainText('S3 mod');
+  await button(row, 'Удалить').click();
+  await expect(files).toContainText('В mods/ файлы не найдены');
+  expect(await calls(page, 'delete_content_cmd')).toEqual([{ ...target('3', 'mod'), file: 'shared.jar' }]);
+  await button(files, 'Плагины').click();
+  await expect(row).toContainText('shared.jar.disabled');
+  await page.locator('.side-item').first().click();
+  await expect(button(files, 'Моды')).toHaveAttribute('aria-pressed', 'true');
+  await expect(row).toContainText('S1 mod');
+  await button(files, 'Из каталога').click();
+  await expect(page.getByLabel('Выбранная цель')).toHaveValue('1');
+  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
+  await expect(button(page, 'Моды')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('late reads never replace another folder or server, and a failed read can be retried', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => window.fixture.hold('list_installed_content_cmd'));
+  await filesTab(page).click();
+  const files = panel(page), refresh = button(files, 'Обновить');
+  await expect(files.getByRole('status')).toContainText('Чтение файлов');
+  await expect(files).not.toContainText('Файлов на диске: 0');
+  await button(files, 'Моды').click();
+  await expect.poll(() => serverReads(page)).toEqual([target('3', 'plugin'), target('3', 'mod')]);
+  await page.evaluate(() => window.fixture.pending.list_installed_content_cmd[1].resolve([{ file: 'paper-pack.jar', enabled: true, sizeBytes: 500 }]));
+  await expect(files.getByRole('listitem')).toContainText('paper-pack.jar');
+  await page.evaluate(() => window.fixture.pending.list_installed_content_cmd[0].reject('old plugin error'));
+  await expect(files.getByRole('alert')).toHaveCount(0);
+  await refresh.click(); // delayed S3 mods scan
+  await page.locator('.side-item').first().click();
+  await expect.poll(() => serverReads(page)).toEqual([target('3', 'plugin'), target('3', 'mod'), target('3', 'mod'), target('1', 'mod')]);
+  await page.evaluate(() => window.fixture.pending.list_installed_content_cmd[3].reject('read failed'));
+  await expect(files.getByRole('alert')).toContainText('Не удалось прочитать mods/: read failed');
+  await page.evaluate(() => window.fixture.pending.list_installed_content_cmd[2].resolve([{ file: 'wrong-server.jar', enabled: true, sizeBytes: 123 }]));
+  await expect(files.getByRole('listitem')).toHaveCount(0);
+  await refresh.click();
+  await expect.poll(async () => (await serverReads(page)).length).toBe(5);
+  await page.evaluate(() => window.fixture.pending.list_installed_content_cmd[4].resolve([{ file: 's1.jar', enabled: true, sizeBytes: 456 }]));
+  await expect(files.getByRole('listitem')).toContainText('s1.jar');
+  await expect(files).toContainText('servers/1/mods/ · Файлов на диске: 1');
+});
+
+test('long invitation title and refresh label fit inside their own card at desktop and compact scales', async ({ page }) => {
+  await openPackServer(page); await button(page, 'Сеть и туннели').click();
+  const title = page.getByRole('heading', { name: /^Приглашение на/ });
+  const card = page.locator('.card').filter({ has: title });
+  const refresh = button(card, 'Обновить сеть');
+  await expect(title).toContainText(pack);
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, height] of [[1380, 860], [980, 640], [640, 427]]) { // last: 960×640 at 150% WebView zoom
+    await page.setViewportSize({ width, height });
+    await expect(refresh).toBeInViewport({ ratio: 1 });
+    const fits = await card.evaluate(el => {
+      const frame = el.getBoundingClientRect(), title = el.querySelector('h3'), button = el.querySelector('button');
+      const action = button.getBoundingClientRect();
+      const inside = r => r.left >= frame.left && r.right <= frame.right && r.top >= frame.top && r.bottom <= frame.bottom;
+      const range = document.createRange(); range.selectNodeContents(title);
+      return inside(action) && button.scrollWidth <= button.clientWidth + 1 && [...range.getClientRects()].every(line =>
+        inside(line) && (line.right <= action.left || line.left >= action.right || line.bottom <= action.top || line.top >= action.bottom));
+    });
+    expect(fits, `invitation and refresh at ${width}×${height}`).toBe(true);
+    await refresh.click();
+  }
+  expect(await calls(page, 'get_network_info')).toHaveLength(4); // bootstrap + three unobstructed clicks
+});

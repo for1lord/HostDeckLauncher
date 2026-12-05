@@ -200,6 +200,7 @@ export interface LauncherSettings {
   companionIpcPort: number;
   showTooltips: boolean;
   autoUpdateMods: boolean;
+  repairClientPackMods: boolean;
   curseforgeApiKey: string;
   sidePanelCollapsed?: boolean;
 }

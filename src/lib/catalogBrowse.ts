@@ -14,6 +14,7 @@ export function categoryTitle(name: string) {
   return aliases.get(name.toLowerCase().replace(/[ _]+/g, '-')) ?? name;
 }
 
+export const isModLoader = (loader: string) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(loader.toLowerCase());
 export const isPluginCore = (core: string) => ['paper', 'purpur', 'spigot', 'folia'].includes(core.toLowerCase());
 
 // Keep all nearby pages visible without rendering thousands of buttons.

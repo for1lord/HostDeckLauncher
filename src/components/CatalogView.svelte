@@ -7,7 +7,7 @@
   import CatalogResult from './CatalogResult.svelte';
   import CatalogProjectPage from './CatalogProjectPage.svelte';
   import CatalogResultsBar from './CatalogResultsBar.svelte';
-  import { categoryTitle, isPluginCore, readCatalogLayout, saveCatalogLayout, type CatalogLayout } from '../lib/catalogBrowse';
+  import { categoryTitle, isModLoader, isPluginCore, readCatalogLayout, saveCatalogLayout, type CatalogLayout } from '../lib/catalogBrowse';
   import CatalogDownloadList from './CatalogDownloadList.svelte';
   import { packResult, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import { copyProjectLink, projectPageUrl } from '../lib/projectLinks';
@@ -94,7 +94,6 @@
   let targetId = $derived(target ? String(target.id) : '');
   let targetLoader = $derived(target ? ('core' in target ? target.core.toLowerCase() : target.loader) : '');
   let targetMc = $derived(target?.mcVersion ?? '');
-  const isModLoader = (loader: string) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(loader);
   let hasLoaderFilter = $derived(projectType === 'mod' || projectType === 'modpack' ||
     (projectType === 'plugin' && source === 'modrinth'));
   let loader = $derived(

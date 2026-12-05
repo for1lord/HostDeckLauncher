@@ -1,14 +1,12 @@
 <script lang="ts">
   import type { RepairActions } from '../lib/missingMods';
-  import { isPluginCore } from '../lib/catalogBrowse';
-  import { serverStatusLabel } from '../lib/serverStatus';
+  import { coreNames, serverStatusLabel } from '../lib/serverStatus';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type {
-    InstalledMod,
     NetworkInfo,
     PortProbeResult,
     ServerCoreStatus,
@@ -18,11 +16,13 @@
   } from '../lib/types';
   import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
+  import ServerFilesPanel from './ServerFilesPanel.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
 
   interface Props {
     repairActions: RepairActions;
     contentRevision: number;
+    onRefreshFiles: (serverId: string) => void;
     server: ServerEntry | null;
     network: NetworkInfo;
     refreshingNetwork: boolean;
@@ -45,6 +45,7 @@
   let {
     repairActions,
     contentRevision,
+    onRefreshFiles,
     server,
     network,
     refreshingNetwork,
@@ -75,20 +76,22 @@
   let coreVersions = $state<string[]>([]);
   let loadingCoreVersions = $state(false);
   let acceptEula = $state(true);
-  let coreStatus = $state<ServerCoreStatus | null>(null);
-  let inspectError = $state('');
+  let inspection = $state.raw<{ key: string; status?: ServerCoreStatus; error?: string } | null>(null);
   let inspectRevision = $state(0);
   // A metrics tick replaces the ServerEntry object but not its launch artifact.
+  // Don't use the previous server's detected core while the new one is being inspected.
   let artifactKey = $derived(server ? JSON.stringify([server.id, server.core, server.mcVersion, server.loaderVersion, server.command]) : '');
+  let currentInspection = $derived(inspection?.key === artifactKey ? inspection : null);
+  let coreStatus = $derived(currentInspection?.status ?? null);
+  let inspectError = $derived(currentInspection?.error ?? '');
   let actualCore = $derived(coreStatus?.state === 'detected' || coreStatus?.state === 'mismatch' ? coreStatus.core : null);
-  const coreNames: Record<string, string> = { paper: 'Paper', purpur: 'Purpur', vanilla: 'Vanilla', fabric: 'Fabric', neoforge: 'NeoForge', forge: 'Forge', paperclip: 'Paper / Purpur' };
+  let catalogBlocked = $derived(installingCore || !coreStatus || coreStatus.state === 'mismatch' || coreStatus.state === 'invalid');
   let saving = $state(false);
   let toggling = $state(false);
   let restarting = $state(false);
   let backingUp = $state(false);
   let confirmDelete = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
-  let serverMods = $state<InstalledMod[]>([]);
   let cpuHistory = $state<number[]>([]);
   let chartEl = $state<HTMLCanvasElement | null>(null);
   let srvJvmPreset = $state('auto');
@@ -96,14 +99,7 @@
   // Bookkeeping that must not trigger the effects below.
   let draftFor: number | null = null;
   let coreSig = '';
-  let modsSig = '';
-  let modsLoadedAt = 0;
-  let modsRequest = 0;
   let coreVerReq = 0;
-
-  let serverContentKind = $derived(
-    server && isPluginCore(server.core) ? 'plugin' : 'mod'
-  );
 
   $effect(() => {
     const srv = server;
@@ -112,9 +108,7 @@
         draftFor = null;
         draftDirty = false;
         coreSig = '';
-        modsSig = '';
         draft = null;
-        serverMods = [];
       });
       return;
     }
@@ -155,15 +149,6 @@
     untrack(() => {
       cpuHistory = [...cpuHistory.slice(-49), cpuVal];
     });
-
-    const mSig = `${sid}|${savedCore}|${contentRevision}`;
-    const now = Date.now();
-    if (mSig !== modsSig || now - modsLoadedAt > 20000) {
-      if (mSig !== modsSig) serverMods = [];
-      modsSig = mSig;
-      modsLoadedAt = now;
-      untrack(() => loadServerMods(sid, isPluginCore(savedCore) ? 'plugin' : 'mod'));
-    }
   });
 
   $effect(() => {
@@ -172,15 +157,17 @@
   });
 
   $effect(() => {
-    void artifactKey;
+    const key = artifactKey;
     void inspectRevision;
     const id = untrack(() => server?.id);
+    if (id === undefined || installingCore) {
+      inspection = null;
+      return;
+    }
     let current = true;
-    coreStatus = null;
-    inspectError = '';
-    if (id !== undefined && !installingCore) api.inspectServerCore(id)
-      .then((result) => { if (current) coreStatus = result; })
-      .catch((err) => { if (current) inspectError = String(err); });
+    api.inspectServerCore(id)
+      .then(status => { if (current) inspection = { key, status }; })
+      .catch(err => { if (current) inspection = { key, error: String(err) }; });
     return () => { current = false; };
   });
 
@@ -224,37 +211,6 @@
     });
     ctx.stroke();
   });
-
-  async function loadServerMods(serverId: number, kind = serverContentKind) {
-    const request = ++modsRequest;
-    try {
-      const list = await api.listInstalledContent('server', String(serverId), kind);
-      if (request === modsRequest && server?.id === serverId && kind === serverContentKind) serverMods = list;
-    } catch {
-      if (request === modsRequest) serverMods = [];
-    }
-  }
-
-  async function toggleServerFile(file: string) {
-    if (!server) return;
-    try {
-      await api.toggleContent('server', String(server.id), serverContentKind, file);
-      await loadServerMods(server.id, serverContentKind);
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
-
-  async function deleteServerFile(file: string) {
-    if (!server) return;
-    try {
-      await api.deleteContent('server', String(server.id), serverContentKind, file);
-      await loadServerMods(server.id, serverContentKind);
-      onToast(`Удалён файл ${file}`, 'info');
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
 
   function formatUptime(sec: number): string {
     const m = Math.floor(sec / 60);
@@ -440,7 +396,7 @@
         Настройки (properties)
       </button>
       <button type="button" class:active={activeTab === 'mods'} onclick={() => onSelectTab('mods')}>
-        {serverContentKind === 'plugin' ? 'Плагины' : 'Моды'} ({serverMods.length}) и бэкапы ({server.backups.items.length})
+        Моды, плагины и бэкапы
       </button>
       <button type="button" class:active={activeTab === 'network'} onclick={() => onSelectTab('network')}>
         Сеть и туннели
@@ -463,76 +419,27 @@
   {:else if activeTab === 'mods'}
     <div class="inspector">
       <div class="grid2">
-        <div class="card">
-          <h3>
-            <span>{serverContentKind === 'plugin' ? 'Плагины сервера (plugins/)' : 'Моды сервера (mods/)'} ({serverMods.length})</span>
-            <div style="display:flex;gap:6px">
-              <button
-                type="button"
-                class="btn-secondary mini"
-                onclick={() => loadServerMods(server.id, serverContentKind)}
-              >
-                {@html ICONS.sync}
-                <span>Обновить</span>
-              </button>
-              <button
-                type="button"
-                class="btn-primary"
-                style="height:30px;padding:0 11px;font-size:11.5px"
-                onclick={() => onOpenCatalogForServer(serverContentKind)}
-              >
-                {@html ICONS.plus}
-                <span>Из каталога</span>
-              </button>
-            </div>
-          </h3>
-
-          {#if coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'}{@render coreDetection()}{/if}
-          <div style="max-height:420px;overflow-y:auto">
-            {#if serverMods.length === 0}
-              <div class="hint" style="padding:18px 4px">
-                {#if serverContentKind === 'plugin'}
-                  Папка plugins/ пуста. Выберите плагин кнопкой «Из каталога».
-                {:else if server.core.toLowerCase() === 'vanilla'}
-                  Vanilla не загружает моды. Для модов выберите совместимое ядро во вкладке «Обзор и ядро».
-                {:else}
-                  Папка mods/ пуста. Выберите мод в каталоге или синхронизируйте моды связанного профиля из его обзора.
-                {/if}
-              </div>
-            {:else}
-              {#each serverMods as m (m.file)}
-                <div class="inst-item" class:off={!m.enabled}>
-                  <div class="mod-row-ico">
-                    {#if m.iconData}
-                      <img src={m.iconData} alt="" />
-                    {:else}
-                      {(m.title || m.file).slice(0, 2).toUpperCase()}
-                    {/if}
-                  </div>
-                  <div style="min-width:0;flex:1">
-                    <div class="nm">{m.title || m.file}</div>
-                    <div class="sz tnum">{m.file} • {(m.sizeBytes / 1024).toFixed(0)} KB</div>
-                  </div>
-                  <div class="inst-actions">
-                    <button type="button" onclick={() => toggleServerFile(m.file)}>
-                      {m.enabled ? 'Выкл' : 'Вкл'}
-                    </button>
-                    <button type="button" onclick={() => deleteServerFile(m.file)}>Удалить</button>
-                  </div>
-                </div>
-              {/each}
+        {#key server.id}
+          <ServerFilesPanel
+            serverId={String(server.id)}
+            core={actualCore?.name ?? server.core}
+            {catalogBlocked}
+            {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} {onToast}
+          >
+            {#if catalogBlocked || coreStatus?.state === 'missing'}
+              {@render coreDetection()}
             {/if}
-          </div>
-        </div>
+          </ServerFilesPanel>
+        {/key}
 
         <div class="card">
-          <h3>
-            <span>ZIP-бэкапы сервера ({server.backups.items.length})</span>
+          <header class="card-header">
+            <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
             <button type="button" class="btn-secondary mini" disabled={backingUp || installingCore} onclick={makeBackup}>
               {@html ICONS.download}
               <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
             </button>
-          </h3>
+          </header>
 
           <div class="kv">
             <span>Последний бэкап</span>

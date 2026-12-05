@@ -566,6 +566,9 @@ fn delete_instance(st: State<AppState>, id: String) -> Result<(), String> {
         }
     }
     let mut list = st.instances.lock().unwrap();
+    if list.iter().any(|x| x.id == id && matches!(x.status.as_str(), "preparing" | "running")) {
+        return Err("Дождитесь окончания подготовки и закройте Minecraft".into());
+    }
     list.retain(|x| x.id != id);
     save_json_atomic(&st.dirs.instances_file, &*list)?;
     let _ = std::fs::remove_dir_all(st.dirs.instance_dir(&id));
@@ -625,6 +628,7 @@ async fn perform_instance_launch(
         inst,
         account,
         settings,
+        resolve_cf_key(st),
         quick_addr,
         Arc::clone(&st.running_instances),
         Arc::clone(&st.instances),

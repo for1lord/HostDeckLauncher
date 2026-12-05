@@ -129,6 +129,19 @@
     }
   }
 
+  let savingRepair = $state(false);
+  async function toggleClientRepair() {
+    if (savingRepair) return;
+    savingRepair = true;
+    try {
+      await onSaveSettings({ repairClientPackMods: !settings.repairClientPackMods });
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      savingRepair = false;
+    }
+  }
+
   async function toggleAutoUpdateModsImmediate() {
     draft.autoUpdateMods = !draft.autoUpdateMods;
     try {
@@ -235,6 +248,15 @@
           <div class="sw-hint">Краткие пояснения для неочевидных параметров (вкл/выкл сразу)</div>
         </div>
         <button type="button" aria-label="Показывать подсказки при наведении" class="switch" class:on={draft.showTooltips} onclick={toggleTooltipsImmediate}></button>
+      </div>
+
+      <div class="switch-row">
+        <div>
+          <div class="sw-label">Восстанавливать недостающие моды сборки</div>
+          <div class="sw-hint">Перед запуском клиента возвращает файлы исходной версии. Не обновляет моды и не включает отключённые.</div>
+        </div>
+        <button type="button" aria-label="Восстанавливать недостающие моды сборки" aria-pressed={settings.repairClientPackMods}
+          disabled={savingRepair} class="switch" class:on={settings.repairClientPackMods} onclick={toggleClientRepair}></button>
       </div>
 
       <div class="switch-row" data-tip="Перед запуском клиента или сервера проверяет и обновляет установленные моды с Modrinth/CurseForge">

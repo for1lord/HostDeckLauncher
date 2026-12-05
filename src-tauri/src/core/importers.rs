@@ -6,6 +6,7 @@ use crate::core::catalog::{
 };
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::{sanitize_id, AppDirs};
+use crate::core::client_repair::{clone_pack_data, PackBaseline};
 use crate::core::java::emit_progress;
 use crate::core::mc_meta::download_file_verified;
 use crate::core::pack_archive::{extract_files, new_profile, safe_rel_path, MrpackIndex, PackFormat};
@@ -97,6 +98,7 @@ async fn import_mrpack(
     let (staging, inst_id, mc_dir) = new_profile(dirs, &inst_name)?;
 
     extract_files(&mut za, &mc_dir, &["overrides/", "client-overrides/"])?;
+    let mut baseline = PackBaseline::from_bundled(&mc_dir, &mc_ver, loader.as_str())?;
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
@@ -105,13 +107,18 @@ async fn import_mrpack(
 
     let mut meta = load_content_meta(&mc_dir);
     let mut dl_items = Vec::new();
+    let mut warnings = Vec::new();
     for mf in &idx.files {
+        baseline.record_mrpack(mf); // keep required entries even if the transfer fails
         if mf.env.as_ref().and_then(|e| e.client.as_deref()) == Some("unsupported") {
             continue;
         }
         let Some(rel) = safe_rel_path(&mf.path) else { continue; };
-        let Some(url) = mf.downloads.first() else { continue; };
         let dst = mc_dir.join(&rel);
+        let Some(url) = mf.downloads.first() else {
+            if !dst.is_file() { warnings.push(format!("{}: сборка не указала источник загрузки", mf.path)); }
+            continue;
+        };
         let sha1 = mf.hashes.get("sha1").cloned();
         if let Some(fname) = rel.file_name().map(|s| s.to_string_lossy().into_owned()) {
             meta.insert(
@@ -129,7 +136,6 @@ async fn import_mrpack(
     let total = dl_items.len() as u64;
     progress.pack_files(0, total);
     let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let mut warnings = Vec::new();
     let results: Vec<Result<(), String>> = stream::iter(dl_items)
         .map(|(url, dst, sha1)| {
             let c = &client;
@@ -158,6 +164,7 @@ async fn import_mrpack(
     save_content_meta(&mc_dir, &meta);
     emit_progress(app, "mrpack", "Импорт завершён", total, total, true, None);
 
+    baseline.save(staging.path())?;
     let ok_cnt_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     let _ = staging.keep();
     Ok(ImportReport {
@@ -518,6 +525,7 @@ pub fn clone_instance(
         }
     }
 
+    clone_pack_data(&src_dir, &dst_dir)?;
     let icon_img = src_dir.join("icon.img");
     if icon_img.is_file() {
         let _ = fs::copy(icon_img, dst_dir.join("icon.img"));
@@ -634,6 +642,7 @@ async fn import_curseforge_zip(
 
     let overrides_prefix = format!("{}/", man.get("overrides").and_then(|v| v.as_str()).unwrap_or("overrides"));
     extract_files(&mut za, &mc_dir, &[&overrides_prefix])?;
+    let mut baseline = PackBaseline::from_bundled(&mc_dir, &mc_ver, loader.as_str())?;
     let cf_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     drop(za);
 
@@ -696,6 +705,9 @@ async fn import_curseforge_zip(
                         };
                         let safe_fname = sanitize_filename(&cv.file_name);
                         let sub = classify_cf_pack_file(fval, &safe_fname);
+                        if sub == "mods" && fval["modId"].as_u64() == Some(*pid) {
+                            baseline.record_cf(&safe_fname, cv.sha1.as_deref(), fval["fileFingerprint"].as_u64());
+                        }
                         if cv.url.is_empty() {
                             let mr_type = match sub {
                                 "mods" => Some("mod"),
@@ -848,6 +860,7 @@ async fn import_curseforge_zip(
                                 let dst_dir = mc_dir.join(r.sub);
                                 let _ = fs::create_dir_all(&dst_dir);
                                 let dst = dst_dir.join(&mr_fname);
+                                baseline.note_installed_name(&r.safe_fname, &mr_fname);
                                 let (source, project_id) = match mr.project_id {
                                     Some(id) => (CatalogProvider::Modrinth, id),
                                     None => (CatalogProvider::CurseForge, r.pid.to_string()),
@@ -984,6 +997,7 @@ async fn import_curseforge_zip(
         }
     }
 
+    baseline.save(staging.path())?;
     let _ = staging.keep();
     Ok(ImportReport {
         instance: Instance {
@@ -1109,6 +1123,7 @@ fn import_prism_zip(
         .to_owned();
     let (staging, inst_id, mc_dir) = new_profile(dirs, &inst_name)?;
     let copied = extract_files(&mut za, &mc_dir, &[".minecraft/", "minecraft/"])?;
+    PackBaseline::from_bundled(&mc_dir, &mc_ver, loader.as_str())?.save(staging.path())?;
     let mut prism_icon = extract_archive_instance_icon(&mut za, &dirs.instance_dir(&inst_id));
     if prism_icon.is_none() {
         if let Some(key) = setting("iconKey=") {

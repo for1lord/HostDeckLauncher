@@ -90,6 +90,7 @@
     companionIpcPort: 29485,
     showTooltips: true,
     autoUpdateMods: false,
+    repairClientPackMods: true,
     curseforgeApiKey: '',
     sidePanelCollapsed: false,
   });
@@ -107,8 +108,11 @@
   let unsubs: (() => void)[] = [];
   let pendingRefreshTick = $state(0);
   let serverContentRevision = $state<Record<string, number>>({});
+  function refreshServerFiles(id: string) {
+    serverContentRevision[id] = (serverContentRevision[id] ?? 0) + 1;
+  }
   function contentInstalled(kind: 'server' | 'instance', id: string) {
-    if (kind === 'server') serverContentRevision[id] = (serverContentRevision[id] ?? 0) + 1;
+    if (kind === 'server') refreshServerFiles(id);
     pendingRefreshTick++;
   }
   let dragOverWindow = $state(false);
@@ -298,6 +302,11 @@
           selectedInstanceId = id;
           activeView = 'instances';
         }
+      },
+      onClientPackRestored: ({ id, count }) => {
+        const name = instances.find(i => i.id === id)?.name ?? id;
+        addToast(`${name}: восстановлено модов сборки — ${count}`, 'ok');
+        if (selectedInstanceId === id) pendingRefreshTick++;
       },
       onLaunchError: (err) => {
         addToast(err, 'err');
@@ -649,6 +658,7 @@
           if (selectedServerId === id) selectedServerId = servers[0]?.id ?? null;
         }}
         {repairActions}
+        onRefreshFiles={refreshServerFiles}
         contentRevision={activeServer ? serverContentRevision[activeServer.id] ?? 0 : 0}
         onOpenCatalogForServer={(pt) => {
           catalogRepair = null;
