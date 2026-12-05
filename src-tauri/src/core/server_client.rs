@@ -6,7 +6,8 @@ use super::{
     dirs::{save_json_atomic, AppDirs},
     fs_ops::is_link,
     importers::encode_servers_dat_nbt,
-    mod_repair::{jar_name, manifest, physical_directory},
+    mod_metadata::read_mod_json,
+    mod_repair::{jar_name, physical_directory},
     pack_archive::{new_profile, safe_component, valid_version_id, CLIENT_RESOURCE_TREES},
     server_core::{inspect, CoreStatus},
     server_mgr::ServerManager,
@@ -104,9 +105,7 @@ fn server_only(
             // In particular neither a filename nor a dependency's side describes this mod.
             return Ok(false);
         };
-    let body = manifest(&mut jar, desc)?;
-    let v: Value = serde_json::from_str(body.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("{desc}: {e}"))?;
+    let v = read_mod_json(&mut jar, desc)?;
     Ok(matches!(
         v.pointer(key).and_then(Value::as_str),
         Some("server" | "dedicated_server")

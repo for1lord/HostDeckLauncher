@@ -227,6 +227,58 @@ async fn copies_the_selected_servers_actual_bytes_and_loader_not_its_linked_clie
     assert_eq!(saved[1].source_server_id, Some(2));
 }
 
+#[tokio::test]
+async fn multiline_fabric_description_does_not_block_snapshot_or_hide_server_only_environment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = AppDirs::resolve(Some(tmp.path()));
+    let srv = ServerEntry {
+        id: 3,
+        ..server("fabric", Some("0.16.10"))
+    };
+    let mods = dirs.server_dir(srv.id).join("mods");
+    // Reproduce a built descriptor with a literal LF on the description line,
+    // not an escaped JSON newline. The authoritative environment follows it.
+    let common = r#"{
+  "schemaVersion": 1,
+  "id": "betterend",
+  "version": "4.0.11",
+  "name": "Better End",
+  "description": "More content for The End dimension.
+Made by the pack authors.",
+  "environment": "*"
+}"#;
+    assert!(serde_json::from_str::<Value>(common).is_err());
+    let name = "better-end-4.0.11.jar";
+    jar(&mods.join(name), &[("fabric.mod.json", common)]);
+    let dedicated = common
+        .replace("betterend", "dedicated")
+        .replace("\"*\"", "\"server\"");
+    jar(
+        &mods.join("dedicated.jar"),
+        &[("fabric.mod.json", &dedicated)],
+    );
+    let original = fs::read(mods.join(name)).unwrap();
+
+    let report = snapshot(&dirs, &srv, 4096, 80, &Mutex::default()).unwrap();
+    assert_eq!((report.copied_mods, report.skipped_server_mods), (1, 1));
+    let profile = dirs.instance_dir(&report.instance.id);
+    let client_jar = profile.join(".minecraft/mods").join(name);
+    assert_eq!(fs::read(&client_jar).unwrap(), original);
+    assert!(!profile.join(".minecraft/mods/dedicated.jar").exists());
+    let pins: Value =
+        serde_json::from_slice(&fs::read(profile.join("hostdeck-client-pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(pins["files"][name]["mod_id"], "betterend");
+
+    fs::remove_file(&client_jar).unwrap();
+    let repair = before_launch(&profile, "1.20.1", "fabric", "", |_| {}, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(repair.restored, 1);
+    assert_eq!(fs::read(client_jar).unwrap(), original);
+    assert_eq!(fs::read(mods.join(name)).unwrap(), original);
+}
+
 #[test]
 fn vanilla_and_plugin_cores_make_vanilla_clients_despite_jars_left_on_disk() {
     let tmp = tempfile::tempdir().unwrap();
@@ -259,7 +311,8 @@ fn imported_packs_keep_confirmed_versions_and_only_explicit_server_sides_are_exc
         &[
             (
                 "quilt.mod.json",
-                r#"{"minecraft":{"environment":"dedicated_server"}}"#,
+                r#"{"quilt_loader":{"metadata":{"description":"First line
+Second line"}},"minecraft":{"environment":"dedicated_server"}}"#,
             ),
             ("fabric.mod.json", r#"{"id":"multi","environment":"*"}"#),
         ],
@@ -309,6 +362,15 @@ fn missing_pins_bad_files_and_failed_publication_never_leave_partial_clients() {
     assert!(snapshot(&dirs, &srv, 4096, 80, &registry)
         .unwrap_err()
         .contains("zzz.jar"));
+    jar(
+        &root.join("mods/zzz.jar"),
+        &[(
+            "fabric.mod.json",
+            "{\"description\":\"one\ntwo\",\"environment\":]",
+        )],
+    );
+    let err = snapshot(&dirs, &srv, 4096, 80, &registry).unwrap_err();
+    assert!(err.contains("zzz.jar") && err.contains("fabric.mod.json"));
     fs::remove_file(root.join("mods/zzz.jar")).unwrap();
     dirs.instances_file = root.join("server.jar/not-a-directory.json");
     assert!(snapshot(&dirs, &srv, 4096, 80, &registry).is_err());

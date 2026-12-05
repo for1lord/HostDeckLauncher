@@ -11,6 +11,7 @@ pub use browse::{CatalogCategory, CatalogQuery};
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::dirs::AppDirs;
 use crate::core::fs_ops::sha1_file;
+use crate::core::mod_metadata::read_mod_json;
 use crate::models::{CatalogProvider, InstalledMod};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -481,25 +482,14 @@ pub fn extract_icon_bytes_from_archive(archive_path: &Path) -> Option<Vec<u8>> {
 
     let mut candidate_paths: Vec<String> = Vec::new();
 
-    if let Ok(mut ent) = za.by_name("fabric.mod.json") {
-        let mut s = String::new();
-        if ent.read_to_string(&mut s).is_ok() {
-            if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                if let Some(p) = pick_icon_from_json_value(v.get("icon")) {
-                    candidate_paths.push(p);
-                }
-            }
-        }
-    }
-    if candidate_paths.is_empty() {
-        if let Ok(mut ent) = za.by_name("quilt.mod.json") {
-            let mut s = String::new();
-            if ent.read_to_string(&mut s).is_ok() {
-                if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                    if let Some(p) = pick_icon_from_json_value(v.pointer("/quilt_loader/metadata/icon")) {
-                        candidate_paths.push(p);
-                    }
-                }
+    for (name, pointer) in [
+        ("fabric.mod.json", "/icon"),
+        ("quilt.mod.json", "/quilt_loader/metadata/icon"),
+    ] {
+        if let Ok(v) = read_mod_json(&mut za, name) {
+            if let Some(p) = pick_icon_from_json_value(v.pointer(pointer)) {
+                candidate_paths.push(p);
+                break;
             }
         }
     }
@@ -731,41 +721,30 @@ pub fn is_client_only_mod(root: &Path, file: &str) -> bool {
     let path = root.join("mods").join(file);
     if let Ok(f) = fs::File::open(&path) {
         if let Ok(mut za) = zip::ZipArchive::new(f) {
-            if let Ok(mut ent) = za.by_name("fabric.mod.json") {
-                let mut s = String::new();
-                if ent.read_to_string(&mut s).is_ok() {
-                    if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                        if let Some(env_str) = v.get("environment").and_then(|e| e.as_str()) {
-                            if env_str.eq_ignore_ascii_case("client") {
-                                return true;
-                            }
-                            if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
-                                return false;
-                            }
-                        }
-                        // Libraries (cloth-config, etc.) often omit `environment` and have no `main`
-                        if v.pointer("/custom/modmenu/badges")
-                            .and_then(|b| b.as_array())
-                            .map(|arr| arr.iter().any(|x| x.as_str() == Some("library")))
-                            .unwrap_or(false)
-                        {
-                            return false;
-                        }
+            if let Ok(v) = read_mod_json(&mut za, "fabric.mod.json") {
+                if let Some(env_str) = v.get("environment").and_then(Value::as_str) {
+                    if env_str.eq_ignore_ascii_case("client") {
+                        return true;
+                    }
+                    if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
+                        return false;
                     }
                 }
+                // Libraries (cloth-config, etc.) often omit `environment` and have no `main`.
+                if v.pointer("/custom/modmenu/badges")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("library")))
+                {
+                    return false;
+                }
             }
-            if let Ok(mut ent) = za.by_name("quilt.mod.json") {
-                let mut s = String::new();
-                if ent.read_to_string(&mut s).is_ok() {
-                    if let Ok(v) = serde_json::from_str::<Value>(&s) {
-                        if let Some(env_str) = v.pointer("/minecraft/environment").and_then(|e| e.as_str()) {
-                            if env_str.eq_ignore_ascii_case("client") {
-                                return true;
-                            }
-                            if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
-                                return false;
-                            }
-                        }
+            if let Ok(v) = read_mod_json(&mut za, "quilt.mod.json") {
+                if let Some(env_str) = v.pointer("/minecraft/environment").and_then(Value::as_str) {
+                    if env_str.eq_ignore_ascii_case("client") {
+                        return true;
+                    }
+                    if env_str == "*" || env_str.eq_ignore_ascii_case("server") {
+                        return false;
                     }
                 }
             }
@@ -817,11 +796,7 @@ fn is_system_mod_id(id: &str) -> bool {
 pub fn read_fabric_id_and_deps(jar_path: &Path) -> Option<(Vec<String>, Vec<String>)> {
     let f = fs::File::open(jar_path).ok()?;
     let mut za = zip::ZipArchive::new(f).ok()?;
-    let mut ent = za.by_name("fabric.mod.json").ok()?;
-    use std::io::Read;
-    let mut s = String::new();
-    ent.read_to_string(&mut s).ok()?;
-    let v: Value = serde_json::from_str(&s).ok()?;
+    let v = read_mod_json(&mut za, "fabric.mod.json").ok()?;
     let mut ids = Vec::new();
     if let Some(id) = v.get("id").and_then(|s| s.as_str()) {
         if !is_system_mod_id(id) {
