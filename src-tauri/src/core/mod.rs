@@ -13,6 +13,7 @@ pub mod loaders;
 pub mod mc_meta;
 pub mod mod_repair;
 pub mod pack_archive;
+pub(crate) mod server_client;
 pub mod server_core;
 pub mod server_mgr;
 pub mod server_pack;

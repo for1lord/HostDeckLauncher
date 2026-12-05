@@ -10,7 +10,7 @@ use zip::ZipArchive;
 
 const MAX_MANIFEST: u64 = 1024 * 1024;
 
-fn manifest<R: Read + Seek>(jar: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
+pub(super) fn manifest<R: Read + Seek>(jar: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
     let entry = jar
         .by_name(name)
         .map_err(|_| format!("В .jar не найден {name}"))?;
@@ -226,14 +226,7 @@ pub(super) fn physical_directory(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return false;
-        } // FILE_ATTRIBUTE_REPARSE_POINT (also junctions)
-    }
-    meta.file_type().is_dir()
+    meta.is_dir() && !super::fs_ops::is_link(&meta)
 }
 
 /// `root` comes only from the reserved server, `staged` only from a private

@@ -41,6 +41,7 @@ export interface Instance {
   cpuLimit: number;
   javaPath?: string | null;
   companionServerId?: number | null;
+  sourceServerId?: number | null;
   companionModEnabled: boolean;
   status: 'stopped' | 'preparing' | 'running';
   lastPlayed?: number | string | null;
@@ -304,6 +305,12 @@ export interface PreparedServerPack extends PackServerVersions {
   token: string;
   name: string;
   files: number;
+}
+
+export interface ClientSnapshot {
+  instance: Instance;
+  copiedMods: number;
+  skippedServerMods: number;
 }
 
 export interface CompanionSyncResp {

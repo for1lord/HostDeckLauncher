@@ -7,6 +7,16 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
+// Client-facing pack directories a server snapshot may copy and subsequently export.
+pub(super) const CLIENT_RESOURCE_TREES: &[&str] = &[
+    "resourcepacks",
+    "resources",
+    "patchouli_books",
+    "kubejs/assets",
+    "kubejs/startup_scripts",
+    "kubejs/client_scripts",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackFormat {
     Modrinth,
@@ -132,6 +142,14 @@ pub fn safe_component(name: &str) -> bool {
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+}
+
+/// A version is both a URL component and a local file/directory name.
+pub(super) fn valid_version_id(value: &str) -> bool {
+    value.len() <= 80
+        && value.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && safe_component(value)
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
 }
 
 pub fn safe_rel_path(raw: &str) -> Option<PathBuf> {

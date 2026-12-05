@@ -436,6 +436,7 @@ fn create_instance(st: State<AppState>, req: CreateInstanceReq) -> Result<Instan
         cpu_limit: def_cpu,
         java_path: None,
         companion_server_id: None,
+        source_server_id: None,
         companion_mod_enabled: false,
         status: "stopped".to_owned(),
         last_played: None,
@@ -546,9 +547,10 @@ fn create_desktop_shortcut_cmd(
 fn update_instance(st: State<AppState>, inst: Instance) -> Result<Instance, String> {
     let mut list = st.instances.lock().unwrap();
     let updated = if let Some(slot) = list.iter_mut().find(|x| x.id == inst.id) {
-        let keep_status = slot.status.clone();
+        let mut inst = inst;
+        inst.status = slot.status.clone();
+        inst.source_server_id = slot.source_server_id; // provenance is not an editable resource
         *slot = inst;
-        slot.status = keep_status;
         slot.clone()
     } else {
         return Err("Инстанс не найден".to_owned());
@@ -1958,6 +1960,23 @@ async fn sync_companion_server_cmd(
 }
 
 #[tauri::command]
+async fn create_client_from_server_cmd(
+    st: State<'_, AppState>,
+    server_id: u32,
+) -> Result<core::server_client::ClientSnapshot, String> {
+    let (ram, cpu) = {
+        let s = st.settings.lock().unwrap();
+        (s.default_ram_mb, s.default_cpu_limit)
+    };
+    let (manager, dirs, instances) = (st.server_mgr.clone(), st.dirs.clone(), st.instances.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        core::server_client::create(&dirs, &manager, server_id, ram, cpu, &instances)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn start_server_cmd(app: AppHandle, st: State<AppState>, server_id: u32) -> Result<(), String> {
     st.server_mgr.start_server(&app, &st.dirs, server_id)
 }
@@ -2267,6 +2286,7 @@ pub fn run() {
             delete_server_cmd,
             install_server_core_cmd,
             sync_companion_server_cmd,
+            create_client_from_server_cmd,
             start_server_cmd,
             stop_server_cmd,
             send_server_command_cmd,
@@ -2855,6 +2875,7 @@ mod tests {
             cpu_limit: 90,
             java_path: None,
             companion_server_id: Some(2),
+            source_server_id: None,
             companion_mod_enabled: true,
             status: "stopped".into(),
             last_played: None,
@@ -2909,6 +2930,7 @@ mod tests {
             cpu_limit: 90,
             java_path: None,
             companion_server_id: None,
+            source_server_id: None,
             companion_mod_enabled: false,
             status: "stopped".into(),
             last_played: None,
