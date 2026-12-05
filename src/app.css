@@ -1253,8 +1253,10 @@ input[type='range']::-webkit-slider-thumb {
   border-radius: var(--radius-lg);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto; /* Keep the log and command line reachable below diagnostics at any UI scale. */
 }
+.console-full-card > .console-body { min-height: 100px; }
 .console-toolbar {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
@@ -1399,8 +1401,8 @@ input[type='range']::-webkit-slider-thumb {
 /* At high UI scale, let the whole catalog scroll instead of squeezing the
    results between the filter form and the installation target. */
 @media (max-width: 760px), (max-height: 480px) {
-  .catalog-view, .console-full-card, .props-wrap { overflow-y: auto; }
-  .console-full-card > .console-body, .props-scroll { min-height: 100px; }
+  .catalog-view, .props-wrap { overflow-y: auto; }
+  .props-scroll { min-height: 100px; }
   .catalog-layout { display: flex; flex-direction: column; flex: none; }
   .catalog-layout > aside { order: -1; overflow: visible; }
   .catalog-layout > .catalog-grid { flex: none; overflow: visible; }

@@ -2,6 +2,7 @@
   import { isPluginCore } from './lib/catalogBrowse';
   import { onDestroy, onMount, untrack } from 'svelte';
   import PackDropZone from './components/PackDropZone.svelte';
+  import type { ModRepair, RepairActions } from './lib/missingMods';
   import type { PackLink } from './lib/packDrop';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
@@ -42,6 +43,27 @@
   let configuringCatalogKey = $state(false);
   let catalogProjectType = $state('mod');
   const catalogDownloads = new CatalogDownloads(addToast);
+  let catalogRepair = $state.raw<ModRepair | null>(null);
+  const repairActions: RepairActions = {
+    search(request) {
+      catalogRepair = request;
+      catalogTargetKind = 'server';
+      catalogProjectType = 'mod';
+      activeView = 'catalog';
+    },
+    install(request, file) {
+      if (!isTauriEnv()) { addToast('Установка доступна в настольном лаунчере', 'info'); return; }
+      const { target, missing } = request;
+      const destination = `S${target.id} · ${target.name}`;
+      const added = catalogDownloads.enqueue({ source: 'local', projectId: `missing:${missing.id}`, targetKey: `server:${target.id}:mod`,
+        title: missing.id, destination, version: null }, async report => {
+        const name = await api.installRepairJar(file, request, report);
+        contentInstalled('server', String(target.id));
+        return { detail: `${destination} · ${name}. Проверьте результат при следующем запуске.` };
+      });
+      addToast(added ? `В очереди: ${missing.id} → ${destination}. Ход установки: Каталог → Загрузки` : 'Этот мод уже в очереди', 'info');
+    },
+  };
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state<string | null>(null);
@@ -85,6 +107,11 @@
   let nextToastId = 1;
   let unsubs: (() => void)[] = [];
   let pendingRefreshTick = $state(0);
+  let serverContentRevision = $state<Record<string, number>>({});
+  function contentInstalled(kind: 'server' | 'instance', id: string) {
+    if (kind === 'server') serverContentRevision[id] = (serverContentRevision[id] ?? 0) + 1;
+    pendingRefreshTick++;
+  }
   let dragOverWindow = $state(false);
   let globalDownloadsScanBusy = false;
 
@@ -178,8 +205,9 @@
 
   function selectNavView(v: NavView) {
     if (v === activeView) return;
-    const returningToSearch = activeView === 'settings' && configuringCatalogKey;
+    const returningToSearch = activeView === 'settings' && configuringCatalogKey && v === 'catalog';
     configuringCatalogKey = false;
+    if (!returningToSearch) catalogRepair = null;
     if (v === 'catalog' && !returningToSearch) {
       catalogTargetKind = activeView === 'servers' ? 'server' : 'instance';
       catalogProjectType = catalogTargetKind === 'server' && isPluginCore(activeServer?.core ?? '') ? 'plugin' : 'mod';
@@ -287,6 +315,7 @@
         instances = instances.map((x) => (x.id === id ? { ...x, status: 'stopped' } : x));
         addToast(`Minecraft завершился (код ${code ?? 0})`, code === 0 ? 'info' : 'err');
       },
+      onServerLogReset: id => { serverLogs[id] = ''; },
       onServerLog: ({ id, line }) => {
         const prev = serverLogs[id] ?? '';
         const merged = (prev ? prev + '\n' : '') + line;
@@ -372,10 +401,7 @@
         const log = await api.getInstanceLogs(selectedInstanceId);
         if (log) instanceLogs = { ...instanceLogs, [selectedInstanceId]: log };
       }
-      if (selectedServerId) {
-        const slog = await api.getServerLogs(selectedServerId);
-        if (slog) serverLogs = { ...serverLogs, [selectedServerId]: slog };
-      }
+      if (selectedServerId) await loadServerLog(selectedServerId);
     } catch (e) {
       addToast(`Ошибка инициализации: ${e}`, 'err');
     } finally {
@@ -443,10 +469,14 @@
     if (!servers.some((s) => s.id === id)) return;
     selectedServerId = id;
     if (tab || !isServerSection) selectServerTab(tab ?? 'overview');
-    if (!(id in serverLogs)) {
-      const log = await api.getServerLogs(id);
-      if (log) serverLogs = { ...serverLogs, [id]: log };
-    }
+    await loadServerLog(id);
+  }
+
+  async function loadServerLog(id: number) {
+    if (id in serverLogs) return;
+    const log = await api.getServerLogs(id);
+    // Don't restore a stale disk snapshot over a new run or a manual clear.
+    if (!(id in serverLogs) && log) serverLogs[id] = log;
   }
 
   function addPack(inst: Instance, open: boolean) {
@@ -610,6 +640,7 @@
           );
         }}
         onOpenCatalogFor={(pt) => {
+          catalogRepair = null;
           catalogTargetKind = 'instance';
           catalogProjectType = pt;
           activeView = 'catalog';
@@ -643,7 +674,10 @@
           servers = servers.filter((s) => s.id !== id);
           if (selectedServerId === id) selectedServerId = servers[0]?.id ?? null;
         }}
+        {repairActions}
+        contentRevision={activeServer ? serverContentRevision[activeServer.id] ?? 0 : 0}
         onOpenCatalogForServer={(pt) => {
+          catalogRepair = null;
           catalogTargetKind = 'server';
           catalogProjectType = pt;
           activeView = 'catalog';
@@ -664,8 +698,13 @@
           activeView = 'settings';
         }}
         {pendingRefreshTick}
-        downloads={catalogDownloads}
-        onContentInstalled={() => pendingRefreshTick++}
+        downloads={catalogDownloads} repair={catalogRepair}
+        onCloseRepair={() => {
+          const id = catalogRepair?.target.id;
+          selectNavView('servers');
+          if (id !== undefined) void selectServer(id, 'console');
+        }}
+        onContentInstalled={contentInstalled}
         initialProjectType={catalogProjectType}
         initialTargetKind={catalogTargetKind}
         onCreatedInstance={inst => addPack(inst, activeView === 'catalog')}

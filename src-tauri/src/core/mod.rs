@@ -10,6 +10,7 @@ pub mod java;
 pub mod launch;
 pub mod loaders;
 pub mod mc_meta;
+pub mod mod_repair;
 pub mod pack_archive;
 pub mod server_core;
 pub mod server_mgr;

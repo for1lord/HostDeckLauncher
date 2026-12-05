@@ -10,6 +10,19 @@ use tempfile::TempDir;
 
 pub const CHUNK_SIZE: usize = 1024 * 1024;
 
+pub(crate) fn private_staging_dir(prefix: &str) -> Result<TempDir, String> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+        .prefix(prefix)
+        .tempdir()
+        .map_err(|e| e.to_string())
+}
+
 pub struct DroppedFile {
     pub path: PathBuf,
     _dir: TempDir,
@@ -31,16 +44,7 @@ impl DropSlot {
         if !safe_component(name) {
             return Err("Некорректное имя файла".into());
         }
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
-        let dir = builder
-            .prefix("hostdeck-drop-")
-            .tempdir()
-            .map_err(|e| e.to_string())?;
+        let dir = private_staging_dir("hostdeck-drop-")?;
         let path = dir.path().join(name);
         let file = File::create_new(&path).map_err(|e| e.to_string())?;
         let token = dir.path().file_name().unwrap().to_string_lossy().into_owned();

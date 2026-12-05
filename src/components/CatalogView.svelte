@@ -11,6 +11,8 @@
   import CatalogDownloadList from './CatalogDownloadList.svelte';
   import { packResult, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import { copyProjectLink, projectPageUrl } from '../lib/projectLinks';
+  import { installedProjectSource } from '../lib/installedProject';
+  import type { ModRepair } from '../lib/missingMods';
   import { ICONS } from '../lib/icons';
   import type {
     CatalogCategory,
@@ -33,7 +35,9 @@
     onConfigureCurseForge: () => void;
     pendingRefreshTick: number;
     downloads: CatalogDownloads;
-    onContentInstalled: () => void;
+    repair: ModRepair | null;
+    onCloseRepair: () => void;
+    onContentInstalled: (kind: 'server' | 'instance', id: string) => void;
     initialProjectType?: string;
     initialTargetKind?: 'instance' | 'server';
     onCreatedInstance: (inst: Instance) => void;
@@ -50,6 +54,8 @@
     onConfigureCurseForge,
     pendingRefreshTick,
     downloads,
+    repair,
+    onCloseRepair,
     onContentInstalled,
     initialProjectType = 'mod',
     initialTargetKind = 'instance',
@@ -68,20 +74,20 @@
 
   const desktop = isTauriEnv();
   let source = $state<CatalogSource>('modrinth');
-  let query = $state('');
-  let submittedQuery = $state('');
+  let query = $state(untrack(() => repair?.missing.id ?? ''));
+  let submittedQuery = $state(untrack(() => query));
   let projectType = $state(untrack(() => initialProjectType));
   let loaderFilter = $state('');
   let mcFilter = $state('');
-  let sort = $state('downloads');
-  let serverOnly = $state(false);
+  let sort = $state(untrack(() => repair ? 'relevance' : 'downloads'));
+  let serverOnly = $state(untrack(() => Boolean(repair)));
   type TargetKind = 'instance' | 'server';
   let targetKind = $state<TargetKind>(untrack(() => initialTargetKind));
   let requestedId = $state('');
   // A servers-tick replaces the objects, not the user's choice. Track identity and
   // compatibility separately from live CPU/status data.
   let target = $derived(
-    targetKind === 'instance'
+    repair ? servers.find(s => s.id === repair.target.id) : targetKind === 'instance'
       ? instances.find((i) => i.id === requestedId) ?? activeInstance ?? instances[0]
       : servers.find((s) => String(s.id) === requestedId) ?? activeServer ?? servers[0]
   );
@@ -95,6 +101,11 @@
     projectType === 'datapack' && source === 'modrinth' ? 'datapack' : hasLoaderFilter ? loaderFilter || null : null
   );
   let installHint = $derived.by(() => {
+    if (repair) {
+      if (!target) return 'Сервер из подсказки удалён. Установка недоступна.';
+      if (targetMc !== repair.target.mcVersion || targetLoader !== repair.target.loader) return 'Версия или загрузчик сервера изменились. Проверьте новый лог.';
+      if (target.status !== 'stopped') return 'Перед установкой остановите сервер.';
+    }
     if (projectType === 'modpack') return '';
     if (!target) return targetKind === 'instance' ? 'Сначала создайте клиентский профиль.' : 'Сначала создайте сервер.';
     if (projectType === 'plugin' && (targetKind !== 'server' || !isPluginCore(targetLoader))) {
@@ -187,6 +198,7 @@
   function isHitInstalled(hit: CatalogHit): boolean {
     if (projectType === 'modpack' || installedItems.length === 0) return false;
     const pid = hit.projectId;
+    if (repair) return installedItems.some(item => item.enabled && item.projectId === pid && installedProjectSource(item) === source);
     const slug = hit.slug?.toLowerCase();
     const title = hit.title?.toLowerCase();
     return installedItems.some((item) => {
@@ -270,7 +282,7 @@
     // Packs create a new profile. Neither the selected target nor its ticks
     // should narrow a pack search or overwrite manual pack filters.
     if (!isPack) { void targetKind; void targetId; }
-    const core = isPack ? '' : targetLoader, mc = isPack ? '' : targetMc;
+    const core = repair?.target.loader ?? (isPack ? '' : targetLoader), mc = repair?.target.mcVersion ?? (isPack ? '' : targetMc);
     untrack(() => {
       loaderFilter = defaultLoader(type, core);
       mcFilter = mc;
@@ -376,7 +388,7 @@
     // Freeze the target and all compatibility/version choices at click time. The
     // worker may run long after this view has changed filters or been destroyed.
     const params = { source, projectId: hit.projectId, versionId: version?.id, loader, mcVersion: mcFilter.trim() || null };
-    const item = { ...params, targetKind, targetId, projectType };
+    const item = { ...params, targetKind, targetId, projectType, repairFor: repair?.missing.id };
     const isPack = projectType === 'modpack', iconUrl = hit.iconUrl;
     const created = onCreatedInstance, installed = onContentInstalled;
     if (downloads.enqueue({
@@ -389,7 +401,7 @@
         return packResult(rep);
       }
       const rep = await api.installCatalogItem(item, report);
-      installed();
+      installed(item.targetKind, item.targetId);
       return { detail: rep.installedFiles.length === 1 ? rep.installedFiles[0] : `Установлено файлов: ${rep.installedFiles.length}.`,
         warnings: rep.skippedWarnings };
     })) pickedProject = null;
@@ -417,6 +429,14 @@
 {#if !suspended}
 <div class="view-host catalog-view" bind:this={catalogEl} hidden={openedProject !== null}>
   <div class="card" style="padding:12px">
+    {#if repair}
+      <div class="repair-context">
+        <div><strong>Подбор мода {repair.missing.id} для S{repair.target.id} · {repair.target.name}</strong>
+          <p class="hint">Кому нужен: {repair.missing.reasons.join('; ')}.</p>
+          <p class="hint">Название проекта может отличаться от ID. Выберите проект: будет добавлен только файл, в котором найден {repair.missing.id}.</p></div>
+        <button type="button" class="btn-secondary mini" onclick={onCloseRepair}>Вернуться в консоль</button>
+      </div>
+    {/if}
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
       <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
         <button
@@ -438,7 +458,7 @@
       </div>
 
       <div class="seg" style="flex:1 1 320px;min-width:0">
-        {#each PROJECT_TABS as [pt, label]}
+        {#each PROJECT_TABS.filter(([pt]) => !repair || pt === 'mod') as [pt, label]}
           <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => setProjectType(pt)}>
             {label}
           </button>
@@ -456,7 +476,7 @@
       </div>
       <div class="search-filters">
         {#if projectType === 'mod' || projectType === 'modpack'}
-          <select class="inp" aria-label="Загрузчик" bind:value={loaderFilter} onchange={submitSearch}>
+          <select class="inp" aria-label="Загрузчик" disabled={Boolean(repair)} bind:value={loaderFilter} onchange={submitSearch}>
             <option value="fabric">Fabric</option>
             <option value="neoforge">NeoForge</option>
             <option value="forge">Forge</option>
@@ -473,7 +493,7 @@
           </select>
         {/if}
 
-        <select class="inp mono" aria-label="Версия Minecraft" bind:value={mcFilter} onchange={submitSearch}>
+        <select class="inp mono" aria-label="Версия Minecraft" disabled={Boolean(repair)} bind:value={mcFilter} onchange={submitSearch}>
           <option value="">Любая версия</option>
           {#each mcVersionOptions as ver (ver)}
             <option value={ver}>{ver}</option>
@@ -491,7 +511,7 @@
           <button
             type="button"
             class="btn-secondary"
-            aria-pressed={serverOnly}
+            disabled={Boolean(repair)} aria-pressed={serverOnly}
             style={serverOnly ? 'border-color:var(--semantic-success);color:var(--semantic-success)' : ''}
             data-tip="Скрывает чисто клиентскую графику/HUD и оставляет моды, подходящие для сервера"
             onclick={() => {
@@ -538,7 +558,7 @@
         </div>
       {:else if hits.length === 0}
         <div class="empty" style="grid-column:1/-1">
-          Ничего не найдено. Попробуйте другой запрос, категорию или версию Minecraft.
+          {repair ? 'Нет результатов для этого сервера. Попробуйте название проекта вместо ID, другой источник или файл .jar.' : 'Ничего не найдено. Попробуйте другой запрос, категорию или версию Minecraft.'}
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
@@ -562,6 +582,9 @@
             моды и конфиги берутся из сборки. Скачанные сборки появляются в разделе «Профили».
           {/if}
         </p>
+      {:else if repair}
+        <p><b>Сервер S{repair.target.id} · {target?.name ?? repair.target.name}</b></p>
+        <p class="hint">{installHint || `${repair.target.loader} · Minecraft ${repair.target.mcVersion} · папка mods`}</p>
       {:else}
         <div class="seg">
           <button
@@ -670,6 +693,7 @@
 {/if}
 
 <style>
+  .repair-context { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:10px; overflow-wrap:anywhere; }
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }

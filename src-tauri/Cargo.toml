@@ -28,6 +28,7 @@ sha2 = "0.10"
 tar = "0.4"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tempfile = "3"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tokio = { version = "1", features = ["full"] }
 uuid = { version = "1", features = ["v3", "v4"] }
 walkdir = "2"

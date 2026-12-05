@@ -1582,6 +1582,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "toml",
  "uuid",
  "walkdir",
  "zip",

@@ -1,6 +1,7 @@
 mod browse;
 mod description;
 pub mod pack_links;
+pub mod repair;
 #[cfg(test)]
 mod installed_tests;
 
@@ -390,10 +391,17 @@ pub fn load_content_meta(root: &Path) -> HashMap<String, InstalledModMeta> {
 }
 
 pub fn save_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) {
-    let p = root.join(".hostdeck-mods.json");
-    if let Ok(txt) = serde_json::to_string_pretty(meta) {
-        let _ = fs::write(p, txt);
-    }
+    let _ = write_content_meta(root, meta);
+}
+
+// Replace the server's record, not the contents of a linked file in another profile.
+fn write_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) -> Result<(), String> {
+    use std::io::Write;
+    let body = serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(|e| e.to_string())?;
+    tmp.write_all(&body).map_err(|e| e.to_string())?;
+    tmp.persist(root.join(".hostdeck-mods.json")).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
