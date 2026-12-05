@@ -14,6 +14,7 @@ pub mod mod_repair;
 pub mod pack_archive;
 pub mod server_core;
 pub mod server_mgr;
+pub mod server_pack;
 pub mod sys_linux;
 pub mod sys_win;
 pub mod worlds;

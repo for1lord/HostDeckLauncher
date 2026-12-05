@@ -280,6 +280,7 @@ export type CatalogTransfer =
   | { kind: 'file'; file: string; stage: 'downloading'; received: number; total: number | null }
   | { kind: 'dependency'; project: string }
   | { kind: 'importing' }
+  | { kind: 'serverSetup' }
   | { kind: 'packFiles'; processed: number; total: number };
 
 export interface CatalogInstallReport {
@@ -291,6 +292,17 @@ export interface ImportReport {
   instance: Instance;
   downloadedFiles: number;
   skippedWarnings: string[];
+}
+
+export interface PackServerVersions {
+  core: string | null;
+  mcVersion: string | null;
+  loaderVersion: string | null;
+}
+export interface PreparedServerPack extends PackServerVersions {
+  token: string;
+  name: string;
+  files: number;
 }
 
 export interface CompanionSyncResp {

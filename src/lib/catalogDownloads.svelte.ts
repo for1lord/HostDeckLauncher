@@ -16,7 +16,7 @@ type DownloadState =
   | { kind: 'installed' | 'warning' | 'error'; detail: string };
 export interface CatalogDownload extends DownloadSelection { id: number; state: DownloadState }
 type Result = { detail: string; warnings?: string[] };
-type Work = (report: (transfer: CatalogTransfer) => void) => Promise<Result>;
+type Work = (report: (transfer: CatalogTransfer) => void) => Promise<Result | null>;
 export const unfinished = (e: CatalogDownload) => e.state.kind === 'active' || e.state.kind === 'queued';
 export const packResult = (rep: ImportReport): Result => ({
   detail: `Профиль «${rep.instance.name}» создан. Скачано файлов: ${rep.downloadedFiles}.`, warnings: rep.skippedWarnings,
@@ -59,9 +59,14 @@ export class CatalogDownloads {
     const update = (state: DownloadState) => this.publish([{ ...job, state }, ...this.entries.filter(e => e.id !== job.id)]);
     update({ kind: 'active', transfer: null }); // acquire the slot before the first await
     try {
-      const { detail, warnings } = await work(transfer => {
+      const result = await work(transfer => {
         if (this.active?.id === job.id) update({ kind: 'active', transfer });
       });
+      if (!result) { // User cancelled server setup; not a successful installation or a failure.
+        this.entries = this.entries.filter(e => e.id !== job.id);
+        return;
+      }
+      const { detail, warnings } = result;
       const message = warnings?.length ? `${detail} Предупреждений: ${warnings.length}. ${warnings[0]}` : detail;
       update({ kind: warnings?.length ? 'warning' : 'installed', detail: message });
       this.notify(`«${job.title}»: ${message}`, warnings?.length ? 'info' : 'ok');

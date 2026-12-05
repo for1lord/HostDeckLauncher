@@ -4,13 +4,17 @@
 use super::pack_archive::safe_component;
 use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tempfile::TempDir;
 
 pub const CHUNK_SIZE: usize = 1024 * 1024;
 
 pub(crate) fn private_staging_dir(prefix: &str) -> Result<TempDir, String> {
+    private_staging_dir_in(prefix, &std::env::temp_dir())
+}
+
+pub(crate) fn private_staging_dir_in(prefix: &str, parent: &Path) -> Result<TempDir, String> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -19,7 +23,7 @@ pub(crate) fn private_staging_dir(prefix: &str) -> Result<TempDir, String> {
     }
     builder
         .prefix(prefix)
-        .tempdir()
+        .tempdir_in(parent)
         .map_err(|e| e.to_string())
 }
 

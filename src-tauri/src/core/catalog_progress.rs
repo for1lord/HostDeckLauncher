@@ -1,4 +1,4 @@
-use crate::core::mc_meta::{download_file_with_progress, FileProgress};
+use crate::core::mc_meta::{download_bounded, FileProgress};
 use serde::Serialize;
 use std::path::Path;
 use tauri::ipc::{Channel, JavaScriptChannelId};
@@ -55,8 +55,12 @@ impl CatalogProgress {
         dest: &Path,
         sha1: Option<&str>,
     ) -> Result<(), String> {
+        self.download_limited(client, url, dest, sha1, u64::MAX).await
+    }
+
+    pub async fn download_limited(&self, client: &reqwest::Client, url: &str, dest: &Path, sha1: Option<&str>, limit: u64) -> Result<(), String> {
         let name = dest.file_name().unwrap_or_default().to_string_lossy();
-        download_file_with_progress(client, url, dest, sha1, |progress| {
+        download_bounded(client, url, dest, sha1, limit, |progress| {
             if let Some(channel) = &self.0 {
                 let _ = channel.send(CatalogTransfer::File { file: name.to_string(), progress });
             }

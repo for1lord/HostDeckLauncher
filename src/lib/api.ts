@@ -29,6 +29,8 @@ import type {
   McVersionItem,
   ModSideOverride,
   NetworkInfo,
+  PackServerVersions,
+  PreparedServerPack,
   PendingCfFile,
   PendingInstanceUpdate,
   PortProbeResult,
@@ -281,9 +283,15 @@ export const api = {
       onProgress: catalogChannel(report),
     }),
   resolvePackLink: (link: PackLink) => call<{ projectId: string; versionId: string | null }>('resolve_pack_link', link),
-  installDroppedFile: (file: File, instanceId: string | null, report: OnCatalogProgress) =>
+  installDroppedFile: (file: File, instanceId: string | null, report: OnCatalogProgress, pendingOnly = false) =>
     withDroppedFile(file, report, token => call<{ kind: 'pack'; result: ImportReport } | { kind: 'pending'; result: CollectPendingResp }>(
-      'install_dropped_file', { token, instanceId, onProgress: catalogChannel(report) })),
+      'install_dropped_file', { token, instanceId, pendingOnly, onProgress: catalogChannel(report) })),
+  prepareDroppedServerPack: (file: File, report: OnCatalogProgress) =>
+    withDroppedFile(file, report, token => call<PreparedServerPack>('prepare_dropped_server_pack', { token, onProgress: catalogChannel(report) })),
+  prepareLinkedServerPack: (link: PackLink, report: OnCatalogProgress) =>
+    call<PreparedServerPack>('prepare_catalog_server_pack', { ...link, onProgress: catalogChannel(report) }),
+  createServerFromPack: (token: string, versions: PackServerVersions) => call<ServerEntry>('create_server_from_pack', { token, versions }),
+  discardServerPack: (token: string) => call<void>('discard_server_pack', { token }),
   installRepairJar: (file: File, { target, missing }: ModRepair, report: OnCatalogProgress) =>
     withDroppedFile(file, report, token => call<string>('install_repair_jar', {
       token, serverId: target.id, loader: target.loader, mcVersion: target.mcVersion, requiredId: missing.id,

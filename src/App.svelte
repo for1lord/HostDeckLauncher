@@ -1,9 +1,8 @@
 <script lang="ts">
   import { isPluginCore } from './lib/catalogBrowse';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import PackDropZone from './components/PackDropZone.svelte';
+  import PackImport from './components/PackImport.svelte';
   import type { ModRepair, RepairActions } from './lib/missingMods';
-  import type { PackLink } from './lib/packDrop';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
   import CreateModals from './components/CreateModals.svelte';
@@ -488,50 +487,25 @@
   }
 
   // Do not pull the user away from another view/profile when a slow import ends.
-  function packOpener() {
-    const view = activeView, instanceId = selectedInstanceId;
-    return (inst: Instance) => addPack(inst, activeView === view && (view !== 'instances' || selectedInstanceId === instanceId));
-  }
-
-  function handleDrop(files: File[], links: PackLink[]) {
-    if (!loaded || !isTauriEnv()) { addToast('Импорт доступен в настольном лаунчере', 'info'); return; }
-    const created = packOpener(), profileId = activeInstance?.id ?? null, profileName = activeInstance?.name;
-    let added = 0;
-    if (links.length) {
-      for (const link of links) {
-        if (catalogDownloads.enqueue({ source: link.source, projectId: link.project, targetKey: 'new-profile',
-          title: link.project, destination: 'Новый профиль', version: link.version }, async report => {
-          const ref = await api.resolvePackLink(link);
-          const rep = await api.installModpack({ source: link.source, ...ref }, report);
-          created(rep.instance);
-          return packResult(rep);
-        })) added++;
-      }
-    } else if (files.length) {
-      for (const file of files) {
-        const archive = /\.(zip|mrpack)$/i.test(file.name);
-        if (catalogDownloads.enqueue({ source: 'local', projectId: JSON.stringify([file.name, file.size, file.lastModified]),
-          targetKey: archive ? 'new-profile' : `pending:${profileId}`, title: file.name,
-          destination: archive ? 'Импорт архива' : `Ожидаемые файлы: ${profileName ?? 'нет профиля'}`, version: null }, async report => {
-          const res = await api.installDroppedFile(file, profileId, report);
-          if (res.kind === 'pack') { created(res.result.instance); return packResult(res.result); }
-          pendingRefreshTick++;
-          return { detail: `В профиль «${profileName}» перенесено файлов: ${res.result.collected}.` };
-        })) added++;
-      }
-    } else {
-      addToast('Перетащите файл сборки или HTTPS-ссылку на сборку Modrinth / CurseForge', 'info');
-      return;
-    }
-    if (!added) addToast('Уже в очереди', 'info');
-    else if (activeView !== 'catalog') addToast(`Добавлено: ${added}. Ход установки: Каталог → Загрузки`, 'info');
+  function captureDrop() {
+    const view = activeView, inst = selectedInstanceId, sid = selectedServerId, tab = serverSubTab;
+    const canOpen = () => activeView === view && (view !== 'instances' || selectedInstanceId === inst) &&
+      (view !== 'servers' || (selectedServerId === sid && serverSubTab === tab));
+    return {
+      profile: (i: Instance) => addPack(i, canOpen()),
+      server: (s: ServerEntry) => {
+        const open = canOpen() && !catalogDownloads.entries.some(e => e.state.kind === 'queued');
+        servers = [...servers.filter(old => old.id !== s.id), s];
+        if (open) void selectServer(s.id, 'overview');
+      },
+    };
   }
 
   async function importArchive() {
     try {
       const path = await api.pickImportArchive();
       if (!path) return;
-      const created = packOpener();
+      const created = captureDrop().profile;
       const added = catalogDownloads.enqueue({ source: 'local', projectId: path, targetKey: 'new-profile',
         title: path.split(/[\\/]/).pop() || 'Архив', destination: 'Новый профиль', version: null }, async report => {
         const rep = await api.importModpack(path, null, report);
@@ -738,7 +712,8 @@
   </main>
 </div>
 
-<PackDropZone onDrop={handleDrop} bind:hovering={dragOverWindow} />
+<PackImport ready={loaded && isTauriEnv()} profile={activeInstance} downloads={catalogDownloads} capture={captureDrop}
+  onPending={() => pendingRefreshTick++} onToast={addToast} bind:hovering={dragOverWindow} />
 
 <CreateModals
   mode={createModalMode}

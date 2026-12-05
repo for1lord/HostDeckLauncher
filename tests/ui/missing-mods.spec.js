@@ -169,6 +169,7 @@ test('the repair rows own local drops, but a subsequent archive dropped elsewher
     f.handlers.install_dropped_file = () => ({ kind: 'pack', result: { instance: { ...f.boot.instances[0], id: 'new-pack', name: 'New pack' }, downloadedFiles: 0, skippedWarnings: [] } });
   });
   await dropFile(page.locator('.console-body'), 'new.mrpack');
+  await button(page.getByRole('dialog'), 'Профиль одиночной игры').click();
   await expect(page.locator('.side-item.active')).toContainText('New pack');
   expect((await calls(page, 'install_dropped_file')).map(c => c.token)).toEqual(['new.mrpack']);
   expect(await calls(page, 'install_repair_jar')).toEqual([]);

@@ -1,4 +1,6 @@
 use super::dirs::{sanitize_id, AppDirs};
+use crate::models::LoaderKind;
+use serde::Deserialize;
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
@@ -10,6 +12,57 @@ pub enum PackFormat {
     Modrinth,
     CurseForge,
     Prism,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MrpackIndex {
+    pub name: Option<String>,
+    pub dependencies: std::collections::HashMap<String, String>,
+    pub files: Vec<MrpackFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MrpackFile {
+    pub path: String,
+    pub file_size: Option<u64>,
+    pub hashes: std::collections::HashMap<String, String>,
+    pub downloads: Vec<String>,
+    pub env: Option<MrpackEnv>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct MrpackEnv {
+    pub client: Option<String>,
+    pub server: Option<String>,
+}
+
+impl MrpackIndex {
+    pub fn read(zip: &mut ZipArchive<File>) -> Result<Self, String> {
+        let entry = zip
+            .by_name("modrinth.index.json")
+            .map_err(|_| "Нет modrinth.index.json")?;
+        if entry.size() > 16 * 1024 * 1024 {
+            return Err("Слишком большой modrinth.index.json".into());
+        }
+        serde_json::from_reader(BufReader::new(entry.take(16 * 1024 * 1024 + 1)))
+            .map_err(|e| format!("Ошибка JSON mrpack: {e}"))
+    }
+
+    pub fn loader(&self) -> (LoaderKind, Option<String>) {
+        if let Some(v) = self.dependencies.get("fabric-loader") {
+            (LoaderKind::Fabric, Some(v.clone()))
+        } else if let Some(v) = self.dependencies.get("quilt-loader") {
+            (LoaderKind::Quilt, Some(v.clone()))
+        } else if let Some(v) = self.dependencies.get("neoforge") {
+            (LoaderKind::NeoForge, Some(v.clone()))
+        } else if let Some(v) = self.dependencies.get("forge") {
+            (LoaderKind::Forge, Some(v.clone()))
+        } else {
+            (LoaderKind::Vanilla, None)
+        }
+    }
 }
 
 /// A .zip can also be an outstanding CurseForge resource pack. A filename (or
