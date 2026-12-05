@@ -133,6 +133,7 @@ function previewBootstrap(): BootstrapData {
       companionIpcPort: 29485,
       showTooltips: true,
       autoUpdateMods: false,
+      repairClientPackMods: true,
       curseforgeApiKey: '',
       sidePanelCollapsed: false,
     },
@@ -591,6 +592,7 @@ export async function subscribeEvents(handlers: {
   onInstanceStatus?: (ev: InstanceStatusEvent) => void;
   onInstanceSelect?: (id: string) => void;
   onLaunchError?: (err: string) => void;
+  onClientPackRestored?: (ev: { id: string; count: number }) => void;
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
   onServerLogReset?: (id: number) => void;
@@ -617,6 +619,9 @@ export async function subscribeEvents(handlers: {
   }
   if (handlers.onLaunchError) {
     unsubs.push(await listen<string>('launch-error', (e) => handlers.onLaunchError?.(e.payload)));
+  }
+  if (handlers.onClientPackRestored) {
+    unsubs.push(await listen<{ id: string; count: number }>('client-pack-restored', (e) => handlers.onClientPackRestored?.(e.payload)));
   }
   if (handlers.onInstanceLog) {
     unsubs.push(

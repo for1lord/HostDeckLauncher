@@ -790,6 +790,25 @@ textarea:focus-visible {
   gap: 8px;
 }
 
+/* Keep card actions beside the title when they fit, below it when they don't.
+   Pack names often have no spaces: wrap the title, not the button label. */
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.card-header h3 {
+  display: block;
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.card-header > button { flex: none; }
+
 /* Forms, Sliders, Segmented Controls, Switches */
 .field {
   margin-bottom: 11px;

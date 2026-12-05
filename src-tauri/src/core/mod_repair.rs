@@ -163,6 +163,58 @@ fn provides(
     }
 }
 
+/// Top-level identities of a physical client JAR (including client-only and
+/// disabled files). This is not the server environment/dependency validator.
+/// Empty means a valid archive with no recognized descriptor, not a match.
+pub(super) fn client_jar_ids(path: &Path, loader: &str) -> Result<Vec<String>, String> {
+    let mut jar = ZipArchive::new(File::open(path).map_err(|e| e.to_string())?)
+        .map_err(|_| "Файл не является JAR-архивом".to_owned())?;
+    let mut ids = Vec::new();
+    let quilt = loader == "quilt" && jar.index_for_name("quilt.mod.json").is_some();
+    if quilt
+        || (matches!(loader, "fabric" | "quilt") && jar.index_for_name("fabric.mod.json").is_some())
+    {
+        let desc = if quilt {
+            "quilt.mod.json"
+        } else {
+            "fabric.mod.json"
+        };
+        let v: Value =
+            serde_json::from_str(&manifest(&mut jar, desc)?).map_err(|e| e.to_string())?;
+        let decl = if quilt { &v["quilt_loader"] } else { &v };
+        ids.extend(decl["id"].as_str().map(str::to_owned));
+        ids.extend(
+            decl["provides"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.as_str().or_else(|| p["id"].as_str()))
+                .map(str::to_owned),
+        );
+    } else if matches!(loader, "forge" | "neoforge") {
+        if let Some(desc) = ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"]
+            .into_iter()
+            .find(|n| jar.index_for_name(n).is_some())
+        {
+            let meta: ForgeManifest =
+                toml::from_str(&manifest(&mut jar, desc)?).map_err(|e| e.to_string())?;
+            ids.extend(meta.mods.into_iter().map(|m| m.id));
+        } else if jar.index_for_name("mcmod.info").is_some() {
+            let meta: Value = serde_json::from_str(&manifest(&mut jar, "mcmod.info")?)
+                .map_err(|e| e.to_string())?;
+            ids.extend(
+                meta.as_array()
+                    .or_else(|| meta["modList"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["modid"].as_str())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Ok(ids)
+}
+
 pub fn jar_name(name: &str) -> Result<&str, String> {
     if !safe_component(name) || name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".jar") {
         return Err("Ожидается файл мода с расширением .jar".into());
@@ -170,7 +222,7 @@ pub fn jar_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-fn physical_directory(path: &Path) -> bool {
+pub(super) fn physical_directory(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };

@@ -160,21 +160,19 @@ pub async fn launch_instance(
     inst: Instance,
     account: Account,
     settings: LauncherSettings,
+    cf_key: String,
     quick_play_addr: Option<String>,
     running_map: Arc<Mutex<HashMap<String, RunningInstance>>>,
     instances_state: Arc<Mutex<Vec<Instance>>>,
 ) -> Result<(), String> {
     {
         let map = running_map.lock().unwrap();
-        let list = instances_state.lock().unwrap();
-        let busy_status = list
-            .iter()
-            .find(|x| x.id == inst.id)
-            .map(|x| x.status.as_str())
-            .unwrap_or("stopped");
-        if map.contains_key(&inst.id) || matches!(busy_status, "running" | "preparing") {
+        let mut list = instances_state.lock().unwrap();
+        let slot = list.iter_mut().find(|x| x.id == inst.id).ok_or("Инстанс не найден")?;
+        if map.contains_key(&inst.id) || matches!(slot.status.as_str(), "running" | "preparing") {
             return Err("Этот инстанс уже запущен или подготавливается".to_owned());
         }
+        slot.status = "preparing".into(); // reserve under the same lock as the busy check
     }
 
     emit_instance_status(&app, &instances_state, &inst.id, "preparing", None, None);
@@ -189,6 +187,31 @@ pub async fn launch_instance(
     fs::create_dir_all(&mc_dir).map_err(|e| e.to_string())?;
     let log_file = dirs.logs.join(format!("inst-{}.log", inst.id));
     let _ = fs::write(&log_file, "");
+
+    if settings.repair_client_pack_mods && inst.loader != LoaderKind::Vanilla {
+        let log = |text: &str| {
+            let line = format!("[HostDeck] {text}");
+            append_instance_log(&dirs, &inst.id, &line);
+            let _ = app.emit("instance-log", serde_json::json!({ "id": inst.id, "line": line }));
+        };
+        let report = super::client_repair::before_launch(
+            &dirs.instance_dir(&inst.id),
+            &inst.mc_version,
+            inst.loader.as_str(),
+            &cf_key,
+            |label| emit_progress(Some(&app), "launch", label, 2, 100, false, None),
+            log,
+        )
+        .await
+        .inspect_err(|e| log(e))?;
+        if report.restored > 0 {
+            let _ = app.emit("client-pack-restored", serde_json::json!({ "id": inst.id, "count": report.restored }));
+        }
+        if let Some(e) = report.incomplete {
+            log(&e);
+            return Err(e);
+        }
+    }
 
     emit_progress(Some(&app), "launch", "Подготовка загрузчика...", 5, 100, false, None);
 

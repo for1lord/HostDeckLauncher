@@ -167,8 +167,10 @@ test('detect the Fabric launch jar behind a Paper configuration; repair it witho
   const notice = page.locator('.core-detection');
   await expect(notice).toContainText('На диске: Fabric 1.20.1');
   await expect(notice).toContainText('В настройках: Paper 1.20.1');
-  await button(page, /Плагины .* и бэкапы/).click();
+  await button(page, 'Моды, плагины и бэкапы').click();
   await expect(notice).toContainText('В настройках: Paper');
+  await expect(button(page, 'Моды')).toHaveAttribute('aria-pressed', 'true'); // actual Fabric artifact
+  await expect(button(page, 'Из каталога')).toBeDisabled();
   await button(page, 'Обзор и ядро').click();
   await tickServers(page);
   expect(await calls(page, 'inspect_server_core_cmd')).toHaveLength(1);

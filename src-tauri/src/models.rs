@@ -255,6 +255,8 @@ pub struct LauncherSettings {
     pub show_tooltips: bool,
     #[serde(default)]
     pub auto_update_mods: bool,
+    #[serde(default = "default_true")]
+    pub repair_client_pack_mods: bool,
     #[serde(default)]
     pub curseforge_api_key: String,
     #[serde(default)]
@@ -276,6 +278,7 @@ impl Default for LauncherSettings {
             companion_ipc_port: 29485,
             show_tooltips: true,
             auto_update_mods: false,
+            repair_client_pack_mods: true,
             curseforge_api_key: String::new(),
             side_panel_collapsed: false,
         }
