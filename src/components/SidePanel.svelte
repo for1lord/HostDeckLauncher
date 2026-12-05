@@ -46,7 +46,7 @@
       {/if}
       <div class="collection-actions">
         {#if mode === 'instances'}
-          <button type="button" class="icon-btn-sm" data-tip="Импортировать сборку в новый профиль (.mrpack, CurseForge .zip или Prism)" aria-label="Импорт сборки" onclick={onImportModpack}>
+          <button type="button" class="icon-btn-sm" data-tip="Импортировать сборку в новый профиль. Можно также перетащить архив или ссылку на сборку прямо в окно." aria-label="Импорт сборки" onclick={onImportModpack}>
             {@html ICONS.upload}
           </button>
         {/if}

@@ -1,5 +1,6 @@
 mod browse;
 mod description;
+pub mod pack_links;
 #[cfg(test)]
 mod installed_tests;
 
@@ -66,7 +67,7 @@ pub fn content_subdir(project_type: &str) -> &'static str {
     }
 }
 
-fn catalog_client() -> Result<reqwest::Client, String> {
+pub(crate) fn catalog_client() -> Result<reqwest::Client, String> {
     // These JSON endpoints are fixed. Don't forward the CurseForge API key to a redirect.
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -867,38 +868,46 @@ fn check_cf_status(resp: reqwest::Response, context: &str) -> Result<reqwest::Re
         .map_err(|e| format!("CurseForge {context} HTTP: {e}"))
 }
 
+const MR_BASE: &str = "https://api.modrinth.com/v2";
+
+pub async fn find_modrinth_project_by_hash(
+    client: &reqwest::Client,
+    hash: &str,
+) -> Result<Option<String>, String> {
+    #[derive(Deserialize)]
+    struct VersionProject {
+        project_id: String,
+    }
+    let lookup = description::modrinth_version_file_path(hash)?;
+    let response = client
+        .get(format!("{MR_BASE}{lookup}"))
+        .send()
+        .await
+        .map_err(|e| format!("Modrinth: {e}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let version: VersionProject = response
+        .error_for_status()
+        .map_err(|e| format!("Modrinth: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Modrinth JSON: {e}"))?;
+    Ok(Some(version.project_id))
+}
+
 pub async fn fetch_catalog_description(
     provider: CatalogProvider,
     project_id: Option<&str>,
     sha1: Option<&str>,
     cf_key: &str,
 ) -> Result<Option<String>, String> {
-    const MR_BASE: &str = "https://api.modrinth.com/v2";
     let client = catalog_client()?;
     let path = match (project_id, sha1) {
         (Some(id), None) => provider.description_path(id)?,
         (None, Some(hash)) if provider == CatalogProvider::Modrinth => {
-            #[derive(Deserialize)]
-            struct VersionProject {
-                project_id: String,
-            }
-            let lookup = description::modrinth_version_file_path(hash)?;
-            let response = client
-                .get(format!("{MR_BASE}{lookup}"))
-                .send()
-                .await
-                .map_err(|e| format!("Modrinth: {e}"))?;
-            // An unpublished/local file is not a network error or an empty author body.
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Ok(None);
-            }
-            let version: VersionProject = response
-                .error_for_status()
-                .map_err(|e| format!("Modrinth: {e}"))?
-                .json()
-                .await
-                .map_err(|e| format!("Modrinth JSON: {e}"))?;
-            provider.description_path(&version.project_id)?
+            let Some(id) = find_modrinth_project_by_hash(&client, hash).await? else { return Ok(None) };
+            provider.description_path(&id)?
         }
         _ => return Err("Укажите ID проекта или SHA-1 файла Modrinth".into()),
     };

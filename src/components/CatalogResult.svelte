@@ -8,9 +8,10 @@
     hit: CatalogHit;
     layout: CatalogLayout;
     onOpen: (opener: HTMLButtonElement) => void;
+    onCopy: (event: MouseEvent) => void;
     children: Snippet;
   }
-  let { hit, layout, onOpen, children }: Props = $props();
+  let { hit, layout, onOpen, onCopy, children }: Props = $props();
   const count = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 });
   const supported = (side: string) => side === 'required' || side === 'optional';
   let environment = $derived(supported(hit.clientSide) ? (supported(hit.serverSide) ? 'Клиент и сервер' : 'Клиент')
@@ -29,7 +30,7 @@
     <span>{hit.title.slice(0, 1).toUpperCase()}</span>
   </button>
   <header>
-    <h3 class="mod-title"><button type="button" class="project-name" onclick={(e) => onOpen(e.currentTarget)}>{hit.title}</button></h3>
+    <h3 class="mod-title"><button type="button" class="project-name" data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={onCopy} onclick={(e) => onOpen(e.currentTarget)}>{hit.title}</button></h3>
     <div class="byline">
       {#if hit.author}<span>{hit.author}</span>{/if}
       <span class="downloads" title={`Загрузки: ${hit.downloads.toLocaleString('ru-RU')}`}>

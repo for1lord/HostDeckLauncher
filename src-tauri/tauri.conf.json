@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "dragDropEnabled": false,
         "title": "HostDeck Launcher",
         "width": 1380,
         "height": 860,

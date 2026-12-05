@@ -9,7 +9,8 @@
   import CatalogResultsBar from './CatalogResultsBar.svelte';
   import { categoryTitle, isPluginCore, readCatalogLayout, saveCatalogLayout, type CatalogLayout } from '../lib/catalogBrowse';
   import CatalogDownloadList from './CatalogDownloadList.svelte';
-  import type { CatalogDownloads } from '../lib/catalogDownloads.svelte';
+  import { packResult, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
+  import { copyProjectLink, projectPageUrl } from '../lib/projectLinks';
   import { ICONS } from '../lib/icons';
   import type {
     CatalogCategory,
@@ -126,6 +127,10 @@
   function openProject(hit: CatalogHit, opener: HTMLButtonElement) {
     returnPoint = { opener, grid: gridEl?.scrollTop ?? 0, view: catalogEl?.scrollTop ?? 0 };
     openedProject = hit;
+  }
+
+  function copyLink(e: MouseEvent, hit: CatalogHit) {
+    return copyProjectLink(e, () => projectPageUrl(source, projectType, hit.projectId, hit.slug), onToast);
   }
 
   async function backToResults() {
@@ -366,42 +371,28 @@
   });
 
   let targetKey = $derived(projectType === 'modpack' ? 'new-profile' : `${targetKind}:${targetId}:${projectType}`);
-  let installing = $derived(Boolean(downloads.active));
-  let installingProject = $derived(downloads.active?.source === source && downloads.active?.targetKey === targetKey
-    ? downloads.active.projectId : null);
-
-  async function quickInstall(hit: CatalogHit, version?: CatalogVersion) {
-    if (downloads.active || installHint || (!version && (loadingInstalled || isHitInstalled(hit)))) return;
-    const isPack = projectType === 'modpack';
-    const id = downloads.begin({
-      title: hit.title, projectId: hit.projectId, source, targetKey, version: version?.versionNumber ?? null,
-      destination: isPack ? 'Новый профиль' : `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target?.name}`,
-    });
-    if (id === undefined) return;
-    pickedProject = null; // Reveal progress in the sidebar for explicitly selected versions too.
+  function quickInstall(hit: CatalogHit, version?: CatalogVersion) {
+    if (installHint || (!version && (loadingInstalled || isHitInstalled(hit)))) return;
+    // Freeze the target and all compatibility/version choices at click time. The
+    // worker may run long after this view has changed filters or been destroyed.
     const params = { source, projectId: hit.projectId, versionId: version?.id, loader, mcVersion: mcFilter.trim() || null };
-    const onProgress = downloads.progressHandler(id);
-    try {
+    const item = { ...params, targetKind, targetId, projectType };
+    const isPack = projectType === 'modpack', iconUrl = hit.iconUrl;
+    const created = onCreatedInstance, installed = onContentInstalled;
+    if (downloads.enqueue({
+      title: hit.title, projectId: hit.projectId, packSlug: isPack ? hit.slug : undefined, source, targetKey, version: version?.versionNumber ?? null,
+      destination: isPack ? 'Новый профиль' : `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target?.name}`,
+    }, async report => {
       if (isPack) {
-        const rep = await api.installModpack({ ...params, iconUrl: hit.iconUrl }, onProgress);
-        const detail = `Профиль «${rep.instance.name}» создан. Скачано файлов: ${rep.downloadedFiles}.`;
-        downloads.complete(id, detail, rep.skippedWarnings);
-        onCreatedInstance(rep.instance);
-        onToast(detail + (rep.skippedWarnings.length ? ` Предупреждений: ${rep.skippedWarnings.length}.` : ''),
-          rep.skippedWarnings.length ? 'info' : 'ok');
-      } else {
-        // Modrinth v2 reports plugins and datapacks as 'mod'; install the searched category.
-        const rep = await api.installCatalogItem({ ...params, targetKind, targetId, projectType }, onProgress);
-        const detail = rep.installedFiles.length === 1 ? rep.installedFiles[0] : `Установлено файлов: ${rep.installedFiles.length}.`;
-        downloads.complete(id, detail, rep.skippedWarnings);
-        onContentInstalled();
-        onToast(rep.skippedWarnings.length ? `«${hit.title}»: предупреждений — ${rep.skippedWarnings.length}. См. загрузки.`
-          : `Установлено: ${rep.installedFiles.join(', ')}`, rep.skippedWarnings.length ? 'info' : 'ok');
+        const rep = await api.installModpack({ ...params, iconUrl }, report);
+        created(rep.instance);
+        return packResult(rep);
       }
-    } catch (e) {
-      downloads.fail(id, String(e));
-      onToast(`Не удалось установить «${hit.title}»: ${e}`, 'err');
-    }
+      const rep = await api.installCatalogItem(item, report);
+      installed();
+      return { detail: rep.installedFiles.length === 1 ? rep.installedFiles[0] : `Установлено файлов: ${rep.installedFiles.length}.`,
+        warnings: rep.skippedWarnings };
+    })) pickedProject = null;
   }
 </script>
 
@@ -414,12 +405,13 @@
 
 {#snippet projectActions(hit: CatalogHit)}
   {@const installed = isHitInstalled(hit)}
+  {@const pending = downloads.pending(source, hit.projectId, targetKey, projectType === 'modpack' ? hit.slug : undefined)}
   <button type="button" class="project-action {installed ? 'btn-secondary installed' : 'btn-primary'}"
-    disabled={installing || loadingInstalled || installed || Boolean(installHint)} title={installHint || undefined} onclick={() => quickInstall(hit)}>
+    disabled={Boolean(pending) || loadingInstalled || installed || Boolean(installHint)} title={installHint || undefined} onclick={() => quickInstall(hit)}>
     {@html ICONS.download}
-    {installingProject === hit.projectId ? 'Загрузка...' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
+    {pending?.state.kind === 'active' ? 'Загрузка...' : pending ? 'В очереди' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
   </button>
-  <button type="button" class="project-action btn-secondary mini" disabled={installing} onclick={() => pickedProject = hit}>Версии</button>
+  <button type="button" class="project-action btn-secondary mini" disabled={Boolean(pending)} onclick={() => pickedProject = hit}>Версии</button>
 {/snippet}
 
 {#if !suspended}
@@ -550,7 +542,7 @@
         </div>
       {:else}
         {#each hits as hit (hit.projectId)}
-          <CatalogResult {hit} {layout} onOpen={(opener) => openProject(hit, opener)}>
+          <CatalogResult {hit} {layout} onCopy={e => copyLink(e, hit)} onOpen={(opener) => openProject(hit, opener)}>
             {@render projectActions(hit)}
           </CatalogResult>
         {/each}
@@ -616,7 +608,7 @@
 </div>
 
 {#if openedProject}
-  <CatalogProjectPage project={openedProject} reference={{ source, projectId: openedProject.projectId }}
+  <CatalogProjectPage onCopy={e => openedProject && copyLink(e, openedProject)} project={openedProject} reference={{ source, projectId: openedProject.projectId }}
     typeLabel={PROJECT_TABS.find(([pt]) => pt === projectType)?.[1] ?? ''}
     destination={projectType === 'modpack' ? 'Новый профиль' : target ? `${targetKind === 'server' ? 'Сервер' : 'Профиль'}: ${target.name}` : ''}
     {installHint} onBack={backToResults} {onToast}>
@@ -656,7 +648,7 @@
                 type="button"
                 class="btn-primary"
                 style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
-                disabled={installing || Boolean(installHint)}
+                disabled={Boolean(downloads.pending(source, pickedProject.projectId, targetKey, projectType === 'modpack' ? pickedProject.slug : undefined)) || Boolean(installHint)}
                 title={installHint || undefined}
                 onclick={() => pickedProject && quickInstall(pickedProject, v)}
               >

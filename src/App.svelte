@@ -1,7 +1,8 @@
 <script lang="ts">
   import { isPluginCore } from './lib/catalogBrowse';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import PackDropZone from './components/PackDropZone.svelte';
+  import type { PackLink } from './lib/packDrop';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
   import CreateModals from './components/CreateModals.svelte';
@@ -14,7 +15,7 @@
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
-  import { CatalogDownloads } from './lib/catalogDownloads.svelte';
+  import { CatalogDownloads, packResult } from './lib/catalogDownloads.svelte';
   import type {
     Account,
     Instance,
@@ -40,7 +41,7 @@
   let serverSubTab = $state<ServerTab>('overview');
   let configuringCatalogKey = $state(false);
   let catalogProjectType = $state('mod');
-  const catalogDownloads = new CatalogDownloads();
+  const catalogDownloads = new CatalogDownloads(addToast);
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state<string | null>(null);
@@ -422,35 +423,6 @@
       window.removeEventListener('focus', refreshTunnelsOnFocus);
     });
 
-    if (isTauriEnv()) {
-      try {
-        const unlistenDrop = await getCurrentWebview().onDragDropEvent(async (ev) => {
-          if (ev.payload.type === 'enter' || ev.payload.type === 'over') {
-            dragOverWindow = true;
-          } else if (ev.payload.type === 'leave') {
-            dragOverWindow = false;
-          } else if (ev.payload.type === 'drop') {
-            dragOverWindow = false;
-            const instId = untrack(() => selectedInstanceId);
-            const paths = ev.payload.paths ?? [];
-            if (!instId || paths.length === 0) return;
-            try {
-              const res = await api.importDroppedCfFiles(instId, paths);
-              if (res.collected > 0) {
-                addToast(`Установлено перетаскиванием: ${res.collected} файл(ов)`, 'ok');
-                pendingRefreshTick += 1;
-              } else {
-                addToast('Перетащённые файлы не совпали с ожидаемыми модами CurseForge', 'info');
-              }
-            } catch (e) {
-              addToast(String(e), 'err');
-            }
-          }
-        });
-        unsubs.push(unlistenDrop);
-      } catch {}
-    }
-
     pushUiHealth();
   });
 
@@ -477,22 +449,67 @@
     }
   }
 
+  function addPack(inst: Instance, open: boolean) {
+    instances = [...instances, inst];
+    if (open && !catalogDownloads.entries.some(e => e.state.kind === 'queued')) {
+      selectedInstanceId = inst.id;
+      activeView = 'instances';
+    }
+  }
+
+  // Do not pull the user away from another view/profile when a slow import ends.
+  function packOpener() {
+    const view = activeView, instanceId = selectedInstanceId;
+    return (inst: Instance) => addPack(inst, activeView === view && (view !== 'instances' || selectedInstanceId === instanceId));
+  }
+
+  function handleDrop(files: File[], links: PackLink[]) {
+    if (!loaded || !isTauriEnv()) { addToast('Импорт доступен в настольном лаунчере', 'info'); return; }
+    const created = packOpener(), profileId = activeInstance?.id ?? null, profileName = activeInstance?.name;
+    let added = 0;
+    if (links.length) {
+      for (const link of links) {
+        if (catalogDownloads.enqueue({ source: link.source, projectId: link.project, targetKey: 'new-profile',
+          title: link.project, destination: 'Новый профиль', version: link.version }, async report => {
+          const ref = await api.resolvePackLink(link);
+          const rep = await api.installModpack({ source: link.source, ...ref }, report);
+          created(rep.instance);
+          return packResult(rep);
+        })) added++;
+      }
+    } else if (files.length) {
+      for (const file of files) {
+        const archive = /\.(zip|mrpack)$/i.test(file.name);
+        if (catalogDownloads.enqueue({ source: 'local', projectId: JSON.stringify([file.name, file.size, file.lastModified]),
+          targetKey: archive ? 'new-profile' : `pending:${profileId}`, title: file.name,
+          destination: archive ? 'Импорт архива' : `Ожидаемые файлы: ${profileName ?? 'нет профиля'}`, version: null }, async report => {
+          const res = await api.installDroppedFile(file, profileId, report);
+          if (res.kind === 'pack') { created(res.result.instance); return packResult(res.result); }
+          pendingRefreshTick++;
+          return { detail: `В профиль «${profileName}» перенесено файлов: ${res.result.collected}.` };
+        })) added++;
+      }
+    } else {
+      addToast('Перетащите файл сборки или HTTPS-ссылку на сборку Modrinth / CurseForge', 'info');
+      return;
+    }
+    if (!added) addToast('Уже в очереди', 'info');
+    else if (activeView !== 'catalog') addToast(`Добавлено: ${added}. Ход установки: Каталог → Загрузки`, 'info');
+  }
+
   async function importArchive() {
     try {
       const path = await api.pickImportArchive();
       if (!path) return;
-      addToast('Импорт сборки начат...', 'info');
-      const rep = await api.importModpack(path, null);
-      instances = [...instances, rep.instance];
-      selectedInstanceId = rep.instance.id;
-      activeView = 'instances';
-      addToast(
-        `Сборка "${rep.instance.name}" импортирована (${rep.downloadedFiles} файлов)`,
-        'ok'
-      );
-    } catch (e) {
-      addToast(`Ошибка импорта: ${e}`, 'err');
-    }
+      const created = packOpener();
+      const added = catalogDownloads.enqueue({ source: 'local', projectId: path, targetKey: 'new-profile',
+        title: path.split(/[\\/]/).pop() || 'Архив', destination: 'Новый профиль', version: null }, async report => {
+        const rep = await api.importModpack(path, null, report);
+        created(rep.instance);
+        return packResult(rep);
+      });
+      addToast(added ? 'Сборка добавлена в загрузки каталога' : 'Эта сборка уже в очереди', 'info');
+    } catch (e) { addToast(`Ошибка импорта: ${e}`, 'err'); }
   }
 
   // The backend persists the full settings object. Merge each patch with the
@@ -651,13 +668,7 @@
         onContentInstalled={() => pendingRefreshTick++}
         initialProjectType={catalogProjectType}
         initialTargetKind={catalogTargetKind}
-        onCreatedInstance={(inst) => {
-          instances = [...instances, inst];
-          if (activeView === 'catalog') {
-            selectedInstanceId = inst.id;
-            activeView = 'instances';
-          }
-        }}
+        onCreatedInstance={inst => addPack(inst, activeView === 'catalog')}
         onToast={addToast}
       />
     {:else if activeView === 'worlds'}
@@ -687,6 +698,8 @@
     {/if}
   </main>
 </div>
+
+<PackDropZone onDrop={handleDrop} bind:hovering={dragOverWindow} />
 
 <CreateModals
   mode={createModalMode}

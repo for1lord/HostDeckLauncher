@@ -214,7 +214,7 @@ test('results and target remain reachable at minimum desktop size and at 150% ef
   expect(await grid.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
-test('file progress and install lock follow the original mod across target changes and catalog remounts', async ({ page }) => {
+test('file progress and the per-project install lock follow the original mod across target changes and catalog remounts', async ({ page }) => {
   await open(page);
   const panel = downloads(page);
   await expect(panel).toHaveText(/Загрузок пока нет/);
@@ -236,7 +236,7 @@ test('file progress and install lock follow the original mod across target chang
   await expect(panel).toContainText('25%');
   await page.getByLabel('Выбранная цель').selectOption('forge');
   await expect(panel).not.toContainText('Forge QA');
-  await expect(button(cards(page).first(), 'Установить')).toBeDisabled();
+  await expect(button(cards(page).first(), 'Установить')).toBeEnabled();
   await progress(page, { ...file, received: 4096 });
   await expect(panel).toContainText('100%'); // only this file is complete
   await progress(page, { kind: 'dependency', project: 'fabric-api' });
@@ -248,7 +248,7 @@ test('file progress and install lock follow the original mod across target chang
   await expect(panel).toContainText('Получено: 2 КиБ');
   await expect(panel).not.toContainText('%');
   await expect(panel.getByRole('progressbar')).toHaveCount(0);
-  await expect(button(cards(page).nth(1), 'Установить')).toBeDisabled();
+  await expect(button(cards(page).nth(1), 'Установить')).toBeEnabled();
   await progress(page, { kind: 'file', stage: 'saving', file: 'fabric-api.jar' });
   await expect(panel).toContainText('Сохранение файла');
   await page.evaluate(() => {

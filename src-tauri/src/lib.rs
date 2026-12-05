@@ -30,6 +30,7 @@ use crate::core::loaders::{
     list_loader_versions, list_server_versions, LoaderVersionItem,
 };
 use crate::core::mc_meta::{fetch_version_manifest, McVersionItem};
+use crate::core::pack_archive;
 use crate::core::server_mgr::{
     detect_tunnels, lan_ip, open_external_path_or_url, probe_port_with_wan, read_server_log,
     read_server_properties_map, save_server_properties_map, spawn_companion_ipc_server, wan_ip,
@@ -787,30 +788,143 @@ fn resolve_cf_key(st: &AppState) -> String {
 #[tauri::command]
 async fn import_modpack_cmd(
     app: AppHandle,
+    webview: tauri::Webview,
+    on_progress: Option<JavaScriptChannelId>,
     st: State<'_, AppState>,
     archive_path: String,
     custom_name: Option<String>,
+) -> Result<ImportReport, String> {
+    let path = std::path::Path::new(&archive_path);
+    let progress = CatalogProgress::new(webview, on_progress);
+    progress.importing();
+    import_local_pack(
+        &app,
+        &st,
+        path,
+        pack_archive::required(path)?,
+        custom_name.as_deref(),
+        &progress,
+    )
+    .await
+}
+
+async fn import_local_pack(
+    app: &AppHandle,
+    st: &AppState,
+    path: &std::path::Path,
+    format: pack_archive::PackFormat,
+    name: Option<&str>,
+    progress: &CatalogProgress,
 ) -> Result<ImportReport, String> {
     let (def_ram, def_cpu) = {
         let s = st.settings.lock().unwrap();
         (s.default_ram_mb, s.default_cpu_limit)
     };
-    let cf_key = resolve_cf_key(&st);
+    let cf_key = resolve_cf_key(st);
     let report = import_archive_as_instance(
-        Some(&app),
+        Some(app),
         &st.dirs,
-        PathBuf::from(&archive_path).as_path(),
-        custom_name.as_deref(),
+        path,
+        format,
+        name,
         def_ram,
         def_cpu,
         Some(cf_key.as_str()),
-        &CatalogProgress::default(),
+        progress,
     )
     .await?;
     let mut list = st.instances.lock().unwrap();
     list.push(report.instance.clone());
     save_json_atomic(&st.dirs.instances_file, &*list)?;
     Ok(report)
+}
+
+#[tauri::command]
+fn begin_dropped_file(
+    slot: State<core::drop_files::DropSlot>,
+    name: String,
+    size: u64,
+) -> Result<String, String> {
+    slot.begin(&name, size)
+}
+
+#[tauri::command]
+fn append_dropped_file(
+    slot: State<core::drop_files::DropSlot>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let token = request
+        .headers()
+        .get("x-drop-token")
+        .and_then(|s| s.to_str().ok())
+        .ok_or("Нет задания импорта")?;
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => slot.append(token, bytes),
+        // Tauri's postMessage fallback encodes binary data as an array.
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items))
+            if items.len() <= core::drop_files::CHUNK_SIZE =>
+        {
+            let bytes: Option<Vec<u8>> = items.iter().map(|v| u8::try_from(v.as_u64()?).ok()).collect();
+            slot.append(token, &bytes.ok_or("Некорректный блок файла")?)
+        }
+        _ => Err("Ожидался блок файла".into()),
+    }
+}
+
+#[tauri::command]
+fn discard_dropped_file(slot: State<core::drop_files::DropSlot>, token: String) {
+    slot.discard(&token);
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "result", rename_all = "camelCase")]
+enum DropResult {
+    Pack(ImportReport),
+    Pending(CollectPendingResp),
+}
+
+#[tauri::command]
+async fn install_dropped_file(
+    app: AppHandle,
+    webview: tauri::Webview,
+    on_progress: Option<JavaScriptChannelId>,
+    st: State<'_, AppState>,
+    slot: State<'_, core::drop_files::DropSlot>,
+    token: String,
+    instance_id: Option<String>,
+) -> Result<DropResult, String> {
+    let file = slot.take(&token)?; // TempDir stays alive through import; all exits clean up.
+    let ext = file
+        .path
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "mrpack" => pack_archive::required(&file.path).map(Some),
+        "zip" => pack_archive::detect(&file.path),
+        _ => Ok(None),
+    };
+    if let Ok(Some(format)) = format {
+        let progress = CatalogProgress::new(webview, on_progress);
+        progress.importing();
+        return import_local_pack(&app, &st, &file.path, format, None, &progress)
+            .await
+            .map(DropResult::Pack);
+    }
+    if let Some(id) = instance_id.filter(|id| st.instances.lock().unwrap().iter().any(|i| &i.id == id)) {
+        let res = import_paths_for_pending_cf(
+            &st.dirs.instance_mc_dir(&id),
+            std::slice::from_ref(&file.path),
+            None,
+        )?;
+        if res.collected > 0 {
+            return Ok(DropResult::Pending(res));
+        }
+    }
+    Err(format.err().unwrap_or_else(|| {
+        "Это не сборка Modrinth, CurseForge или Prism и не ожидаемый файл CurseForge".into()
+    }))
 }
 
 /// Downloads a Modrinth (`.mrpack`) or CurseForge (`.zip`) modpack and turns it into a new profile.
@@ -886,6 +1000,7 @@ async fn install_modpack_from_catalog(
         Some(&app),
         &st.dirs,
         &archive,
+        pack_archive::required(&archive)?,
         None,
         def_ram,
         def_cpu,
@@ -1006,6 +1121,27 @@ async fn search_catalog(
 }
 
 #[tauri::command]
+async fn resolve_pack_link(
+    st: State<'_, AppState>,
+    source: CatalogProvider,
+    project: String,
+    version: Option<String>,
+    by_id: bool,
+) -> Result<core::catalog::pack_links::PackRef, String> {
+    let key = if source == CatalogProvider::CurseForge {
+        resolve_cf_key(&st)
+    } else {
+        String::new()
+    };
+    core::catalog::pack_links::resolve(source, &project, version.as_deref(), by_id, &key).await
+}
+
+#[tauri::command]
+async fn find_modrinth_project_by_hash(sha1: String) -> Result<Option<String>, String> {
+    core::catalog::find_modrinth_project_by_hash(&core::catalog::catalog_client()?, &sha1).await
+}
+
+#[tauri::command]
 async fn get_catalog_description(
     st: State<'_, AppState>,
     source: CatalogProvider,
@@ -1059,11 +1195,19 @@ async fn install_catalog_item(
     mc_version: Option<String>,
 ) -> Result<CatalogInstallReport, String> {
     let progress = CatalogProgress::new(webview, on_progress);
-    let root = if target_kind == "server" {
-        let sid: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
-        st.dirs.server_dir(sid)
-    } else {
-        st.dirs.instance_mc_dir(&target_id)
+    // A queued target can be deleted before its turn. Never recreate it as an orphan.
+    let root = match target_kind.as_str() {
+        "server" => {
+            let id: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+            if !st.server_mgr.servers.lock().unwrap().iter().any(|s| s.id == id) {
+                return Err("Сервер больше не существует".into());
+            }
+            st.dirs.server_dir(id)
+        }
+        "instance" if st.instances.lock().unwrap().iter().any(|i| i.id == target_id) => {
+            st.dirs.instance_mc_dir(&target_id)
+        }
+        _ => return Err("Цель установки больше не существует".into()),
     };
     if source.as_deref() == Some("curseforge") {
         let cf_key = resolve_cf_key(&st);
@@ -1149,17 +1293,6 @@ fn collect_all_pending_cf_from_downloads_cmd(
         }
     }
     out
-}
-
-#[tauri::command]
-fn import_dropped_cf_files_cmd(
-    st: State<AppState>,
-    instance_id: String,
-    paths: Vec<String>,
-) -> Result<CollectPendingResp, String> {
-    let mc_dir = st.dirs.instance_mc_dir(&instance_id);
-    let pbufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    import_paths_for_pending_cf(&mc_dir, &pbufs, None)
 }
 
 #[tauri::command]
@@ -1871,6 +2004,7 @@ pub fn run() {
     let app_handle_for_setup = Arc::clone(&app_handle_slot);
     tauri::Builder::default()
         .manage(app_state)
+        .manage(core::drop_files::DropSlot::default())
         .setup(move |app| {
             *app_handle_for_setup.lock().unwrap() = Some(app.handle().clone());
             apply_ui_scale(app.handle(), initial_scale);
@@ -2016,11 +2150,17 @@ pub fn run() {
             launch_instance_cmd,
             get_instance_logs,
             import_modpack_cmd,
+            begin_dropped_file,
+            append_dropped_file,
+            install_dropped_file,
+            discard_dropped_file,
             install_modpack_from_catalog,
             export_modpack_cmd,
             list_catalog_categories,
             search_catalog,
             get_catalog_description,
+            find_modrinth_project_by_hash,
+            resolve_pack_link,
             get_catalog_versions,
             install_catalog_item,
             list_installed_content_cmd,
@@ -2032,7 +2172,6 @@ pub fn run() {
             get_pending_cf_files,
             collect_pending_cf_from_downloads_cmd,
             collect_all_pending_cf_from_downloads_cmd,
-            import_dropped_cf_files_cmd,
             open_cf_webview_downloader,
             dismiss_pending_cf_files,
             toggle_content_cmd,
