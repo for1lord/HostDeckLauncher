@@ -34,7 +34,7 @@ test('Java manager is below the settings form in the same scrollable page and re
 test('settings stay centered and readable on wide screens and fit narrow screens', async ({ page }) => {
   await start(page); await nav(page, 'Настройки');
   const scroller = page.locator('.settings-view');
-  for (const [width, height] of [[1920, 1080], [640, 427]]) {
+  for (const [width, height] of [[1920, 1080], [1382, 892], [640, 427]]) {
     await page.setViewportSize({ width, height });
     const sizes = await scroller.evaluate(el => {
       const bounds = el.getBoundingClientRect();
@@ -44,7 +44,7 @@ test('settings stay centered and readable on wide screens and fit narrow screens
     });
     expect(sizes.scrollWidth).toBe(sizes.clientWidth);
     for (const card of sizes.cards) {
-      expect(card.width).toBeLessThanOrEqual(960);
+      expect(card.width).toBeLessThanOrEqual(600);
       expect(Math.abs((card.left - sizes.left) - (sizes.right - card.right))).toBeLessThan(3);
     }
     expect(sizes.cards).toHaveLength(3);

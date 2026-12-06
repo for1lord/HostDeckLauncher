@@ -367,7 +367,7 @@
 <style>
   .settings-view > .card, .settings-stack {
     width: 100%;
-    max-width: 960px;
+    max-width: 600px;
     margin-inline: auto;
   }
   .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
