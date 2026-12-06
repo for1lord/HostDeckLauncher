@@ -68,8 +68,9 @@
       {:else if versions.length === 0}<p class="hint">В каталоге нет версий для {loader} {mcVersion}.</p>
       {:else}
         <label>Совместимая версия
-          <select class="inp" bind:value={selected} disabled={busy} onchange={() => { local = null; error = ''; }}>
-            <option value="">Выберите версию</option>
+          <!-- A single-row select opens a system popup outside the WebView on Windows. -->
+          <select class="inp version-list" size={Math.max(2, Math.min(6, versions.length))}
+            bind:value={selected} disabled={busy} onchange={() => { local = null; error = ''; }}>
             {#each versions as version (version.id)}<option value={version.id}>{version.versionNumber || version.name}{current(version, v.item) ? ' · установлена' : ''}</option>{/each}
           </select>
         </label>
@@ -93,7 +94,9 @@
   h2, .installed, .chooser, .problem { overflow-wrap: anywhere; }
   .installed { font-size: 12px; color: var(--text-secondary); }
   .chooser { display: grid; gap: 7px; margin: 14px 0; }
-  .chooser label { display: grid; gap: 5px; font-size: 12px; }
+  .chooser label { display: grid; min-width: 0; gap: 5px; font-size: 12px; }
+  .version-list { min-width: 0; max-height: 22vh; padding: 3px; overflow-y: auto; overscroll-behavior-y: contain; color-scheme: dark; }
+  .version-list option { padding: 3px 7px; overflow: hidden; text-overflow: ellipsis; }
   .local input { max-width: 100%; }
   .problem { color: var(--semantic-danger); }
   .modal-actions { flex-wrap: wrap; }
