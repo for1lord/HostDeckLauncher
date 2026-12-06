@@ -88,6 +88,8 @@ pub enum CatalogProvider {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledMod {
+    #[serde(default)]
+    pub version_pinned: bool,
     pub file: String,
     pub size_bytes: u64,
     pub enabled: bool,

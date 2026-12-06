@@ -1,6 +1,7 @@
 pub mod core;
 pub mod models;
 mod server_import;
+mod mod_versions;
 
 use crate::core::auth::{
     make_offline_account, now_unix, open_live_webview_login, poll_azure_device_code,
@@ -2255,6 +2256,8 @@ pub fn run() {
             find_modrinth_project_by_hash,
             resolve_pack_link,
             get_catalog_versions,
+            mod_versions::list_mod_versions,
+            mod_versions::change_mod_version,
             install_catalog_item,
             list_installed_content_cmd,
             set_mod_side_override_cmd,

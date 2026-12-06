@@ -19,6 +19,7 @@
   } from '../lib/types';
   import { serverInvites } from '../lib/serverInvites';
   import Modal from './Modal.svelte';
+  import ModVersionPicker from './ModVersionPicker.svelte';
   import CrashBanner from './CrashBanner.svelte';
   import CatalogProjectPage from './CatalogProjectPage.svelte';
 
@@ -950,7 +951,7 @@
                     <span class="mono" style="color:var(--text-muted);font-weight:500;font-size:11px;margin-left:5px">{item.versionNumber}</span>
                   {/if}
                 </div>
-                <div class="sz">{item.file} • {(item.sizeBytes / 1024).toFixed(0)} KB</div>
+                <div class="sz">{item.file} • {(item.sizeBytes / 1024).toFixed(0)} KB{item.versionPinned ? ' · Версия закреплена' : ''}</div>
               </div>
 
               {#if contentTab === 'mod'}
@@ -974,6 +975,11 @@
               {/if}
 
               <div class="inst-actions">
+                {#if contentTab === 'mod' && /\.jar(?:\.disabled)?$/i.test(item.file)}
+                  <ModVersionPicker {item} targetKind="instance" targetId={instance.id} loader={instance.loader} mcVersion={instance.mcVersion}
+                    destination={`Профиль: ${instance.name}`} blocked={instance.status !== 'stopped' || launching ? 'Сначала закройте Minecraft' : bisectActive ? 'Сначала завершите поиск вылета 50/50' : batchBusy || syncing ? 'Завершите операцию с модами' : ''}
+                    onChanged={id => { if (instanceId === id && contentTab === 'mod') void loadContent(id, 'mod'); }} {onToast} />
+                {/if}
                 <button type="button" onclick={() => toggleFile(item.file)}>{item.enabled ? 'Выкл' : 'Вкл'}</button>
                 <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
               </div>

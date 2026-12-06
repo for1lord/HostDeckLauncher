@@ -20,6 +20,7 @@ struct ForgeManifest {
 struct ForgeMod {
     #[serde(rename = "modId")]
     id: String,
+    version: Option<Value>,
 }
 
 const CLIENT_ONLY: &str = "Этот мод предназначен только для клиента";
@@ -143,26 +144,48 @@ fn provides(
     }
 }
 
-/// Top-level identities of a physical client JAR (including client-only and
-/// disabled files). This is not the server environment/dependency validator.
-/// Empty means a valid archive with no recognized descriptor, not a match.
-pub(super) fn client_jar_ids(path: &Path, loader: &str) -> Result<Vec<String>, String> {
+/// Declared top-level mods, distinct from aliases/dependencies/nested providers. A
+/// replacement must identify the same mod, not just provide one of its aliases.
+#[derive(Default)]
+pub(crate) struct JarIdentity {
+    pub primary: Vec<String>,
+    aliases: Vec<String>,
+    pub version: Option<String>,
+    pub environment: Option<String>,
+}
+
+pub(crate) fn jar_identity(
+    path: &Path,
+    loader: &str,
+    mc: Option<&str>,
+) -> Result<JarIdentity, String> {
     let mut jar = ZipArchive::new(File::open(path).map_err(|e| e.to_string())?)
         .map_err(|_| "Файл не является JAR-архивом".to_owned())?;
-    let mut ids = Vec::new();
+    let mut info = JarIdentity::default();
     let quilt = loader == "quilt" && jar.index_for_name("quilt.mod.json").is_some();
     if quilt
         || (matches!(loader, "fabric" | "quilt") && jar.index_for_name("fabric.mod.json").is_some())
     {
-        let desc = if quilt {
-            "quilt.mod.json"
-        } else {
-            "fabric.mod.json"
-        };
-        let v = read_mod_json(&mut jar, desc)?;
+        let v = read_mod_json(
+            &mut jar,
+            if quilt {
+                "quilt.mod.json"
+            } else {
+                "fabric.mod.json"
+            },
+        )?;
         let decl = if quilt { &v["quilt_loader"] } else { &v };
-        ids.extend(decl["id"].as_str().map(str::to_owned));
-        ids.extend(
+        info.primary.extend(decl["id"].as_str().map(str::to_owned));
+        info.version = decl["version"].as_str().map(str::to_owned);
+        info.environment = v
+            .pointer(if quilt {
+                "/minecraft/environment"
+            } else {
+                "/environment"
+            })
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        info.aliases.extend(
             decl["provides"]
                 .as_array()
                 .into_iter()
@@ -171,27 +194,53 @@ pub(super) fn client_jar_ids(path: &Path, loader: &str) -> Result<Vec<String>, S
                 .map(str::to_owned),
         );
     } else if matches!(loader, "forge" | "neoforge") {
-        if let Some(desc) = ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"]
-            .into_iter()
-            .find(|n| jar.index_for_name(n).is_some())
+        let neo = loader == "neoforge";
+        let desc = if (neo || mc.is_none())
+            && jar.index_for_name("META-INF/neoforge.mods.toml").is_some()
         {
+            Some("META-INF/neoforge.mods.toml")
+        } else if (!neo || matches!(mc, None | Some("1.20.1" | "1.20.2" | "1.20.3" | "1.20.4")))
+            && jar.index_for_name("META-INF/mods.toml").is_some()
+        {
+            Some("META-INF/mods.toml")
+        } else {
+            None
+        };
+        if let Some(desc) = desc {
             let meta: ForgeManifest =
                 toml::from_str(&manifest(&mut jar, desc)?).map_err(|e| e.to_string())?;
-            ids.extend(meta.mods.into_iter().map(|m| m.id));
-        } else if jar.index_for_name("mcmod.info").is_some() {
-            let meta: Value = serde_json::from_str(&manifest(&mut jar, "mcmod.info")?)
+            if meta.client_side_only {
+                info.environment = Some("client".into());
+            }
+            info.version = meta
+                .mods
+                .first()
+                .and_then(|m| m.version.as_ref()?.as_str())
+                .filter(|v| !v.contains("${"))
+                .map(str::to_owned);
+            info.primary.extend(meta.mods.into_iter().map(|m| m.id));
+        } else if (!neo || mc.is_none()) && jar.index_for_name("mcmod.info").is_some() {
+            let v: Value = serde_json::from_str(&manifest(&mut jar, "mcmod.info")?)
                 .map_err(|e| e.to_string())?;
-            ids.extend(
-                meta.as_array()
-                    .or_else(|| meta["modList"].as_array())
-                    .into_iter()
+            let mods = v.as_array().or_else(|| v["modList"].as_array());
+            info.version = mods
+                .and_then(|m| m.first()?["version"].as_str())
+                .map(str::to_owned);
+            info.primary.extend(
+                mods.into_iter()
                     .flatten()
                     .filter_map(|m| m["modid"].as_str())
                     .map(str::to_owned),
             );
         }
     }
-    Ok(ids)
+    Ok(info)
+}
+
+pub(super) fn client_jar_ids(path: &Path, loader: &str) -> Result<Vec<String>, String> {
+    let mut info = jar_identity(path, loader, None)?;
+    info.primary.append(&mut info.aliases);
+    Ok(info.primary)
 }
 
 pub fn jar_name(name: &str) -> Result<&str, String> {
@@ -201,7 +250,7 @@ pub fn jar_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
-pub(super) fn physical_directory(path: &Path) -> bool {
+pub(crate) fn physical_directory(path: &Path) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };

@@ -2,6 +2,7 @@ mod browse;
 mod description;
 pub mod pack_links;
 pub mod repair;
+pub(crate) mod mod_versions;
 #[cfg(test)]
 mod installed_tests;
 
@@ -226,6 +227,18 @@ pub struct CatalogInstallReport {
     pub skipped_warnings: Vec<String>,
 }
 
+impl CatalogInstallReport {
+    fn record_files(&mut self, root: &Path, added: HashMap<String, InstalledModMeta>) {
+        // Do not save a pre-download snapshot over pins or side overrides the
+        // user changed on other mods while this installation was in the queue.
+        if let Err(e) = merge_content_meta(root, added) {
+            self.skipped_warnings.push(format!(
+                "Файлы установлены, но не удалось записать их источник: {e}"
+            ));
+        }
+    }
+}
+
 pub async fn install_modrinth_item(
     _dirs: &AppDirs,
     target_root: &Path,
@@ -251,7 +264,7 @@ pub async fn install_modrinth_item(
 
     let mut report = CatalogInstallReport::default();
     let mut visited: HashSet<String> = HashSet::new();
-    let mut meta = load_content_meta(target_root);
+    let mut meta = HashMap::new();
 
     install_recursive(
         &client,
@@ -269,7 +282,7 @@ pub async fn install_modrinth_item(
     )
     .await?;
 
-    save_content_meta(target_root, &meta);
+    report.record_files(target_root, meta);
     Ok(report)
 }
 
@@ -330,6 +343,7 @@ async fn install_recursive(
             client_side: proj_info["client_side"].as_str().map(|s| s.to_owned()),
             icon_url: proj_info["icon_url"].as_str().map(|s| s.to_owned()),
             side_override: None,
+            ..Default::default()
         },
     );
 
@@ -370,6 +384,11 @@ async fn install_recursive(
 pub struct InstalledModMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CatalogProvider>,
+    #[serde(default)]
+    pub version_pinned: bool,
+    /// Name in the original pack, so a name-only modlist recognizes a manual replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_file: Option<String>,
     pub project_id: Option<String>,
     pub slug: Option<String>,
     pub title: Option<String>,
@@ -402,6 +421,27 @@ pub(super) fn read_content_meta(root: &Path) -> Result<HashMap<String, Installed
     let file = fs::File::open(&path).map_err(|e| e.to_string())?;
     serde_json::from_reader(std::io::BufReader::new(file.take(LIMIT + 1)))
         .map_err(|e| format!("Не прочитать .hostdeck-mods.json: {e}"))
+}
+
+// Short read/modify/publish sections only. Never hold this over a download or
+// JAR scan; imports into unpublished staging directories don't need this lock.
+fn with_content_meta<T>(
+    root: &Path,
+    update: impl FnOnce(HashMap<String, InstalledModMeta>) -> Result<T, String>,
+) -> Result<T, String> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writer = WRITER.lock().unwrap();
+    update(read_content_meta(root)?)
+}
+
+fn merge_content_meta(root: &Path, added: HashMap<String, InstalledModMeta>) -> Result<(), String> {
+    if added.is_empty() {
+        return Ok(());
+    }
+    with_content_meta(root, |mut entries| {
+        entries.extend(added);
+        write_content_meta(root, &entries)
+    })
 }
 
 pub fn save_content_meta(root: &Path, meta: &HashMap<String, InstalledModMeta>) {
@@ -597,6 +637,7 @@ pub fn list_installed_content_with_cache(
             file: fname,
             size_bytes,
             enabled,
+            version_pinned: rec.is_some_and(|r| r.version_pinned),
             sha1,
             source: rec.and_then(|r| r.source),
             project_id: rec.and_then(|r| r.project_id.clone()),
@@ -624,11 +665,10 @@ pub fn set_mod_side_override(root: &Path, file: &str, side_override: &str) -> Re
     };
     let safe = sanitize_filename(file);
     let base_name = safe.strip_suffix(".disabled").unwrap_or(&safe).to_owned();
-    let mut meta = load_content_meta(root);
-    let entry = meta.entry(base_name).or_default();
-    entry.side_override = norm;
-    save_content_meta(root, &meta);
-    Ok(())
+    with_content_meta(root, |mut meta| {
+        meta.entry(base_name).or_default().side_override = norm;
+        write_content_meta(root, &meta)
+    })
 }
 
 pub fn set_content_enabled_batch(
@@ -1114,6 +1154,19 @@ pub async fn get_curseforge_versions(
     loader: Option<&str>,
     mc_ver: Option<&str>,
 ) -> Result<Vec<CatalogVersion>, String> {
+    cf_version_list(api_key, mod_id, project_type, loader, mc_ver, false).await
+}
+
+// Quick installs need only the first page. An installed-mod rollback also
+// needs older compatible releases beyond CurseForge's 50-file page size.
+async fn cf_version_list(
+    api_key: &str,
+    mod_id: &str,
+    project_type: Option<&str>,
+    loader: Option<&str>,
+    mc_ver: Option<&str>,
+    history: bool,
+) -> Result<Vec<CatalogVersion>, String> {
     let key = require_cf_key(api_key)?;
     let mid: u64 = mod_id
         .trim()
@@ -1133,35 +1186,50 @@ pub async fn get_curseforge_versions(
         }
     }
 
-    let raw_resp = client
-        .get(format!("{CURSEFORGE_API_BASE}/mods/{mid}/files"))
-        .header("x-api-key", key)
-        .header("Accept", "application/json")
-        .query(&qp)
-        .send()
-        .await
-        .map_err(|e| format!("CurseForge files error: {e}"))?;
-    let resp: Value = check_cf_status(raw_resp, "files")?
-        .json()
-        .await
-        .map_err(|e| format!("CurseForge files JSON: {e}"))?;
-
-    let raw_items: Vec<&Value> = resp["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .collect();
-    let filtered: Vec<CatalogVersion> = raw_items
-        .iter()
-        .copied()
-        .filter(|f| pt != "modpack" || f["isServerPack"].as_bool() != Some(true))
-        .filter_map(parse_cf_file)
-        .collect();
-    if !filtered.is_empty() || pt != "modpack" {
-        Ok(filtered)
-    } else {
-        Ok(raw_items.into_iter().filter_map(parse_cf_file).collect())
+    let mut versions = Vec::new();
+    let mut seen = HashSet::new();
+    let mut index = 0;
+    loop {
+        let raw_resp = client
+            .get(format!("{CURSEFORGE_API_BASE}/mods/{mid}/files"))
+            .header("x-api-key", key)
+            .header("Accept", "application/json")
+            .query(&qp)
+            .query(&[("index", index)])
+            .send()
+            .await
+            .map_err(|e| format!("CurseForge files error: {e}"))?;
+        let resp: Value = check_cf_status(raw_resp, "files")?
+            .json()
+            .await
+            .map_err(|e| format!("CurseForge files JSON: {e}"))?;
+        let items = resp["data"]
+            .as_array()
+            .ok_or("В ответе CurseForge нет списка файлов")?;
+        let before = versions.len();
+        let page: Vec<_> = items
+            .iter()
+            .filter(|f| pt != "modpack" || f["isServerPack"].as_bool() != Some(true))
+            .filter_map(parse_cf_file)
+            .collect();
+        if page.is_empty() && pt == "modpack" {
+            versions.extend(items.iter().filter_map(parse_cf_file));
+        } else {
+            versions.extend(page.into_iter().filter(|v| seen.insert(v.id.clone())));
+        }
+        index += items.len() as u64;
+        let total = resp
+            .pointer("/pagination/totalCount")
+            .and_then(Value::as_u64);
+        if !history
+            || versions.len() == before
+            || index >= 10_000
+            || total.map_or(items.len() < 50, |n| index >= n)
+        {
+            break;
+        }
     }
+    Ok(versions)
 }
 
 pub async fn get_curseforge_file(
@@ -1234,7 +1302,7 @@ pub async fn install_curseforge_item(
 
     let mut report = CatalogInstallReport::default();
     let mut visited: HashSet<String> = HashSet::new();
-    let mut meta = load_content_meta(target_root);
+    let mut meta = HashMap::new();
 
     install_cf_recursive(
         &client,
@@ -1253,7 +1321,7 @@ pub async fn install_curseforge_item(
     )
     .await?;
 
-    save_content_meta(target_root, &meta);
+    report.record_files(target_root, meta);
     Ok(report)
 }
 
@@ -1384,6 +1452,7 @@ async fn install_cf_recursive(
             client_side: None,
             icon_url: proj_info.pointer("/logo/url").and_then(|s| s.as_str()).map(str::to_owned),
             side_override: None,
+            ..Default::default()
         },
     );
 
@@ -2375,7 +2444,7 @@ fn match_and_install_pending_files(
         .cloned()
         .collect();
 
-    let mut meta = load_content_meta(mc_dir);
+    let mut meta = HashMap::new();
     let mut sha_cache: HashMap<std::path::PathBuf, String> = HashMap::new();
     let mut remaining = Vec::new();
     let mut collected = 0usize;
@@ -2461,6 +2530,7 @@ fn match_and_install_pending_files(
                             client_side: None,
                             icon_url: None,
                             side_override: None,
+                            ..Default::default()
                         },
                     );
                 }
@@ -2470,7 +2540,7 @@ fn match_and_install_pending_files(
         remaining.push(item);
     }
 
-    save_content_meta(mc_dir, &meta);
+    merge_content_meta(mc_dir, meta)?;
     save_pending_cf(mc_dir, &remaining);
     Ok(CollectPendingResp { collected, remaining })
 }

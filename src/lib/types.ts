@@ -49,7 +49,17 @@ export interface Instance {
   icon?: string | null;
 }
 
+export interface ModVersionTarget {
+  targetKind: 'instance' | 'server';
+  targetId: string;
+  file: string;
+  sha1: string;
+  loader: string;
+  mcVersion: string;
+}
+
 export interface InstalledMod {
+  versionPinned?: boolean;
   file: string;
   sizeBytes: number;
   enabled: boolean;

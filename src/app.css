@@ -1142,7 +1142,7 @@ input[type='range']::-webkit-slider-thumb {
   margin-left: auto;
   flex-shrink: 0;
 }
-.inst-actions button {
+.inst-actions > button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1154,7 +1154,7 @@ input[type='range']::-webkit-slider-thumb {
   font-weight: 700;
   padding: 4px 7px;
 }
-.inst-actions button:hover {
+.inst-actions > button:hover {
   color: var(--text-primary);
 }
 

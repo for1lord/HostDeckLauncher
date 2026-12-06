@@ -2,7 +2,7 @@
 //! explicitly chosen project's filtered versions, with no fuzzy mirror fallback
 //! or changes to other files in an existing server pack.
 use super::{
-    get_curseforge_versions, get_modrinth_versions, load_content_meta, write_content_meta,
+    cf_version_list, get_curseforge_file, get_curseforge_versions, get_modrinth_versions,
     CatalogInstallReport, CatalogVersion, InstalledModMeta,
 };
 use crate::core::{catalog_progress::CatalogProgress, mod_repair};
@@ -24,12 +24,35 @@ fn choose(
 ) -> Result<CatalogVersion, String> {
     versions
         .into_iter()
-        .find(|v| {
-            version.is_none_or(|selected| v.id == selected)
-                && v.game_versions.iter().any(|v| v == mc)
-                && v.loaders.iter().any(|l| l.eq_ignore_ascii_case(loader))
-        })
+        .find(|v| version.is_none_or(|selected| v.id == selected) && compatible(v, loader, mc))
         .ok_or_else(|| format!("Нет выбранной версии для {loader} {mc}"))
+}
+
+pub(crate) async fn compatible_versions(
+    loader: &str,
+    mc: &str,
+    source: CatalogProvider,
+    key: &str,
+    project: &str,
+) -> Result<Vec<CatalogVersion>, String> {
+    if project.is_empty() || !project.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("Некорректный ID проекта".into());
+    }
+    let versions = match source {
+        CatalogProvider::Modrinth => get_modrinth_versions(project, Some(loader), Some(mc)).await?,
+        CatalogProvider::CurseForge => {
+            cf_version_list(key, project, Some("mod"), Some(loader), Some(mc), true).await?
+        }
+    };
+    Ok(versions
+        .into_iter()
+        .filter(|v| compatible(v, loader, mc))
+        .collect())
+}
+
+fn compatible(v: &CatalogVersion, loader: &str, mc: &str) -> bool {
+    v.game_versions.iter().any(|v| v == mc)
+        && v.loaders.iter().any(|l| l.eq_ignore_ascii_case(loader))
 }
 
 pub async fn download(
@@ -41,27 +64,38 @@ pub async fn download(
     version: Option<&str>,
     progress: &CatalogProgress,
 ) -> Result<Download, String> {
-    if project.is_empty() || !project.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("Некорректный ID проекта".into());
-    }
-    let versions = match source {
-        CatalogProvider::Modrinth => get_modrinth_versions(project, Some(loader), Some(mc)).await?,
-        CatalogProvider::CurseForge => {
+    let versions = match (source, version) {
+        // The single-file endpoint verifies BOTH project ID and file ID; don't
+        // download an entire version history a second time for a rollback.
+        (CatalogProvider::CurseForge, Some(id)) => {
+            vec![get_curseforge_file(key, project, id).await?]
+        }
+        (CatalogProvider::CurseForge, None) => {
             get_curseforge_versions(key, project, Some("mod"), Some(loader), Some(mc)).await?
+        }
+        (CatalogProvider::Modrinth, _) => {
+            compatible_versions(loader, mc, source, key, project).await?
         }
     };
     let chosen = choose(versions, loader, mc, version)?;
     if chosen.url.is_empty() {
-        return Err("Автор не разрешил скачивание этого файла через каталог. Скачайте .jar со страницы проекта и перетащите на подсказку в консоли.".into());
+        return Err("Автор не разрешил скачивание этого файла через каталог. Выберите JAR, скачанный со страницы проекта.".into());
     }
     let dir = crate::core::drop_files::private_staging_dir("hostdeck-repair-")?;
     let staged = dir.path().join(mod_repair::jar_name(&chosen.file_name)?);
     let client = reqwest::Client::builder()
+        .https_only(true)
         .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
     progress
-        .download(&client, &chosen.url, &staged, chosen.sha1.as_deref())
+        .download_limited(
+            &client,
+            &chosen.url,
+            &staged,
+            chosen.sha1.as_deref(),
+            super::mod_versions::MAX_JAR,
+        )
         .await?;
     let meta = InstalledModMeta {
         source: Some(source),
@@ -78,6 +112,15 @@ pub async fn download(
 }
 
 impl Download {
+    pub(crate) fn replace(
+        self,
+        t: &super::mod_versions::Target,
+        root: &Path,
+        automatic: bool,
+    ) -> Result<String, String> {
+        t.replace(root, &self.staged, Some(&self.meta), automatic)
+    }
+
     pub fn install(
         self,
         root: &Path,
@@ -86,22 +129,18 @@ impl Download {
         id: &str,
     ) -> Result<CatalogInstallReport, String> {
         let name = mod_repair::install(root, &self.staged, loader, mc, id)?;
-        let mut entries = load_content_meta(root);
-        entries.insert(name.clone(), self.meta);
-        let skipped_warnings = write_content_meta(root, &entries)
-            .err()
-            .map(|e| format!("Мод добавлен, но не удалось записать его источник: {e}"))
-            .into_iter()
-            .collect();
-        Ok(CatalogInstallReport {
-            installed_files: vec![name],
-            skipped_warnings,
-        })
+        let mut report = CatalogInstallReport {
+            installed_files: vec![name.clone()],
+            ..Default::default()
+        };
+        report.record_files(root, [(name, self.meta)].into());
+        Ok(report)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::load_content_meta;
     use super::*;
     use std::fs::{self, File};
     use std::io::Write;

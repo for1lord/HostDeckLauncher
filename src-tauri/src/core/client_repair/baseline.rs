@@ -286,9 +286,10 @@ pub(super) fn expected(
         warn(&format!("Список Crash Assistant пропущен: {e}"));
         BTreeMap::new()
     });
+    let track = load_content_meta(&mc_dir);
     if !ca.is_empty() {
         // Old .mrpack imports kept client environment flags but not file hashes.
-        for (name, meta) in load_content_meta(&mc_dir) {
+        for (name, meta) in &track {
             if matches!(
                 meta.client_side.as_deref(),
                 Some("optional" | "unsupported")
@@ -311,6 +312,18 @@ pub(super) fn expected(
             pin.sha1 = pin.sha1.take().or(ca_pin.sha1);
             pin.mod_id = pin.mod_id.take().or(ca_pin.mod_id);
             pin.fingerprint = pin.fingerprint.or(ca_pin.fingerprint);
+        }
+    }
+    // A pack (including a name-only Crash Assistant list) may know only the
+    // original filename. A verified replacement, even disabled, satisfies it.
+    let replaced: BTreeMap<_, _> = track
+        .iter()
+        .filter_map(|(now, m)| Some((m.pack_file.as_deref()?.to_ascii_lowercase(), now)))
+        .collect();
+    for (name, pin) in &mut pack.files {
+        let installed = pin.installed_as.as_deref().unwrap_or(name);
+        if let Some(now) = replaced.get(&installed.to_ascii_lowercase()) {
+            pin.installed_as = Some((*now).clone());
         }
     }
     pack.files.retain(|n, _| {
