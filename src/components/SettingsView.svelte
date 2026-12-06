@@ -158,7 +158,7 @@
   }
 </script>
 
-<div class="view-scroll">
+<div class="view-scroll settings-view">
   <div class="card" style="margin-bottom:12px">
     <h3>Обновление лаунчера</h3>
     <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}. Новые стабильные релизы проверяются на GitHub при запуске.</p>
@@ -365,5 +365,10 @@
 </div>
 
 <style>
+  .settings-view > .card, .settings-stack {
+    width: 100%;
+    max-width: 960px;
+    margin-inline: auto;
+  }
   .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 </style>

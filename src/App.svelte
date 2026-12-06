@@ -859,8 +859,7 @@
   <Modal label="Обновление лаунчера" onClose={closeLauncherRelease}>
     <h2>Доступна новая версия лаунчера</h2>
     <p>Установлена версия {appVersion}. Новая версия: <b>{launcherRelease.version}</b>.</p>
-    <h3>Что нового</h3>
-    <div class="release-notes">{@html releaseNotesHtml}</div>
+    <div class="release-notes" aria-label="Описание обновления">{@html releaseNotesHtml}</div>
     {#if launcherReleaseError}<p class="release-error" role="alert">{launcherReleaseError}</p>{/if}
     {#if downloadedLauncherRelease}
       <p class="hint">Файл {downloadedLauncherRelease} загружен, контрольная сумма SHA-256 проверена. Перед установкой закройте Minecraft и дождитесь окончания загрузок.</p>
@@ -894,5 +893,30 @@
 
 <style>
   .release-error { color: var(--semantic-danger); overflow-wrap: anywhere; }
-  .release-notes { max-height: 35vh; overflow: auto; overflow-wrap: anywhere; margin: 10px 0; }
+  .release-notes {
+    max-height: 35vh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    margin: 16px 0;
+    line-height: 1.5;
+  }
+  .release-notes :global(h1), .release-notes :global(h2),
+  .release-notes :global(h3), .release-notes :global(h4) {
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: 800;
+    margin: 16px 0 8px;
+  }
+  .release-notes :global(p), .release-notes :global(ul),
+  .release-notes :global(ol), .release-notes :global(pre),
+  .release-notes :global(blockquote) { margin: 8px 0; }
+  .release-notes :global(ul), .release-notes :global(ol) { padding-left: 22px; }
+  .release-notes :global(ul) { list-style: disc; }
+  .release-notes :global(ol) { list-style: decimal; }
+  .release-notes :global(li + li) { margin-top: 8px; }
+  .release-notes :global(li::marker) { color: var(--accent-primary); }
+  .release-notes :global(pre) { white-space: pre-wrap; }
+  .release-notes :global(blockquote) { border-left: 2px solid var(--border-strong); padding-left: 12px; }
+  .release-notes > :global(:first-child) { margin-top: 0; }
+  .release-notes > :global(:last-child) { margin-bottom: 0; }
 </style>
