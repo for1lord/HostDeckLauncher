@@ -6,7 +6,7 @@ const reset = (page) => button(page, 'Сбросить масштаб до 100%'
 const viewport = (scale) => ({ width: Math.round(960 * 100 / scale), height: Math.round(640 * 100 / scale) });
 
 // WebView zoom changes the *logical* viewport of a fixed-size desktop window.
-// At 960px, going from 95% to 100% crosses the two-column Settings breakpoint.
+// Exercise scale changes in a fixed-size window around the responsive breakpoint.
 test('dragging the scale in a resized window previews the number, not the page layout', async ({ page }) => {
   await page.exposeFunction('resizeForZoom', scale => page.setViewportSize(viewport(scale)));
   await page.addInitScript(() => { window.configureFixture = f => {

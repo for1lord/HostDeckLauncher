@@ -166,7 +166,7 @@
       {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
     </button>
   </div>
-  <div class="grid2">
+  <div class="settings-stack">
     <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
       <h3 style="flex-wrap:wrap">
         <span>Настройки лаунчера</span>
@@ -363,3 +363,7 @@
     </div>
   </div>
 </div>
+
+<style>
+  .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+</style>
