@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    hostdeck_launcher_lib::run();
+    if !hostdeck_launcher_lib::maybe_run_update_helper() {
+        hostdeck_launcher_lib::run();
+    }
 }

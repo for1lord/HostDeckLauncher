@@ -1,7 +1,11 @@
 <script lang="ts">
   import { isPluginCore } from './lib/catalogBrowse';
+  import { marked } from 'marked';
+  import DOMPurify from 'dompurify';
   import { onDestroy, onMount, untrack } from 'svelte';
   import PackImport from './components/PackImport.svelte';
+  import Modal from './components/Modal.svelte';
+  import type { LauncherRelease } from './lib/api';
   import type { ModRepair, RepairActions } from './lib/missingMods';
   import AccountsView from './components/AccountsView.svelte';
   import CatalogView from './components/CatalogView.svelte';
@@ -15,7 +19,7 @@
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
-  import { CatalogDownloads, packResult } from './lib/catalogDownloads.svelte';
+  import { CatalogDownloads, packResult, unfinished } from './lib/catalogDownloads.svelte';
   import type {
     Account,
     Instance,
@@ -67,6 +71,81 @@
   let catalogTargetKind = $state<'instance' | 'server'>('instance');
 
   let appVersion = $state<string | null>(null);
+  let launcherRelease = $state<LauncherRelease | null>(null);
+  let checkingLauncherRelease = $state(false);
+  let downloadingLauncherRelease = $state(false);
+  let downloadedLauncherRelease = $state('');
+  let launcherReleaseError = $state('');
+  let installingLauncherRelease = $state(false);
+  let confirmingServerStop = $state(false);
+
+  async function installLauncherRelease(stopServers: boolean) {
+    if (installingLauncherRelease || !downloadedLauncherRelease) return;
+    if (catalogDownloads.entries.some(unfinished) || installingCoreIds.length || creatingClientIds.length || (progress && !progress.done)) {
+      launcherReleaseError = 'Дождитесь окончания загрузок и операций с сервером';
+      return;
+    }
+    installingLauncherRelease = true;
+    launcherReleaseError = '';
+    try { await api.installLauncherRelease(stopServers); }
+    catch (e) { launcherReleaseError = String(e); confirmingServerStop = false; }
+    finally { installingLauncherRelease = false; }
+  }
+
+  function requestLauncherInstall() {
+    if (servers.some(s => s.status !== 'stopped')) confirmingServerStop = true;
+    else void installLauncherRelease(false);
+  }
+
+  async function downloadLauncherRelease() {
+    if (!launcherRelease || downloadingLauncherRelease) return;
+    downloadingLauncherRelease = true;
+    launcherReleaseError = '';
+    try {
+      downloadedLauncherRelease = await api.downloadLauncherRelease(launcherRelease.version);
+    } catch (e) {
+      launcherReleaseError = String(e);
+    } finally {
+      downloadingLauncherRelease = false;
+    }
+  }
+
+  function closeLauncherRelease() {
+    if (!downloadingLauncherRelease && !installingLauncherRelease) {
+      if (downloadedLauncherRelease) void api.discardLauncherRelease().catch(() => {});
+      launcherRelease = null;
+      downloadedLauncherRelease = '';
+      launcherReleaseError = '';
+      confirmingServerStop = false;
+    }
+  }
+
+  async function checkLauncherRelease(manual = false) {
+    if (checkingLauncherRelease) return;
+    if (!isTauriEnv()) {
+      if (manual) addToast('Проверка обновлений доступна в настольном лаунчере', 'info');
+      return;
+    }
+    checkingLauncherRelease = true;
+    try {
+      const release = await api.checkLauncherRelease();
+      if (release) launcherRelease = release;
+      else if (manual) addToast('Установлена актуальная стабильная версия лаунчера', 'ok');
+    } catch (e) {
+      if (manual) addToast(`Не удалось проверить обновления: ${e}`, 'err');
+    } finally {
+      checkingLauncherRelease = false;
+    }
+  }
+
+  // Release notes are untrusted GitHub data. Never embed scripts, remote images,
+  // links or event handlers into the privileged application document.
+  let releaseNotesHtml = $derived(launcherRelease?.notes.trim()
+    ? DOMPurify.sanitize(marked.parse(launcherRelease.notes, { async: false }), {
+        ALLOWED_TAGS: ['p', 'br', 'h1', 'h2', 'h3', 'h4', 'strong', 'em', 'ul', 'ol', 'li', 'code', 'pre', 'blockquote'],
+        ALLOWED_ATTR: [],
+      })
+    : 'Описание изменений не указано в релизе.');
   let dataDir = $state('');
   let network = $state<NetworkInfo>({ lanIp: '127.0.0.1', wanIp: null, tunnels: [] });
   let refreshingNetwork = $state(false);
@@ -434,6 +513,7 @@
       loaded = true;
     }
 
+    if (appVersion && isTauriEnv()) void checkLauncherRelease();
     void refreshNetwork(false);
 
     // Глобальный мониторинг Downloads на любой вкладке
@@ -731,6 +811,9 @@
         {javas}
         {settings}
         {hasEmbeddedCfKey}
+        {appVersion}
+        {checkingLauncherRelease}
+        onCheckLauncherRelease={() => checkLauncherRelease(true)}
         onSaveSettings={saveSettings}
         onReturnToCatalog={configuringCatalogKey ? () => {
           if (activeView === 'settings' && configuringCatalogKey) selectNavView('catalog');
@@ -772,4 +855,44 @@
   </div>
 {/if}
 
+{#if launcherRelease}
+  <Modal label="Обновление лаунчера" onClose={closeLauncherRelease}>
+    <h2>Доступна новая версия лаунчера</h2>
+    <p>Установлена версия {appVersion}. Новая версия: <b>{launcherRelease.version}</b>.</p>
+    <h3>Что нового</h3>
+    <div class="release-notes">{@html releaseNotesHtml}</div>
+    {#if launcherReleaseError}<p class="release-error" role="alert">{launcherReleaseError}</p>{/if}
+    {#if downloadedLauncherRelease}
+      <p class="hint">Файл {downloadedLauncherRelease} загружен, контрольная сумма SHA-256 проверена. Перед установкой закройте Minecraft и дождитесь окончания загрузок.</p>
+      {#if confirmingServerStop}
+        <p class="release-error" role="alert">Остановить запущенные серверы и установить обновление? Если сервер не завершится вовремя, он может быть остановлен принудительно.</p>
+      {/if}
+    {:else}
+      <p class="hint">Файл скачивается из GitHub Releases и проверяется по SHA-256.</p>
+    {/if}
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" disabled={downloadingLauncherRelease || installingLauncherRelease} onclick={closeLauncherRelease}>Позже</button>
+      {#if !downloadedLauncherRelease}
+        <button type="button" class="btn-primary" disabled={downloadingLauncherRelease} onclick={downloadLauncherRelease}>
+          {downloadingLauncherRelease ? 'Загрузка и проверка SHA-256…' : 'Скачать обновление'}
+        </button>
+      {:else if confirmingServerStop}
+        <button type="button" class="btn-secondary" disabled={installingLauncherRelease} onclick={() => (confirmingServerStop = false)}>Назад</button>
+        <button type="button" class="btn-primary" disabled={installingLauncherRelease} onclick={() => installLauncherRelease(true)}>
+          {installingLauncherRelease ? 'Подготовка установки…' : 'Остановить серверы и установить'}
+        </button>
+      {:else}
+        <button type="button" class="btn-primary" disabled={installingLauncherRelease} onclick={requestLauncherInstall}>
+          {installingLauncherRelease ? 'Подготовка установки…' : 'Установить обновление'}
+        </button>
+      {/if}
+    </div>
+  </Modal>
+{/if}
+
 <HoverTip enabled={settings.showTooltips} />
+
+<style>
+  .release-error { color: var(--semantic-danger); overflow-wrap: anywhere; }
+  .release-notes { max-height: 35vh; overflow: auto; overflow-wrap: anywhere; margin: 10px 0; }
+</style>

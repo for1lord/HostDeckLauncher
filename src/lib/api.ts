@@ -48,6 +48,8 @@ import type {
   WorldTransferTarget,
 } from './types';
 
+export interface LauncherRelease { version: string; notes: string }
+
 type ServerWorldSelection = { serverId: number; worldFolder: string; dimensionFolder: string };
 
 export function isTauriEnv(): boolean {
@@ -185,6 +187,10 @@ async function withDroppedFile<T>(file: File, report: OnCatalogProgress, finish:
 
 export const api = {
   getBootstrap: () => call<BootstrapData>('get_bootstrap', undefined, previewBootstrap),
+  checkLauncherRelease: () => call<LauncherRelease | null>('check_launcher_release', undefined, () => null),
+  downloadLauncherRelease: (version: string) => call<string>('download_launcher_release', { version }),
+  discardLauncherRelease: () => call<void>('discard_launcher_release'),
+  installLauncherRelease: (stopServers: boolean) => call<void>('install_launcher_release', { stopServers }),
 
   updateSettings: (settings: LauncherSettings) =>
     call<LauncherSettings>('update_settings', { settings }, () => settings),
