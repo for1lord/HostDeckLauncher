@@ -48,6 +48,30 @@ test('select an older profile mod from its row, keep it pinned on launch, then o
   expect(await calls(page, 'install_catalog_item')).toEqual([]);
 });
 
+test('a long version history scrolls inside the dialog, including at the smallest launcher size with 150% zoom', async ({ page }) => {
+  await fixture(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.versions = Array.from({ length: 100 }, (_, i) => ({ ...f.versions[0], id: `release-${i}`, sha1: null,
+      versionNumber: i === 50 ? 'Long release name '.repeat(12) : `1.${99 - i}`, fileName: `library-${i}.jar` }));
+  });
+  await content(page); await button(row(page, 'Library'), 'Версии').click();
+  const d = dialog(page), list = d.getByRole('listbox', { name: 'Совместимая версия' });
+  await expect(list.getByRole('option')).toHaveCount(100); // No separate OS combobox popup, no truncated history.
+  for (const [width, height] of [[1380, 640], [640, 427]]) {
+    await page.setViewportSize({ width, height });
+    await expect(d).toBeInViewport({ ratio: 1 });
+    await expect(list).toBeInViewport({ ratio: 1 });
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  }
+  await expect(button(d, 'Установить версию')).toBeDisabled();
+  await list.press('End'); await expect(list).toHaveValue('release-99');
+  expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await calls(page, 'change_mod_version')).toHaveLength(0);
+  await button(d, 'Установить версию').click();
+  expect((await calls(page, 'change_mod_version')).at(-1)).toMatchObject({ selection: { kind: 'catalog', versionId: 'release-99' } });
+});
+
 test('stopped server file can be replaced with a local JAR after an exact catalog lookup misses; it stays disabled', async ({ page }) => {
   await fixture(page); await nav(page, /^Серверы/); await page.locator('.sidebar .side-item').filter({ hasText: 'Version QA' }).click();
   await button(page, 'Моды, плагины и бэкапы').click(); const region = page.getByRole('region', { name: 'Файлы сервера' });
