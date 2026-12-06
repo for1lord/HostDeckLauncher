@@ -98,3 +98,29 @@ test('installing without running servers does not request server shutdown', asyn
   await expect.poll(async () => (await calls(page, 'install_launcher_release')).length).toBe(1);
   expect(await calls(page, 'install_launcher_release')).toEqual([{ stopServers: false }]);
 });
+
+test('release notes have one heading and readable, scrollable Markdown lists', async ({ page }) => {
+  const notes = '### Что нового в v0.5.5\n- **Настройки**: менеджер Java теперь расположен под настройками лаунчера.\n- **Тесты**: проверена работа на широком и узком окне.\n\n' +
+    Array.from({ length: 25 }, (_, i) => `- Изменение ${i + 1}`).join('\n');
+  await page.addInitScript(notes => { window.configureFixture = ({ defaults }) => {
+    defaults.check_launcher_release = { version: 'v0.5.5', notes };
+  }; }, notes);
+  await start(page);
+  const dialog = page.getByRole('dialog', { name: 'Обновление лаунчера' });
+  await expect(dialog.getByRole('heading', { name: /Что нового/ })).toHaveCount(1);
+  const notesEl = dialog.locator('.release-notes');
+  const layout = await notesEl.evaluate(el => {
+    const list = el.querySelector('ul');
+    const [first, second] = list.querySelectorAll('li');
+    return { listStyle: getComputedStyle(list).listStyleType, padding: parseFloat(getComputedStyle(list).paddingLeft),
+      gap: second.getBoundingClientRect().top - first.getBoundingClientRect().bottom,
+      scrollable: el.scrollHeight > el.clientHeight };
+  });
+  expect(layout.listStyle).toBe('disc');
+  expect(layout.padding).toBeGreaterThan(0);
+  expect(layout.gap).toBeGreaterThanOrEqual(8);
+  expect(layout.scrollable).toBe(true);
+  await notesEl.getByText('Изменение 25', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(notesEl.getByText('Изменение 25', { exact: true })).toBeInViewport();
+  await expect(button(dialog, 'Скачать обновление')).toBeVisible();
+});
