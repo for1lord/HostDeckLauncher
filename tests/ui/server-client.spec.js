@@ -13,7 +13,7 @@ async function openServer(page) {
     f.snapshot = { instance: { ...f.boot.instances[0], id: 'snapshot', name: `${server.name} (Клиент)`, mcVersion: server.mcVersion,
       loaderVersion: server.loaderVersion, sourceServerId: server.id, companionServerId: null }, copiedMods: 174, skippedServerMods: 6 };
     f.handlers.list_installed_content_cmd = ({ targetId }) => targetId === 'snapshot'
-      ? [{ file: 'pinned.jar', enabled: true, sizeBytes: 100, source: 'modrinth', projectId: 'tracked', versionId: 'old' }] : [];
+      ? [{ file: 'pinned.jar', enabled: true, sizeBytes: 100, sha1: 'a'.repeat(40), source: 'modrinth', projectId: 'tracked', versionId: 'old' }] : [];
     f.defaults.launch_instance_cmd = null;
     f.hold('create_client_from_server_cmd');
   }; });
@@ -42,7 +42,7 @@ test('one click on the selected server opens a separate client and Play keeps it
   await button(page, 'Дополнительные действия').click(); await button(page, 'Пакет для друга (.mrpack)').click();
   await expect(page.getByLabel('Адрес приглашения')).toHaveValue(/:25568$/);
   await button(page, 'Отмена').click();
-  for (const c of ['get_catalog_versions', 'install_catalog_item', 'sync_companion_server_cmd', 'install_server_core_cmd', 'stop_server_cmd']) {
+  for (const c of ['get_catalog_versions', 'change_mod_version', 'install_catalog_item', 'sync_companion_server_cmd', 'install_server_core_cmd', 'stop_server_cmd']) {
     expect(await calls(page, c)).toEqual([]);
   }
 });

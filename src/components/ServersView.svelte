@@ -431,6 +431,7 @@
           <ServerFilesPanel
             serverId={String(server.id)}
             core={actualCore?.name ?? server.core}
+            mcVersion={server.mcVersion} stopped={server.status === 'stopped' && !serverBusy && !toggling && !restarting}
             {catalogBlocked}
             {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} {onToast}
           >

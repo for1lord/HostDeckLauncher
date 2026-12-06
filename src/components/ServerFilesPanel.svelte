@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import ModVersionPicker from './ModVersionPicker.svelte';
   import { api } from '../lib/api';
   import { isModLoader, isPluginCore } from '../lib/catalogBrowse';
   import { ICONS } from '../lib/icons';
@@ -10,6 +11,8 @@
   interface Props {
     serverId: string;
     core: string;
+    mcVersion: string;
+    stopped: boolean;
     catalogBlocked: boolean;
     contentRevision: number;
     onRefreshFiles: (serverId: string) => void;
@@ -17,7 +20,7 @@
     onToast: (msg: string, kind: 'err' | 'info') => void;
     children: Snippet;
   }
-  let { serverId, core, catalogBlocked, contentRevision, onRefreshFiles, onOpenCatalogForServer, onToast, children }: Props = $props();
+  let { serverId, core, mcVersion, stopped, catalogBlocked, contentRevision, onRefreshFiles, onOpenCatalogForServer, onToast, children }: Props = $props();
 
   // Core selects the initial folder, not which files the user is allowed to see.
   let pluginCore = $derived(isPluginCore(core) || core === 'paperclip');
@@ -100,9 +103,14 @@
           </div>
           <div class="file-detail">
             <div class="nm">{m.title || m.file}</div>
-            <div class="sz tnum">{m.file} • {(m.sizeBytes / 1024).toFixed(0)} KB{m.enabled ? '' : ' • отключён'}</div>
+            <div class="sz tnum">{m.file} • {(m.sizeBytes / 1024).toFixed(0)} KB{m.versionNumber ? ` · ${m.versionNumber}` : ''}{m.versionPinned ? ' · Версия закреплена' : ''}{m.enabled ? '' : ' • отключён'}</div>
           </div>
           <div class="inst-actions">
+            {#if kind === 'mod' && /\.jar(?:\.disabled)?$/i.test(m.file)}
+              <ModVersionPicker item={m} targetKind="server" targetId={serverId} loader={core.toLowerCase()} {mcVersion} destination={`Сервер S${serverId}`}
+                blocked={!stopped ? 'Сначала остановите сервер' : catalogBlocked || writing ? 'Проверьте ядро или дождитесь завершения операции' : ''}
+                onChanged={onRefreshFiles} {onToast} />
+            {/if}
             <button type="button" disabled={writing} onclick={() => changeFile('toggle', m.file)}>{m.enabled ? 'Выкл' : 'Вкл'}</button>
             <button type="button" disabled={writing} onclick={() => changeFile('delete', m.file)}>Удалить</button>
           </div>

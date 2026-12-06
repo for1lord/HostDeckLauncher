@@ -29,6 +29,7 @@ import type {
   MclogsUploadResp,
   McVersionItem,
   ModSideOverride,
+  ModVersionTarget,
   NetworkInfo,
   PackServerVersions,
   PreparedServerPack,
@@ -399,6 +400,11 @@ export const api = {
       loader: params.loader || null,
       mcVersion: params.mcVersion || null,
     }),
+  listModVersions: (target: ModVersionTarget) => call<CatalogVersion[]>('list_mod_versions', { target }),
+  changeModVersion: (target: ModVersionTarget, selection: { kind: 'catalog'; versionId: string; automatic?: boolean } | { kind: 'pin'; pinned: boolean }) =>
+    call<string>('change_mod_version', { target, selection }),
+  replaceModWithJar: (target: ModVersionTarget, file: File, report: OnCatalogProgress) =>
+    withDroppedFile(file, report, token => call<string>('change_mod_version', { target, selection: { kind: 'local', token } })),
   listInstalledContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string) =>
     call<InstalledMod[]>(
       'list_installed_content_cmd',
