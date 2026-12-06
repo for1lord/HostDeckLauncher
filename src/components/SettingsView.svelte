@@ -6,6 +6,9 @@
 
   interface Props {
     dataDir: string;
+    appVersion: string | null;
+    checkingLauncherRelease: boolean;
+    onCheckLauncherRelease: () => void;
     cpuCores: number;
     javas: JavaRuntime[];
     settings: LauncherSettings;
@@ -18,6 +21,9 @@
 
   let {
     dataDir,
+    appVersion,
+    checkingLauncherRelease,
+    onCheckLauncherRelease,
     cpuCores,
     javas,
     settings,
@@ -153,6 +159,13 @@
 </script>
 
 <div class="view-scroll">
+  <div class="card" style="margin-bottom:12px">
+    <h3>Обновление лаунчера</h3>
+    <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}. Новые стабильные релизы проверяются на GitHub при запуске.</p>
+    <button type="button" class="btn-secondary" disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease}>
+      {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
+    </button>
+  </div>
   <div class="grid2">
     <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
       <h3 style="flex-wrap:wrap">

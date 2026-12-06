@@ -2,6 +2,8 @@ pub mod core;
 pub mod models;
 mod server_import;
 mod mod_versions;
+mod launcher_release;
+mod update_helper;
 
 use crate::core::auth::{
     make_offline_account, now_unix, open_live_webview_login, poll_azure_device_code,
@@ -67,6 +69,7 @@ pub struct AppState {
     pub ui_health: Arc<Mutex<UiHealthReport>>,
     pub running_instances: Arc<Mutex<HashMap<String, RunningInstance>>>,
     pub server_mgr: Arc<ServerManager>,
+    pub(crate) update_gate: core::update_gate::UpdateGate,
 }
 
 #[derive(Serialize)]
@@ -584,6 +587,7 @@ async fn perform_instance_launch(
     instance_id: String,
     quick_play_server_id: Option<u32>,
 ) -> Result<(), String> {
+    let _activity = st.update_gate.activity()?;
     let inst = {
         let list = st.instances.lock().unwrap();
         list.iter()
@@ -1979,6 +1983,7 @@ async fn create_client_from_server_cmd(
 
 #[tauri::command]
 fn start_server_cmd(app: AppHandle, st: State<AppState>, server_id: u32) -> Result<(), String> {
+    let _activity = st.update_gate.activity()?;
     st.server_mgr.start_server(&app, &st.dirs, server_id)
 }
 
@@ -2027,6 +2032,8 @@ async fn get_network_info() -> Value {
     let wan = wan_ip().await.ok();
     json!({ "lanIp": lan, "wanIp": wan, "tunnels": tunnels })
 }
+
+pub fn maybe_run_update_helper() -> bool { update_helper::maybe_run() }
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
@@ -2087,6 +2094,7 @@ pub fn run() {
         ui_health: ui_health_arc,
         running_instances: Arc::new(Mutex::new(HashMap::new())),
         server_mgr: Arc::clone(&mgr),
+        update_gate: core::update_gate::UpdateGate::default(),
     };
 
     let app_handle_for_setup = Arc::clone(&app_handle_slot);
@@ -2094,6 +2102,7 @@ pub fn run() {
         .manage(app_state)
         .manage(core::drop_files::DropSlot::default())
         .manage(core::server_pack::Slot::default())
+        .manage(launcher_release::UpdateSlot::default())
         .setup(move |app| {
             *app_handle_for_setup.lock().unwrap() = Some(app.handle().clone());
             apply_ui_scale(app.handle(), initial_scale);
@@ -2208,6 +2217,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            launcher_release::check_launcher_release,
+            launcher_release::download_launcher_release,
+            launcher_release::discard_launcher_release,
+            launcher_release::install_launcher_release,
             open_data_dir,
             open_external_target,
             update_settings,

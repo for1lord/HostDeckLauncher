@@ -27,6 +27,10 @@ npm.cmd run tauri build
 
 Универсальный companion-модуль собирается один раз под Java 8 (`companion-mod/build.ps1` на Windows или `companion-mod/build.sh` на Linux/macOS) и работает на любой версии Minecraft и любом загрузчике. Подробности — в [`companion-mod/README.md`](companion-mod/README.md).
 
+## Обновления лаунчера
+
+Автообновление из GitHub Releases и его ограничения описаны в [docs/launcher-updates.md](docs/launcher-updates.md).
+
 ## Скачать (Windows x64)
 
 Готовые сборки в разделе [**Releases v0.5.3**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.5.3):

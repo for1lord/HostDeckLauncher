@@ -606,7 +606,9 @@ textarea:focus-visible {
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
+  overflow: hidden;
   color: var(--accent-primary);
   font-weight: 900;
   font-size: 18px;

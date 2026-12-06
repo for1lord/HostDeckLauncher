@@ -12,6 +12,7 @@ const hit = (title, projectType = 'mod') => ({
 });
 const defaults = {
   get_bootstrap: boot,
+  check_launcher_release: null,
   list_mc_versions: await api.listMcVersions(),
   list_catalog_categories: [],
   list_loader_versions_cmd: [{ version: 'stable', stable: true }],

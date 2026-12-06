@@ -1,0 +1,82 @@
+name: Build Windows release assets
+
+# Explicit manual dispatch only. This uploads to an existing draft, never
+# publishes a release or changes a tag. Publish the draft after reviewing it.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing stable version tag, for example v0.6.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Validate tag and draft
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Expected a stable vX.Y.Z tag' }
+          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release.isDraft) { throw 'Create a draft GitHub release for this tag first' }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check matching versions
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $npm = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($version -ne $npm -or $version -ne $tauri -or $version -ne $cargo) { throw 'Version files must match the release tag' }
+      - name: Build launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check
+          if ($LASTEXITCODE -ne 0) { throw 'Svelte check failed' }
+          ./companion-mod/build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
+          npx tauri build --ci
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+      - name: Package artifacts
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          New-Item -ItemType Directory -Force release, portable/resources | Out-Null
+          $base = "HostDeck-Launcher-$version-windows-x64"
+          $nsis = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          $msi = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi)
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1) { throw 'Expected exactly one NSIS and one MSI installer' }
+          Copy-Item $nsis[0].FullName "release/$base-setup.exe"
+          Copy-Item $msi[0].FullName "release/$base.msi"
+          Copy-Item src-tauri/target/release/hostdeck-launcher.exe portable/
+          Copy-Item src-tauri/target/release/WebView2Loader.dll portable/
+          Copy-Item src-tauri/resources/hostdeck-companion.jar portable/resources/
+          Compress-Archive -Path portable/* -DestinationPath "release/$base-portable.zip"
+      - name: Upload to the existing draft
+        shell: pwsh
+        run: |
+          $release = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $release.isDraft) { throw 'The release is no longer a draft' }
+          $files = @(Get-ChildItem release/* | ForEach-Object { $_.FullName })
+          gh release upload $env:RELEASE_TAG $files --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Upload failed; existing release assets are never overwritten' }
