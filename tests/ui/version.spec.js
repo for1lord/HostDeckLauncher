@@ -59,3 +59,15 @@ test('profile action hints are readable without a separate accent edge', async (
   });
   expect(borders.left).toBe(borders.right);
 });
+
+
+browserTest('application version is consistent across package, Tauri and Cargo manifests', () => {
+  const read = file => readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+  const version = JSON.parse(read('package.json')).version;
+  const lock = JSON.parse(read('package-lock.json'));
+  expect(lock.version).toBe(version);
+  expect(lock.packages[''].version).toBe(version);
+  expect(JSON.parse(read('src-tauri/tauri.conf.json')).version).toBe(version);
+  expect(read('src-tauri/Cargo.toml')).toMatch(new RegExp(`\\[package\\][\\s\\S]*?version = "${version.replaceAll('.', '\\.') }"`));
+  expect(read('src-tauri/Cargo.lock')).toContain(`name = "hostdeck-launcher"\nversion = "${version}"`);
+});
