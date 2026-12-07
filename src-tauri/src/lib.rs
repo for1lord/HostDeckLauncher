@@ -2269,6 +2269,8 @@ pub fn run() {
             find_modrinth_project_by_hash,
             resolve_pack_link,
             get_catalog_versions,
+            mod_versions::plan_mod_conflicts,
+            mod_versions::disable_conflicting_mod,
             mod_versions::list_mod_versions,
             mod_versions::change_mod_version,
             install_catalog_item,

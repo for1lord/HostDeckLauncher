@@ -167,6 +167,46 @@ pub(crate) async fn change_mod_version(
     }
 }
 
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConflictTarget {
+    target_kind: Kind,
+    target_id: String,
+    loader: String,
+    mc_version: String,
+}
+
+impl ConflictTarget {
+    fn as_target(&self) -> Target {
+        Target { target_kind: self.target_kind, target_id: self.target_id.clone(),
+            loader: self.loader.clone(), mc_version: self.mc_version.clone(), file: String::new(), sha1: String::new() }
+    }
+    fn kind(&self) -> &'static str { if self.target_kind == Kind::Server { "server" } else { "instance" } }
+}
+
+#[tauri::command]
+pub(crate) async fn plan_mod_conflicts(app: AppHandle, st: State<'_, AppState>, target: ConflictTarget)
+    -> Result<Vec<crate::core::conflict_repair::ConflictFile>, String> {
+    let dirs = st.dirs.clone();
+    let t = target.as_target();
+    with_stopped(&app, &t, move |_, root| {
+        let (_, log) = crate::core::diagnostics::collect_diagnostic_log_text(&dirs, target.kind(), &target.target_id)?;
+        crate::core::conflict_repair::plan(root, &target.loader, &target.mc_version, &log)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn disable_conflicting_mod(app: AppHandle, st: State<'_, AppState>, target: ConflictTarget,
+    selected: crate::core::conflict_repair::ConflictFile) -> Result<(), String> {
+    let dirs = st.dirs.clone();
+    let t = target.as_target();
+    with_stopped(&app, &t, move |_, root| {
+        let (_, log) = crate::core::diagnostics::collect_diagnostic_log_text(&dirs, target.kind(), &target.target_id)?;
+        crate::core::conflict_repair::disable(root, &target.loader, &target.mc_version, &log, &selected)
+    }).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

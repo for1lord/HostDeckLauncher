@@ -48,6 +48,9 @@ import type {
   WorldTransferTarget,
 } from './types';
 
+export interface ConflictTarget { targetKind: 'instance' | 'server'; targetId: string; loader: string; mcVersion: string }
+export interface ConflictFile { id: string; file: string; sha1: string }
+
 export interface LauncherRelease { version: string; notes: string }
 
 type ServerWorldSelection = { serverId: number; worldFolder: string; dimensionFolder: string };
@@ -406,6 +409,8 @@ export const api = {
       loader: params.loader || null,
       mcVersion: params.mcVersion || null,
     }),
+  planModConflicts: (target: ConflictTarget) => call<ConflictFile[]>('plan_mod_conflicts', { target }),
+  disableConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('disable_conflicting_mod', { target, selected }),
   listModVersions: (target: ModVersionTarget) => call<CatalogVersion[]>('list_mod_versions', { target }),
   changeModVersion: (target: ModVersionTarget, selection: { kind: 'catalog'; versionId: string; automatic?: boolean } | { kind: 'pin'; pinned: boolean }) =>
     call<string>('change_mod_version', { target, selection }),

@@ -186,7 +186,7 @@
   </div>
 
   <div style="padding:8px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-surface)">
-    <CrashBanner kind="server" targetId={String(server.id)} {logs} {onToast} />
+    <CrashBanner kind="server" targetId={String(server.id)} loader={core} mcVersion={server.mcVersion} stopped={server.status === 'stopped'} {logs} {onToast} />
     <MissingModHelp {logs} {onToast} actions={repairActions} stopped={server.status === 'stopped'}
       target={{ id: server.id, name: server.name, loader: server.core.toLowerCase(), mcVersion: server.mcVersion }} />
   </div>
