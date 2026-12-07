@@ -104,6 +104,34 @@ pub fn current_arch_name() -> &'static str {
     }
 }
 
+// Mojang's version rules are regular expressions over the OS version, not the launcher version.
+fn os_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            #[repr(C)]
+            struct OsVersionInfo { size: u32, major: u32, minor: u32, build: u32, platform: u32, service_pack: [u16; 128] }
+            #[link(name = "ntdll")]
+            extern "system" { fn RtlGetVersion(info: *mut OsVersionInfo) -> i32; }
+            let mut info = OsVersionInfo { size: std::mem::size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+            if unsafe { RtlGetVersion(&mut info) } == 0 { return format!("{}.{}", info.major, info.minor); }
+            String::new()
+        }
+        #[cfg(not(windows))]
+        {
+            let program = if cfg!(target_os = "macos") { "sw_vers" } else { "uname" };
+            let arg = if cfg!(target_os = "macos") { "-productVersion" } else { "-r" };
+            std::process::Command::new(program).arg(arg).output().ok()
+                .filter(|out| out.status.success()).map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned()).unwrap_or_default()
+        }
+    })
+}
+
+fn os_version_matches(pattern: &str, version: &str) -> bool {
+    !version.is_empty() && regex::Regex::new(pattern).map(|re| re.is_match(version)).unwrap_or(false)
+}
+
 pub fn eval_rules(rules: Option<&Value>, features: &HashSet<&str>) -> bool {
     let Some(arr) = rules.and_then(|v| v.as_array()) else {
         return true;
@@ -124,6 +152,9 @@ pub fn eval_rules(rules: Option<&Value>, features: &HashSet<&str>) -> bool {
                 if name != os {
                     matches = false;
                 }
+            }
+            if let Some(version) = os_obj.get("version").and_then(|v| v.as_str()) {
+                if !os_version_matches(version, os_version()) { matches = false; }
             }
             if let Some(r_arch) = os_obj.get("arch").and_then(|v| v.as_str()) {
                 if r_arch != arch && !(r_arch == "x86" && arch == "x86") {
@@ -392,7 +423,7 @@ pub async fn prepare_client_files(
                 let dest = find_existing_lib(dirs, extra_lib_roots, &rel_path)
                     .unwrap_or_else(|| dirs.libraries.join(&rel_path));
                 if let Some(url) = art["url"].as_str().filter(|u| !u.is_empty()) {
-                    if !dest.is_file() {
+                    if !dest.is_file() || art["sha1"].as_str().is_some() {
                         tasks.push(DownloadTask {
                             url: url.to_owned(),
                             dest: dest.clone(),
@@ -410,7 +441,7 @@ pub async fn prepare_client_files(
                 if let Some(rel_path) = maven_coords_to_relpath(name) {
                     let dest = find_existing_lib(dirs, extra_lib_roots, &rel_path)
                         .unwrap_or_else(|| dirs.libraries.join(&rel_path));
-                    if !dest.is_file() {
+                    if !dest.is_file() || lib.get("sha1").and_then(|v| v.as_str()).is_some() {
                         let base = lib
                             .get("url")
                             .and_then(|v| v.as_str())
@@ -477,13 +508,11 @@ pub async fn prepare_client_files(
                         if hash.len() >= 2 {
                             let prefix = &hash[..2];
                             let dest = dirs.assets.join("objects").join(prefix).join(hash);
-                            if !dest.is_file() {
-                                tasks.push(DownloadTask {
-                                    url: format!("https://resources.download.minecraft.net/{prefix}/{hash}"),
-                                    dest,
-                                    sha1: Some(hash.to_owned()),
-                                });
-                            }
+                            tasks.push(DownloadTask {
+                                url: format!("https://resources.download.minecraft.net/{prefix}/{hash}"),
+                                dest,
+                                sha1: Some(hash.to_owned()),
+                            });
                         }
                     }
                 }
@@ -492,6 +521,9 @@ pub async fn prepare_client_files(
     }
 
     // 4. Parallel async downloads (16 concurrent)
+    // Asset indexes can contain multiple names for the same hash; never write one file concurrently.
+    let mut task_destinations = HashSet::new();
+    tasks.retain(|task| task_destinations.insert(task.dest.clone()));
     let total = tasks.len() as u64;
     if total > 0 {
         emit_progress(app, task_id, &format!("Загрузка файлов ({total})..."), 0, total, false, None);
@@ -522,26 +554,7 @@ pub async fn prepare_client_files(
     let natives_dir = dirs.versions.join(mc_ver).join("natives");
     fs::create_dir_all(&natives_dir).map_err(|e| e.to_string())?;
     for (njar, excludes) in native_jars {
-        if let Ok(f) = File::open(&njar) {
-            if let Ok(mut za) = ZipArchive::new(f) {
-                for i in 0..za.len() {
-                    if let Ok(mut ent) = za.by_index(i) {
-                        let name = ent.name().to_owned();
-                        if ent.is_dir() || name.starts_with("META-INF/") || excludes.iter().any(|ex| name.starts_with(ex)) {
-                            continue;
-                        }
-                        if let Some(fname) = Path::new(&name).file_name() {
-                            let target = natives_dir.join(fname);
-                            if !target.is_file() {
-                                if let Ok(mut out) = File::create(&target) {
-                                    let _ = std::io::copy(&mut ent, &mut out);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        extract_native_jar(&njar, &natives_dir, &excludes)?;
     }
 
     let main_class = profile_json
@@ -551,21 +564,8 @@ pub async fn prepare_client_files(
         .unwrap_or("net.minecraft.client.main.Main")
         .to_owned();
 
-    let mut jvm_args = Vec::new();
-    if let Some(arr) = vanilla.pointer("/arguments/jvm").and_then(|v| v.as_array()) {
-        jvm_args.extend(arr.iter().cloned());
-    }
-    if let Some(arr) = profile_json.pointer("/arguments/jvm").and_then(|v| v.as_array()) {
-        jvm_args.extend(arr.iter().cloned());
-    }
-
-    let mut game_args = Vec::new();
-    if let Some(arr) = vanilla.pointer("/arguments/game").and_then(|v| v.as_array()) {
-        game_args.extend(arr.iter().cloned());
-    }
-    if let Some(arr) = profile_json.pointer("/arguments/game").and_then(|v| v.as_array()) {
-        game_args.extend(arr.iter().cloned());
-    }
+    let jvm_args = merged_profile_arguments(&vanilla, profile_json, "/arguments/jvm");
+    let game_args = merged_profile_arguments(&vanilla, profile_json, "/arguments/game");
 
     let legacy_args = profile_json
         .get("minecraftArguments")
@@ -589,6 +589,34 @@ pub async fn prepare_client_files(
         legacy_args,
         java_major,
     })
+}
+
+fn extract_native_jar(njar: &Path, natives_dir: &Path, excludes: &[String]) -> Result<(), String> {
+    let file = File::open(njar).map_err(|e| format!("Не удалось открыть нативную библиотеку {}: {e}", njar.display()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("Повреждён архив нативной библиотеки {}: {e}", njar.display()))?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| format!("Ошибка чтения {}: {e}", njar.display()))?;
+        let name = entry.name().to_owned();
+        if entry.is_dir() || name.starts_with("META-INF/") || excludes.iter().any(|ex| name.starts_with(ex)) { continue; }
+        if let Some(fname) = Path::new(&name).file_name() {
+            let target = natives_dir.join(fname);
+            let mut temp = NamedTempFile::new_in(natives_dir).map_err(|e| format!("Ошибка подготовки {}: {e}", target.display()))?;
+            std::io::copy(&mut entry, &mut temp).map_err(|e| format!("Ошибка распаковки {}: {e}", target.display()))?;
+            // Avoid replacing a DLL already loaded by another running instance when it is identical.
+            if target.is_file() && sha1_file(&target).ok().zip(sha1_file(temp.path()).ok()).is_some_and(|(a, b)| a == b) { continue; }
+            temp.persist(&target).map_err(|e| format!("Ошибка сохранения {}: {}", target.display(), e.error))?;
+        }
+    }
+    Ok(())
+}
+
+fn merged_profile_arguments(vanilla: &Value, profile: &Value, pointer: &str) -> Vec<Value> {
+    let mut args = Vec::new();
+    if let Some(values) = vanilla.pointer(pointer).and_then(Value::as_array) { args.extend(values.iter().cloned()); }
+    if profile != vanilla {
+        if let Some(values) = profile.pointer(pointer).and_then(Value::as_array) { args.extend(values.iter().cloned()); }
+    }
+    args
 }
 
 /// The jar a library entry contributes to the classpath: its main artifact, or the classifier its
@@ -730,6 +758,17 @@ mod download_tests {
     }
 
     #[tokio::test]
+    async fn corrupted_cached_file_is_redownloaded_when_hash_is_known() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("library.jar");
+        fs::write(&dest, b"corrupt").unwrap();
+        let url = serve("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntest").await;
+        download_file_verified(&client, &url, &dest, Some(TEST_SHA1)).await.unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"test");
+    }
+
+    #[tokio::test]
     async fn bounded_pack_download_rejects_both_known_and_streamed_oversize_files() {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -755,5 +794,36 @@ mod download_tests {
             assert_eq!(fs::read(&dest).unwrap().as_slice(), b"previous");
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_preparation_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn vanilla_arguments_are_not_duplicated_but_loader_arguments_are_added() {
+        let vanilla = json!({"arguments": {"jvm": ["-cp", "${classpath}"], "game": ["--demo"]}});
+        let loader = json!({"arguments": {"jvm": ["-Dloader=true"], "game": ["--forge"]}});
+        assert_eq!(merged_profile_arguments(&vanilla, &vanilla, "/arguments/jvm"), vec![json!("-cp"), json!("${classpath}")]);
+        assert_eq!(merged_profile_arguments(&vanilla, &loader, "/arguments/game"), vec![json!("--demo"), json!("--forge")]);
+    }
+
+    #[test]
+    fn os_version_patterns_are_matched_and_invalid_rules_do_not_match() {
+        assert!(os_version_matches(r"^10\.", "10.0"));
+        assert!(!os_version_matches(r"^10\.", "6.1"));
+        assert!(!os_version_matches("[", "10.0"));
+        assert!(!os_version_matches(".*", ""));
+    }
+
+    #[test]
+    fn corrupt_native_archive_returns_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = dir.path().join("broken.jar");
+        fs::write(&jar, b"not a zip").unwrap();
+        assert!(extract_native_jar(&jar, dir.path(), &[]).unwrap_err().contains("Повреждён"));
+        assert!(extract_native_jar(&dir.path().join("missing.jar"), dir.path(), &[]).is_err());
     }
 }

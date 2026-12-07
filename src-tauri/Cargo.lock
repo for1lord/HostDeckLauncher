@@ -1571,6 +1571,7 @@ dependencies = [
  "futures-util",
  "md5",
  "rayon",
+ "regex",
  "reqwest 0.12.28",
  "rfd",
  "serde",
