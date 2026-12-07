@@ -53,6 +53,34 @@ fn resolve_module_paths(jvm: &mut [String], library_root: &Path, shared_root: &P
     Ok(())
 }
 
+// Preserve paths containing spaces without interpreting ordinary Windows backslashes as escapes.
+fn parse_jvm_args(input: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let mut count = 1;
+            while chars.peek() == Some(&'\\') { chars.next(); count += 1; }
+            if chars.peek() == Some(&'"') && quote != Some('\'') {
+                current.extend(std::iter::repeat('\\').take(count / 2));
+                if count % 2 == 1 { current.push('"'); chars.next(); }
+            } else { current.extend(std::iter::repeat('\\').take(count)); }
+            started = true;
+        } else if (ch == '"' || ch == '\'') && (quote.is_none() || quote == Some(ch)) {
+            quote = if quote.is_some() { None } else { Some(ch) };
+            started = true;
+        } else if ch.is_whitespace() && quote.is_none() {
+            if started { args.push(std::mem::take(&mut current)); started = false; }
+        } else { current.push(ch); started = true; }
+    }
+    if quote.is_some() { return Err("Незакрытые кавычки в дополнительных аргументах JVM".to_owned()); }
+    if started { args.push(current); }
+    Ok(args)
+}
+
 fn push_rule_args(
     items: &[Value],
     features: &HashSet<&str>,
@@ -360,9 +388,7 @@ pub async fn launch_instance(
         // NeoForge, and on every Minecraft/Java version supported by the launcher.
         jvm.push(format!("-javaagent:{}", jar.display()));
     }
-    for tok in inst.jvm_args.split_whitespace() {
-        jvm.push(tok.to_owned());
-    }
+    jvm.extend(parse_jvm_args(&inst.jvm_args)?);
     push_rule_args(&prep.jvm_args, &features, &vars, &mut jvm);
     resolve_module_paths(&mut jvm, library_root, &dirs.libraries, sep)?;
     ensure_native_paths(&mut jvm, &vars["natives_directory"]);
@@ -654,6 +680,13 @@ fn prepare_companion_agent(
 #[cfg(test)]
 mod module_path_tests {
     use super::*;
+
+    #[test]
+    fn custom_jvm_args_support_quoted_windows_paths_and_detect_errors() {
+        let args = parse_jvm_args(r#"-Xmx4G -javaagent:"C:\Program Files\agent.jar" -Dname='hello world'"#).unwrap();
+        assert_eq!(args, vec!["-Xmx4G", r"-javaagent:C:\Program Files\agent.jar", "-Dname=hello world"]);
+        assert!(parse_jvm_args("-Dname=\"unfinished").is_err());
+    }
 
     #[test]
     fn forge_modules_use_instance_libraries_with_shared_fallback() {
