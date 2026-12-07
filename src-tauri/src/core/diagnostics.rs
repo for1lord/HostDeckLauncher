@@ -372,6 +372,28 @@ mod mclogs_live_tests {
     use super::*;
     #[tokio::test]
     #[ignore = "requires live mclo.gs network access"]
+    async fn synthetic_multiple_conflicts_preserve_sodium_identity_with_solution() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(dir.path()));
+        std::fs::create_dir_all(&dirs.logs).unwrap();
+        let log = concat!(
+            "[11:37:10] [main/INFO]: Loading Minecraft 1.20.1 with Fabric Loader 0.14.23\n",
+            "[11:37:10] [main/WARN]: Mod resolution failed\n",
+            "[11:37:10] [main/ERROR]: Incompatible mods found!\n",
+            "net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!\n",
+            "More details:\n",
+            " - Mod 'Nvidium' (nvidium) 0.2.6-beta requires version 0.5.7 or version 0.5.8 of mod 'Sodium' (sodium), but only the wrong version is present: 0.5.13+mc1.20.1!\n",
+            " - Mod 'Night Config Fixes' (nightconfigfixes) 8.0.0 is incompatible with any version of mod 'Concurrent Chunk Management Engine (Base)' (c2me-base), yet a matching version is present: 0.2.0+alpha.11.18!\n"
+        );
+        std::fs::write(dirs.logs.join("inst-test.log"), log).unwrap();
+        let result = analyse_with_mclogs(&dirs, "instance", "test").await.unwrap();
+        let problem = result.iter().find(|p| p.solutions.iter().any(|s| s == "Install the mod 'Sodium' with version 0.5.7 or 0.5.8."))
+            .expect("mclo.gs should recommend the required Sodium versions");
+        assert!(problem.lines.iter().any(|line| line.contains("mod 'Sodium' (sodium)")), "solution entry must contain the ID needed for safe lookup: {:?}", problem.lines);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live mclo.gs network access"]
     async fn synthetic_fabric_error_returns_version_advice() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = AppDirs::resolve(Some(dir.path()));
