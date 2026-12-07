@@ -325,3 +325,44 @@ pub async fn upload_log_to_mclogs(dirs: &AppDirs, kind: &str, id: &str) -> Resul
     let log_id = resp["id"].as_str().unwrap_or("").to_owned();
     Ok(MclogsUploadResp { id: log_id, url })
 }
+
+/// Analyse a log without creating a public paste. Caller must obtain consent:
+/// the diagnostic log can contain credentials and personal data.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MclogsProblem {
+    pub message: String,
+    pub solutions: Vec<String>,
+    pub lines: Vec<String>,
+}
+
+pub async fn analyse_with_mclogs(dirs: &AppDirs, kind: &str, id: &str) -> Result<Vec<MclogsProblem>, String> {
+    if !matches!(kind, "instance" | "server") { return Err("Неизвестный тип цели".into()); }
+    let (_, log) = collect_diagnostic_log_text(dirs, kind, id)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("HostDeckLauncher/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(25)).build().map_err(|e| e.to_string())?;
+    let mut resp = client.post("https://api.mclo.gs/1/analyse").form(&[("content", log.as_str())])
+        .send().await.map_err(|e| format!("Не удалось связаться с mclo.gs: {e}"))?
+        .error_for_status().map_err(|e| format!("mclo.gs вернул ошибку HTTP: {e}"))?;
+    let mut data = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Ошибка ответа mclo.gs: {e}"))? {
+        if data.len() + chunk.len() > 2_000_000 { return Err("Слишком большой ответ mclo.gs".into()); }
+        data.extend_from_slice(&chunk);
+    }
+    let value: Value = serde_json::from_slice(&data).map_err(|_| "Некорректный ответ mclo.gs")?;
+    if value["success"].as_bool() != Some(true) {
+        return Err(format!("mclo.gs отклонил анализ: {}", value["error"].as_str().unwrap_or("неизвестная ошибка")));
+    }
+    let problems = value.pointer("/analysis/problems").and_then(Value::as_array).ok_or("mclo.gs не вернул анализ")?;
+    Ok(problems.iter().take(50).map(|problem| {
+        let text = |v: &Value| v.as_str().unwrap_or("").chars().take(1500).collect::<String>();
+        MclogsProblem {
+            message: text(&problem["message"]),
+            solutions: problem["solutions"].as_array().into_iter().flatten().take(20).map(|v| text(&v["message"])).collect(),
+            lines: problem.pointer("/entry/lines").and_then(Value::as_array).into_iter().flatten().take(150)
+                .map(|v| text(&v["content"])).collect(),
+        }
+    }).collect())
+}

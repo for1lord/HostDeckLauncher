@@ -48,6 +48,7 @@ import type {
   WorldTransferTarget,
 } from './types';
 
+export interface MclogsProblem { message: string; solutions: string[]; lines: string[] }
 export interface ConflictTarget { targetKind: 'instance' | 'server'; targetId: string; loader: string; mcVersion: string }
 export interface ConflictFile { id: string; file: string; sha1: string }
 
@@ -409,6 +410,8 @@ export const api = {
       loader: params.loader || null,
       mcVersion: params.mcVersion || null,
     }),
+  analyseMclogs: (kind: 'instance' | 'server', id: string) => call<MclogsProblem[]>('analyse_mclogs_cmd', { kind, id }),
+  findConflictMod: (target: ConflictTarget, id: string) => call<ConflictFile | null>('find_conflict_mod', { target, id }),
   planModConflicts: (target: ConflictTarget) => call<ConflictFile[]>('plan_mod_conflicts', { target }),
   disableConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('disable_conflicting_mod', { target, selected }),
   listModVersions: (target: ModVersionTarget) => call<CatalogVersion[]>('list_mod_versions', { target }),

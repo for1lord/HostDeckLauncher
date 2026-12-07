@@ -40,6 +40,20 @@ fn conflict_ids(text: &str) -> BTreeSet<String> {
 pub fn plan(root: &Path, loader: &str, mc: &str, log: &str) -> Result<Vec<ConflictFile>, String> {
     if !matches!(loader, "fabric" | "quilt") { return Err("Поддерживаются только ошибки Fabric и Quilt".into()); }
     let ids = conflict_ids(log);
+    files_for_ids(root, loader, mc, &ids)
+}
+
+pub fn find_by_id(root: &Path, loader: &str, mc: &str, id: &str) -> Result<Option<ConflictFile>, String> {
+    if !matches!(loader, "fabric" | "quilt") { return Err("Поддерживаются только Fabric и Quilt".into()); }
+    if !(2..=64).contains(&id.len()) || !id.starts_with(|c: char| c.is_ascii_lowercase()) ||
+        !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') ||
+        matches!(id, "minecraft" | "java" | "fabricloader" | "quilt_loader") {
+        return Err("Некорректный ID мода".into());
+    }
+    Ok(files_for_ids(root, loader, mc, &BTreeSet::from([id.to_owned()]))?.into_iter().next())
+}
+
+fn files_for_ids(root: &Path, loader: &str, mc: &str, ids: &BTreeSet<String>) -> Result<Vec<ConflictFile>, String> {
     let mods = root.join("mods");
     if !physical_directory(root) || !physical_directory(&mods) { return Err("Папка mods недоступна или перенаправлена".into()); }
     if ids.is_empty() { return Ok(Vec::new()); }
@@ -97,7 +111,7 @@ mod tests {
 
     #[test]
     fn checks_identity_duplicates_stale_content_and_preserves_disabled_file() {
-        use super::{plan, disable};
+        use super::{plan, disable, find_by_id};
         use std::{fs, io::Write};
         use zip::{ZipWriter, write::SimpleFileOptions};
         fn jar(path: &std::path::Path, id: &str) {
@@ -111,7 +125,10 @@ mod tests {
         let path = mods.join("not-the-mod-name.jar"); jar(&path, "nvidium");
         let log = "Incompatible mods found!\n- Mod 'Nvidium' (nvidium) 1 requires version 1 of mod 'Sodium' (sodium), which can't be loaded due to other constraints!";
         let item = plan(root.path(), "fabric", "1.20.1", log).unwrap().remove(0);
+        assert_eq!(find_by_id(root.path(), "fabric", "1.20.1", "nvidium").unwrap(), Some(item.clone()));
+        assert!(find_by_id(root.path(), "fabric", "1.20.1", "../bad").is_err());
         let other = mods.join("other.jar"); jar(&other, "nvidium");
+        assert_eq!(find_by_id(root.path(), "fabric", "1.20.1", "nvidium").unwrap(), None);
         assert!(plan(root.path(), "fabric", "1.20.1", log).unwrap().is_empty());
         assert!(disable(root.path(), "fabric", "1.20.1", log, &item).is_err());
         fs::remove_file(other).unwrap();

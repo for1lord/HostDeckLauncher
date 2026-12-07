@@ -1,6 +1,8 @@
 <script lang="ts">
   import { api, type ConflictFile, type ConflictTarget } from '../lib/api';
   import Modal from './Modal.svelte';
+  import { matchesExactVersion, versionHints } from '../lib/mclogsCandidates';
+  import type { CatalogVersion, ModVersionTarget } from '../lib/types';
 
   let { target, stopped, onToast }: {
     target: ConflictTarget; stopped: boolean; onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
@@ -8,12 +10,17 @@
   let open = $state(false), loading = $state(false), busy = $state(false), error = $state('');
   let files = $state.raw<ConflictFile[]>([]), selected = $state.raw<ConflictFile | null>(null);
   let snapshot = $state.raw<ConflictTarget | null>(null);
+  type Suggestion = { id: string; target: ModVersionTarget; version: CatalogVersion; pinned: boolean; requirement: string };
+  let suggestions = $state.raw<Suggestion[]>([]), versionChoice = $state.raw<Suggestion | null>(null);
+  let mclogsConsent = $state(false), mclogsLoading = $state(false), mclogsError = $state('');
+  let advice = $state.raw<string[]>([]), analysed = $state(false);
   let run = 0;
 
   async function find() {
     if (!stopped || loading) return;
     const token = ++run, request = { ...target };
     snapshot = request; open = true; loading = true; error = ''; selected = null; files = [];
+    mclogsConsent = false; mclogsLoading = false; mclogsError = ''; advice = []; suggestions = []; versionChoice = null; analysed = false;
     try {
       const result = await api.planModConflicts(request);
       if (token === run) files = result;
@@ -35,6 +42,60 @@
     } catch (e) { if (token === run) error = String(e); }
     finally { if (token === run) busy = false; }
   }
+  async function analyse() {
+    if (!snapshot || !stopped || mclogsLoading || busy) return;
+    const request = snapshot, token = run;
+    mclogsConsent = false; mclogsLoading = true; mclogsError = ''; suggestions = []; advice = []; analysed = false;
+    try {
+      const problems = await api.analyseMclogs(request.targetKind, request.targetId);
+      const hints = versionHints(problems);
+      const result: Suggestion[] = [];
+      const installed = hints.length ? await api.listInstalledContent(request.targetKind, request.targetId, 'mod') : [];
+      for (const hint of hints) {
+        if (token !== run || !stopped) break;
+        const file = await api.findConflictMod(request, hint.id);
+        if (!file) continue;
+        const item = installed.find(m => m.file === file.file && m.sha1?.toLowerCase() === file.sha1.toLowerCase());
+        if (!item) continue;
+        const modTarget: ModVersionTarget = { ...request, file: file.file, sha1: file.sha1 };
+        try {
+          const versions = await api.listModVersions(modTarget);
+          for (const version of versions) {
+            if (!version.sha1 || version.sha1.toLowerCase() === file.sha1.toLowerCase()) continue;
+            if (!hint.versions.some(v => matchesExactVersion(version.versionNumber, v))) continue;
+            if (result.some(s => s.target.file === file.file && s.version.id === version.id)) continue;
+            result.push({ id: hint.id, target: modTarget, version, pinned: !!item.versionPinned, requirement: hint.versions.join(' или ') });
+            if (result.length >= 20) break;
+          }
+        } catch { /* Untracked or unavailable projects are advice only, never guessed. */ }
+        if (result.length >= 20) break;
+      }
+      if (token === run) {
+        suggestions = result;
+        advice = problems.flatMap(p => p.solutions).filter(Boolean).slice(0, 20);
+        analysed = true;
+      }
+    } catch (e) { if (token === run) mclogsError = String(e); }
+    finally { if (token === run) mclogsLoading = false; }
+  }
+
+  async function applyVersion() {
+    if (!versionChoice || busy || !stopped) return;
+    const selectedVersion = versionChoice, token = run;
+    busy = true; mclogsError = '';
+    try {
+      const name = await api.changeModVersion(selectedVersion.target, { kind: 'catalog', versionId: selectedVersion.version.id });
+      if (token === run) {
+        onToast(`Установлен ${name}; выбранная версия закреплена`, 'info');
+        versionChoice = null; suggestions = []; advice = []; analysed = false;
+        files = files.filter(file => file.file !== selectedVersion.target.file);
+        selected = null;
+        mclogsError = 'Повторите запуск и анализ: список конфликтов мог измениться.';
+      }
+    } catch (e) { if (token === run) mclogsError = String(e); }
+    finally { if (token === run) busy = false; }
+  }
+
 </script>
 
 <button type="button" class="btn-secondary mini" disabled={!stopped || loading} onclick={find}
@@ -43,8 +104,40 @@
   <Modal label="Исправление конфликтов модов" onClose={close}>
     <h2>Конфликт модов</h2>
     <p class="sub">{target.targetKind === 'server' ? 'Сервер' : 'Профиль'} {target.targetId} · {target.loader} · Minecraft {target.mcVersion}</p>
-    <p class="explain">По последнему логу можно временно отключить указанные моды. Автоматический подбор совместимых версий пока не поддерживается.</p>
+    <p class="explain">mclo.gs может предложить требования к версиям. Лаунчер ищет точные совпадения в каталоге; совместимость со всеми остальными модами не проверяется.</p>
     <p class="explain">Отключение уберёт функции мода и может вызвать другие ошибки зависимостей. Файл сохраняется как .jar.disabled; его можно включить обратно в списке модов. После изменений запустите игру или сервер снова.</p>
+    {#if !mclogsConsent}
+      <button type="button" class="btn-secondary mini" disabled={busy || !stopped || mclogsLoading} onclick={() => mclogsConsent = true}>
+        {mclogsLoading ? 'Анализ mclo.gs…' : 'Подобрать версии через mclo.gs'}
+      </button>
+    {:else}
+      <div class="confirm" role="group" aria-label="Подтверждение отправки лога">
+        <p>Отправить последний лог на внешний сервис mclo.gs для анализа? Лог может содержать личные данные, адреса и токены. Сервис получит его целиком; публичная ссылка не создаётся.</p>
+        <button type="button" class="btn-secondary mini" onclick={() => mclogsConsent = false}>Отмена отправки</button>
+        <button type="button" class="btn-primary mini" disabled={busy || !stopped} onclick={analyse}>Отправить и подобрать</button>
+      </div>
+    {/if}
+    {#if mclogsError}<p role="alert" class="error">{mclogsError}</p>{/if}
+    {#if analysed}
+      <section aria-label="Рекомендации mclo.gs">
+        <p class="explain">Рекомендации сервиса (не являются гарантией совместимости всей сборки):</p>
+        {#if !advice.length}<p class="explain">Сервис не предложил решений.</p>{:else}<ul class="advice">{#each advice as line}<li>{line}</li>{/each}</ul>{/if}
+        {#if !suggestions.length}<p class="explain">Точную версию установленного мода в каталоге найти не удалось. Проверьте рекомендации вручную.</p>
+        {:else}<ul class="conflicts">
+          {#each suggestions as suggestion (suggestion.target.file + ':' + suggestion.version.id)}
+            <li><span><strong>{suggestion.id}</strong> · {suggestion.version.versionNumber}<br /><small>{suggestion.target.file} → {suggestion.version.fileName} · Требование: {suggestion.requirement}{suggestion.pinned ? ' · текущая версия закреплена' : ''}</small></span>
+              <button type="button" class="btn-secondary mini" disabled={busy || !stopped} onclick={() => versionChoice = suggestion}>Выбрать…</button></li>
+          {/each}
+        </ul>{/if}
+      </section>
+    {/if}
+    {#if versionChoice}
+      <div class="confirm" role="group" aria-label="Подтверждение замены версии">
+        <p>Заменить {versionChoice.target.file} на {versionChoice.version.fileName} ({versionChoice.version.versionNumber})? {versionChoice.pinned ? 'Текущая версия закреплена. ' : ''}Новая версия будет закреплена. Проверьте остальные зависимости: mclo.gs не гарантирует совместимость всей сборки. Автоматического отката после успешной замены нет.</p>
+        <button type="button" class="btn-secondary mini" disabled={busy} onclick={() => versionChoice = null}>Отмена замены</button>
+        <button type="button" class="btn-primary mini" disabled={busy || !stopped} onclick={applyVersion}>{busy ? 'Установка…' : 'Подтвердить замену'}</button>
+      </div>
+    {/if}
     {#if loading}<p role="status">Анализ файлов…</p>
     {:else if error}<p role="alert" class="error">{error}</p>
     {:else if !files.length}<p role="status">Не найдены однозначно определённые файлы для отключения. Проверьте последний лог и версии модов вручную.</p>
@@ -68,6 +161,7 @@
 {/if}
 <style>
   .explain { margin: 10px 0; font-size: 12px; line-height: 1.45; }
+  .advice { margin: 6px 0 6px 20px; font-size: 12px; overflow-wrap: anywhere; }
   .conflicts { list-style: none; max-height: 30vh; overflow: auto; }
   .conflicts li { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border-subtle); padding: 8px 0; }
   .conflicts span { min-width: 0; overflow-wrap: anywhere; }

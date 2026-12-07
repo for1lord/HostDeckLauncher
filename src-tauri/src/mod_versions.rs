@@ -197,6 +197,15 @@ pub(crate) async fn plan_mod_conflicts(app: AppHandle, st: State<'_, AppState>, 
 }
 
 #[tauri::command]
+pub(crate) async fn find_conflict_mod(app: AppHandle, target: ConflictTarget, id: String)
+    -> Result<Option<crate::core::conflict_repair::ConflictFile>, String> {
+    let t = target.as_target();
+    with_stopped(&app, &t, move |_, root| {
+        crate::core::conflict_repair::find_by_id(root, &target.loader, &target.mc_version, &id)
+    }).await
+}
+
+#[tauri::command]
 pub(crate) async fn disable_conflicting_mod(app: AppHandle, st: State<'_, AppState>, target: ConflictTarget,
     selected: crate::core::conflict_repair::ConflictFile) -> Result<(), String> {
     let dirs = st.dirs.clone();

@@ -15,7 +15,7 @@ test('client conflict workaround requires a separate confirmation and keeps exac
   await start(page); await button(page, 'Логи и краши').click();
   await button(page, 'Исправить конфликт модов').click();
   const modal = page.getByRole('dialog', { name: 'Исправление конфликтов модов' });
-  await expect(modal).toContainText('Автоматический подбор совместимых версий пока не поддерживается');
+  await expect(modal).toContainText('совместимость со всеми остальными модами не проверяется');
   await expect(modal.getByRole('listitem')).toHaveCount(2);
   const before = await calls(page, 'plan_mod_conflicts');
   expect(before).toHaveLength(1);
