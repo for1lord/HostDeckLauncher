@@ -98,6 +98,16 @@ pub fn disable(root: &Path, loader: &str, mc: &str, log: &str, selected: &Confli
     Ok(())
 }
 
+/// Permanent deletion is available only for the exact, freshly revalidated
+/// JAR from the current diagnostic. The caller must obtain confirmation.
+pub fn delete(root: &Path, loader: &str, mc: &str, log: &str, selected: &ConflictFile) -> Result<(), String> {
+    if !plan(root, loader, mc, log)?.contains(selected) {
+        return Err("Лог или файл изменился. Повторите анализ конфликта.".into());
+    }
+    fs::remove_file(root.join("mods").join(&selected.file))
+        .map_err(|e| format!("Не удалось удалить файл: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::conflict_ids;
@@ -111,7 +121,7 @@ mod tests {
 
     #[test]
     fn checks_identity_duplicates_stale_content_and_preserves_disabled_file() {
-        use super::{plan, disable, find_by_id};
+        use super::{plan, disable, find_by_id, delete};
         use std::{fs, io::Write};
         use zip::{ZipWriter, write::SimpleFileOptions};
         fn jar(path: &std::path::Path, id: &str) {
@@ -130,6 +140,7 @@ mod tests {
         let other = mods.join("other.jar"); jar(&other, "nvidium");
         assert_eq!(find_by_id(root.path(), "fabric", "1.20.1", "nvidium").unwrap(), None);
         assert!(plan(root.path(), "fabric", "1.20.1", log).unwrap().is_empty());
+        assert!(delete(root.path(), "fabric", "1.20.1", log, &item).is_err());
         assert!(disable(root.path(), "fabric", "1.20.1", log, &item).is_err());
         fs::remove_file(other).unwrap();
         let backup = mods.join("not-the-mod-name.jar.disabled");
@@ -142,6 +153,10 @@ mod tests {
         jar(&path, "nvidium");
         disable(root.path(), "fabric", "1.20.1", log, &item).unwrap();
         assert!(!path.exists()); assert!(backup.is_file());
+        fs::rename(&backup, &path).unwrap();
+        assert!(delete(root.path(), "fabric", "1.20.1", "unrelated log", &item).is_err());
+        delete(root.path(), "fabric", "1.20.1", log, &item).unwrap();
+        assert!(!path.exists());
     }
 
 }

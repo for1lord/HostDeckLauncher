@@ -10,6 +10,7 @@
   let open = $state(false), loading = $state(false), busy = $state(false), error = $state('');
   let files = $state.raw<ConflictFile[]>([]), selected = $state.raw<ConflictFile | null>(null);
   let snapshot = $state.raw<ConflictTarget | null>(null);
+  let fileAction = $state<'disable' | 'delete'>('disable');
   type Suggestion = { id: string; target: ModVersionTarget; version: CatalogVersion; pinned: boolean; requirement: string; jarVersion: string; jarSha1: string };
   let suggestions = $state.raw<Suggestion[]>([]), versionChoice = $state.raw<Suggestion | null>(null);
   let mclogsConsent = $state(false), mclogsLoading = $state(false), mclogsError = $state('');
@@ -29,15 +30,16 @@
   }
   function close() { if (!busy) { run++; open = false; selected = null; } }
   async function apply() {
-    if (!selected || !snapshot || busy || !stopped) return;
+    if (!selected || !snapshot || busy || mclogsLoading || !stopped) return;
     const chosen = selected, request = snapshot, token = run;
     busy = true; error = '';
     try {
-      await api.disableConflictingMod(request, chosen);
+      if (fileAction === 'delete') await api.deleteConflictingMod(request, chosen);
+      else await api.disableConflictingMod(request, chosen);
       if (token === run) {
         files = files.filter(f => f.id !== chosen.id || f.file !== chosen.file);
         selected = null;
-        onToast(`Отключён ${chosen.file}; файл сохранён с расширением .disabled`, 'info');
+        onToast(fileAction === 'delete' ? `Удалён ${chosen.file}` : `Отключён ${chosen.file}; файл сохранён с расширением .disabled`, 'info');
       }
     } catch (e) { if (token === run) error = String(e); }
     finally { if (token === run) busy = false; }
@@ -87,7 +89,7 @@
   }
 
   async function applyVersion() {
-    if (!versionChoice || busy || !stopped) return;
+    if (!versionChoice || busy || mclogsLoading || !stopped) return;
     const selectedVersion = versionChoice, token = run;
     busy = true; mclogsError = '';
     try {
@@ -149,18 +151,26 @@
     {:else if error}<p role="alert" class="error">{error}</p>
     {:else if !files.length}<p role="status">Не найдены однозначно определённые файлы для отключения. Проверьте последний лог и версии модов вручную.</p>
     {:else}
+      <p class="explain">Если подходящей версии нет или после замены ошибка осталась, можно отключить либо удалить указанный мод.</p>
       <ul class="conflicts">
         {#each files as file (file.file)}
           <li><span><strong>{file.id}</strong><br /><small>{file.file}</small></span>
-            <button type="button" class="btn-secondary mini" disabled={busy || !stopped} onclick={() => selected = file}>Отключить…</button></li>
+            <div class="file-actions">
+              <button type="button" class="btn-secondary mini" disabled={busy || mclogsLoading || !stopped} onclick={() => { fileAction = 'disable'; selected = file; }}>Отключить…</button>
+              <button type="button" class="btn-secondary mini" disabled={busy || mclogsLoading || !stopped} onclick={() => { fileAction = 'delete'; selected = file; }}>Удалить…</button>
+            </div></li>
         {/each}
       </ul>
     {/if}
     {#if selected}
       <div class="confirm" role="group" aria-label="Подтверждение отключения">
-        <p>Отключить <strong>{selected.id}</strong> ({selected.file})? Файл будет сохранён.</p>
+        {#if fileAction === 'delete'}
+          <p>Удалить <strong>{selected.id}</strong> ({selected.file})? Файл будет удалён без возможности восстановления. Восстановление модов сборки может скачать его заново. Лучше сначала отключить мод.</p>
+        {:else}
+          <p>Отключить <strong>{selected.id}</strong> ({selected.file})? Файл будет сохранён.</p>
+        {/if}
         <button type="button" class="btn-secondary mini" disabled={busy} onclick={() => selected = null}>Отмена</button>
-        <button type="button" class="btn-primary mini" disabled={busy || !stopped} onclick={apply}>{busy ? 'Отключение…' : 'Подтвердить отключение'}</button>
+        <button type="button" class="btn-primary mini" disabled={busy || mclogsLoading || !stopped} onclick={apply}>{busy ? 'Выполнение…' : fileAction === 'delete' ? 'Подтвердить удаление' : 'Подтвердить отключение'}</button>
       </div>
     {/if}
     <div class="modal-actions"><button type="button" class="btn-secondary" disabled={busy} onclick={close}>Закрыть</button></div>
@@ -171,6 +181,7 @@
   .advice { margin: 6px 0 6px 20px; font-size: 12px; overflow-wrap: anywhere; }
   .conflicts { list-style: none; max-height: 30vh; overflow: auto; }
   .conflicts li { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px solid var(--border-subtle); padding: 8px 0; }
+  .file-actions { display: flex; flex-wrap: wrap; gap: 5px; }
   .conflicts span { min-width: 0; overflow-wrap: anywhere; }
   .conflicts small { color: var(--text-secondary); }
   .confirm { margin-top: 10px; padding: 10px; background: var(--bg-card2); border-radius: var(--radius-md); overflow-wrap: anywhere; }

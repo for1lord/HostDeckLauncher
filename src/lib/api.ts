@@ -414,6 +414,7 @@ export const api = {
   findConflictMod: (target: ConflictTarget, id: string) => call<ConflictFile | null>('find_conflict_mod', { target, id }),
   planModConflicts: (target: ConflictTarget) => call<ConflictFile[]>('plan_mod_conflicts', { target }),
   disableConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('disable_conflicting_mod', { target, selected }),
+  deleteConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('delete_conflicting_mod', { target, selected }),
   verifySuggestedModVersion: (target: ModVersionTarget, versionId: string) =>
     call<{ version: string; sha1: string }>('verify_suggested_mod_version', { target, versionId }),
   listModVersions: (target: ModVersionTarget) => call<CatalogVersion[]>('list_mod_versions', { target }),

@@ -53,3 +53,23 @@ test('server repair uses server target, refuses while running, and reports reval
   await expect(modal.getByRole('alert')).toContainText('Лог или файл изменился');
   expect(await calls(page, 'disable_conflicting_mod')).toEqual([{ target, selected: files[0] }]);
 });
+
+test('delete is a separate irreversible confirmation and targets the exact conflict', async ({ page }) => {
+  await page.addInitScript(files => { window.configureFixture = f => {
+    f.boot.instances[0].loader = 'fabric'; f.boot.instances[0].status = 'stopped';
+    f.defaults.plan_mod_conflicts = files; f.defaults.delete_conflicting_mod = null;
+  }; }, files);
+  await start(page); await button(page, 'Логи и краши').click();
+  await button(page, 'Исправить конфликт модов').click();
+  const modal = page.getByRole('dialog', { name: 'Исправление конфликтов модов' });
+  const conflict = modal.getByRole('listitem').filter({ hasText: 'nvidium.jar' });
+  await button(conflict, 'Удалить…').click();
+  await expect(modal).toContainText('без возможности восстановления');
+  expect(await calls(page, 'delete_conflicting_mod')).toEqual([]);
+  await button(modal, 'Отмена').click();
+  expect(await calls(page, 'delete_conflicting_mod')).toEqual([]);
+  await button(conflict, 'Удалить…').click();
+  await button(modal, 'Подтвердить удаление').click();
+  expect((await calls(page, 'delete_conflicting_mod'))[0]).toMatchObject({ target: { targetKind: 'instance' }, selected: files[0] });
+  await expect(conflict).toHaveCount(0);
+});

@@ -264,6 +264,17 @@ pub(crate) async fn disable_conflicting_mod(app: AppHandle, st: State<'_, AppSta
     }).await
 }
 
+#[tauri::command]
+pub(crate) async fn delete_conflicting_mod(app: AppHandle, st: State<'_, AppState>, target: ConflictTarget,
+    selected: crate::core::conflict_repair::ConflictFile) -> Result<(), String> {
+    let dirs = st.dirs.clone();
+    let t = target.as_target();
+    with_stopped(&app, &t, move |_, root| {
+        let (_, log) = crate::core::diagnostics::collect_diagnostic_log_text(&dirs, target.kind(), &target.target_id)?;
+        crate::core::conflict_repair::delete(root, &target.loader, &target.mc_version, &log, &selected)
+    }).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

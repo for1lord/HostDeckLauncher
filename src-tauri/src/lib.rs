@@ -2278,6 +2278,7 @@ pub fn run() {
             mod_versions::plan_mod_conflicts,
             mod_versions::find_conflict_mod,
             mod_versions::disable_conflicting_mod,
+            mod_versions::delete_conflicting_mod,
             mod_versions::verify_suggested_mod_version,
             mod_versions::list_mod_versions,
             mod_versions::change_mod_version,

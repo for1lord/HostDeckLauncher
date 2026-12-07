@@ -4,15 +4,23 @@ import { versionHints, matchesExactVersion, prioritizeCandidates } from '../../s
 const logline = " - Mod 'Nvidium' (nvidium) 0.2.6 requires version 0.5.7 or version 0.5.8 of mod 'Sodium' (sodium), which can't be loaded due to other constraints!";
 const analysis = [{ message: 'Nvidium needs Sodium', solutions: ["Install the mod 'Sodium' with version 0.5.7 or 0.5.8."], lines: [logline] }];
 
-test('only exact mclo.gs requirements with an unambiguous ID in the entry produce version hints', () => {
+test('only supported mclo.gs requirements with an unambiguous ID in the entry produce version hints', () => {
   expect(versionHints(analysis)).toEqual([{ id: 'sodium', name: 'Sodium', versions: ['0.5.7', '0.5.8'] }]);
   expect(versionHints([{ ...analysis[0], lines: [logline, "mod 'Sodium' (different)" ] }])).toEqual([]);
   expect(versionHints([{ ...analysis[0], lines: [] }])).toEqual([]);
-  expect(versionHints([{ ...analysis[0], solutions: ["Install the mod 'Sodium' with version >=0.5.7."] }])).toEqual([]);
+  expect(versionHints([{ ...analysis[0], solutions: ["Install the mod 'Sodium' with version >=0.5.7."] }])).toEqual([{ id: 'sodium', name: 'Sodium', versions: ['>=0.5.7'] }]);
+  expect(versionHints([{ ...analysis[0], solutions: ["Install the mod 'Sodium' with version ~0.5.7."] }])).toEqual([]);
   expect(versionHints([{ ...analysis[0], solutions: ["Remove the mod 'Sodium'."] }])).toEqual([]);
   expect(matchesExactVersion('0.5.7+mc1.20.1', '0.5.7')).toBe(true);
   expect(matchesExactVersion('0.5.70', '0.5.7')).toBe(false);
   expect(matchesExactVersion('0.5.7+foo', '0.5.7+bar')).toBe(false);
+  for (const [actual, required, expected] of [
+    ['0.5.8+mc1.20.1', '>=0.5.7', true], ['1.0.0', '1', true], ['1.0', '>=1', true], ['0.5.6', '>=0.5.7', false],
+    ['2.0', '>=1.0, <2.0', false], ['1.9.9', '>=1.0, <2.0', true],
+    ['2.1.4', '2.1.x', true], ['2.2.0', '2.1.x', false],
+    ['2.1.4-beta', '>=2.0', false], ['2.1.4-beta', '2.1.x', false],
+    ['999999999999999999999.0', '>=1.0', false],
+  ]) expect(matchesExactVersion(actual, required)).toBe(expected);
   const sorted = prioritizeCandidates([{ versionNumber: '0.5.70' }, { versionNumber: 'mc1.20.1-0.5.8' }], ['0.5.8']);
   expect(sorted[0].versionNumber).toBe('mc1.20.1-0.5.8');
 });
