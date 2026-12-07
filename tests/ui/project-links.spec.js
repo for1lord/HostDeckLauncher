@@ -1,4 +1,4 @@
-import { test, expect, start, nav, button, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, test, expect, start, nav, button, calls } from './helpers.js';
 
 test('right-click copies the provider project page in both layouts and the reader, without installing or navigating', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = f => {
@@ -7,7 +7,7 @@ test('right-click copies the provider project page in both layouts and the reade
     f.handlers.search_catalog = ({ source, projectType }) => ({ totalHits: 1,
       hits: [{ ...f.hit('Cobblemon Delta', projectType), projectId: source === 'modrinth' ? 'Abc123' : '1234', slug: 'cobblemon-delta' }] });
   }; });
-  await start(page); await nav(page, 'Каталог');
+  await start(page); await catalogNav(page);
   const title = button(page, 'Cobblemon Delta');
   await title.click({ button: 'right' });
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('https://modrinth.com/mod/cobblemon-delta');

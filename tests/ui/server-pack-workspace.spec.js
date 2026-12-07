@@ -1,4 +1,4 @@
-import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const pack = 'Prominence_II_Hasturian_Era_Server_Pack_v3.9.6';
 const filesTab = (page) => button(page, 'Моды, плагины и бэкапы');
@@ -82,7 +82,8 @@ test('file actions use the visible folder on the selected server even when names
   await expect(button(files, 'Моды')).toHaveAttribute('aria-pressed', 'true');
   await expect(row).toContainText('S1 mod');
   await button(files, 'Из каталога').click();
-  await expect(page.getByLabel('Выбранная цель')).toHaveValue('1');
+  await openCatalogControls(page);
+  await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('1');
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
   await expect(button(page, 'Моды')).toHaveAttribute('aria-pressed', 'true');
 });

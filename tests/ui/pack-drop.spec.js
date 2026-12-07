@@ -1,4 +1,4 @@
-import { test, expect, start, nav, button, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, test, expect, start, nav, button, calls } from './helpers.js';
 
 const drop = (page, { files = [], links = '', format = 'text/uri-list' }) => page.evaluate(({ files, links, format }) => {
   const dataTransfer = new DataTransfer();
@@ -51,7 +51,7 @@ test('a failed file does not block a pending CurseForge drop; its target stays p
     f.defaults.discard_dropped_file = null;
     f.handlers.install_dropped_file = () => ({ kind: 'pending', result: { collected: 1, remaining: [] } });
   }; });
-  await start(page); await nav(page, 'Каталог'); await button(page.locator('.mod-card').first(), 'Установить').click();
+  await start(page); await catalogNav(page); await button(page.locator('.mod-card').first(), 'Установить').click();
   await drop(page, { files: [['broken.zip', 2], ['cancelled.zip', 2], ['manual.jar', 3]] });
   await profile(page);
   await button(downloads(page), 'Убрать из очереди: cancelled.zip').click();
@@ -60,7 +60,7 @@ test('a failed file does not block a pending CurseForge drop; its target stays p
   await page.evaluate(() => window.fixture.pending.install_catalog_item[0].resolve({ installedFiles: ['1.jar'], skippedWarnings: [] }));
   await expect.poll(async () => (await calls(page, 'discard_dropped_file')).length).toBe(2);
   expect((await calls(page, 'install_dropped_file')).map(c => [c.token, c.instanceId])).toEqual([['manual.jar', 'fabric-smp-1']]);
-  await nav(page, 'Каталог'); await expect(downloads(page)).toContainText('read interrupted');
+  await catalogNav(page); await expect(downloads(page)).toContainText('read interrupted');
   await expect(downloads(page)).toContainText('В профиль «Fabric SMP 1.21.4» перенесено файлов: 1');
 });
 
@@ -69,7 +69,7 @@ test('provider page/version and Modrinth archive links queue by identifiers; oth
     f.hold('install_modpack_from_catalog');
     f.handlers.resolve_pack_link = ({ source, project, version }) => ({ projectId: source === 'curseforge' ? '42' : project, versionId: version });
   }; });
-  await start(page); await nav(page, 'Каталог');
+  await start(page); await catalogNav(page);
   for (const link of ['https://example.org/path/pack.zip', 'https://modrinth.com/mod/sodium', 'https://www.curseforge.com/minecraft/mc-mods/other']) {
     expect(await drop(page, { links: link })).toBe(true);
   }
@@ -101,7 +101,7 @@ test('browser-dragged project and version pages keep the requested provider vers
     };
     f.handlers.install_modpack_from_catalog = ({ projectId }) => ({ instance: { ...f.boot.instances[0], id: `imported-${projectId}` }, downloadedFiles: 1, skippedWarnings: [] });
   }; });
-  await start(page); await nav(page, 'Каталог');
+  await start(page); await catalogNav(page);
   await drop(page, { links: 'https://www.curseforge.com/projects/42\nhttps://modrinth.com/modpack/my.pack/version/1.0%2B2\nhttps://www.curseforge.com/minecraft/modpacks/cf-pack/' });
   await profile(page);
   await expect.poll(async () => (await calls(page, 'resolve_pack_link')).length).toBe(3);
@@ -118,7 +118,7 @@ test('archive picker shares the queue; changing profile while waiting is not und
     f.hold('install_catalog_item'); f.defaults.pick_import_archive = 'C:\\Downloads\\picked.zip';
     f.handlers.import_modpack_cmd = () => ({ instance: { ...f.boot.instances[0], id: 'pack', name: 'Picked' }, downloadedFiles: 0, skippedWarnings: [] });
   }; });
-  await start(page); await nav(page, 'Каталог'); await button(page.locator('.mod-card').first(), 'Установить').click();
+  await start(page); await catalogNav(page); await button(page.locator('.mod-card').first(), 'Установить').click();
   await nav(page, 'Профили'); await button(page, 'Импорт сборки').click();
   await page.locator('.side-item').filter({ hasText: 'Forge QA' }).click();
   expect(await calls(page, 'import_modpack_cmd')).toEqual([]);
@@ -133,7 +133,7 @@ test('a dropped page and a catalog click for the same pack do not schedule two n
     f.handlers.search_catalog = () => ({ totalHits: 1, hits: [{ ...f.hit('Pack name', 'modpack'), projectId: 'Ab123', slug: 'my-pack' }] });
     f.hold('install_modpack_from_catalog');
   }; });
-  await start(page); await nav(page, 'Каталог'); await button(page, 'Сборки').click();
+  await start(page); await catalogNav(page); await button(page, 'Сборки').click();
   await button(page, 'Скачать сборку').click();
   await drop(page, { links: 'https://modrinth.com/modpack/my-pack/' });
   await profile(page);
@@ -174,11 +174,11 @@ test('a plain CurseForge Server Pack goes to a new standalone server, not S2 or 
   await expect(page.locator('.sidebar')).toContainText('Paper QA');
   expect(await calls(page, 'create_server_from_pack')).toEqual([{ token: 'staged', versions: { core: 'fabric', mcVersion: '1.20.1', loaderVersion: '0.16.10' } }]);
   for (const cmd of ['install_dropped_file', 'import_modpack_cmd', 'sync_companion_server_cmd', 'install_server_core_cmd', 'start_server_cmd']) expect(await calls(page, cmd)).toEqual([]);
-  await nav(page, 'Каталог'); await expect(downloads(page)).toContainText('Создан сервер S3');
+  await catalogNav(page); await expect(downloads(page)).toContainText('Создан сервер S3');
 });
 
 test('Escape cancels before uploading; cancelling incomplete server setup discards the staging token and unblocks the FIFO', async ({ page }) => {
-  await serverFixture(page); await nav(page, 'Каталог');
+  await serverFixture(page); await catalogNav(page);
   await drop(page, { files: [[packName, 2]] }); await expect(choice(page)).toBeVisible(); await page.keyboard.press('Escape');
   await expect(choice(page)).toHaveCount(0); expect(await calls(page, 'begin_dropped_file')).toEqual([]);
   await drop(page, { files: [[packName, 2]] }); await server(page);
@@ -195,7 +195,7 @@ test('Escape cancels before uploading; cancelling incomplete server setup discar
 });
 
 test('invalid server ZIP stays an error: it cannot silently create a profile or an empty server', async ({ page }) => {
-  await serverFixture(page); await nav(page, 'Каталог');
+  await serverFixture(page); await catalogNav(page);
   await page.evaluate(() => { window.fixture.handlers.prepare_dropped_server_pack = () => { throw Error('Нет готовых серверных модов'); }; });
   await drop(page, { files: [['scripts-only.zip', 10]] }); await server(page);
   await expect(downloads(page).locator('[data-state="error"]')).toContainText('Нет готовых серверных модов');
@@ -204,7 +204,7 @@ test('invalid server ZIP stays an error: it cannot silently create a profile or 
 });
 
 test('a known pending CurseForge resource ZIP is still delivered to the selected profile without a pack choice', async ({ page }) => {
-  await serverFixture(page); await nav(page, 'Каталог');
+  await serverFixture(page); await catalogNav(page);
   await page.evaluate(() => {
     const f = window.fixture; f.defaults.get_pending_cf_files = [{ fileName: 'Resource.zip' }];
     f.defaults.install_dropped_file = { kind: 'pending', result: { collected: 1, remaining: [] } };

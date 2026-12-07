@@ -1,4 +1,4 @@
-import { test, expect, start, nav, button, calls, tickServers } from './helpers.js';
+import { openCatalogControls, test, expect, start, nav, button, calls, tickServers } from './helpers.js';
 import { missingMods } from '../../src/lib/missingMods.ts';
 
 const create = "\t - Mod 'Create Questing' (create_questing) 1.0.0 requires any version of ftbquests, which is missing!";
@@ -106,6 +106,7 @@ test('dragging a hint opens a pinned compatible search; only the project/version
   await setup(page);
   await row(page, 'ftbquests').dragTo(help(page).getByRole('group', { name: /^Подбор в каталоге/ }));
   await expect(page.getByRole('searchbox')).toHaveValue('ftbquests');
+  await openCatalogControls(page);
   await expect(page.getByLabel('Версия Minecraft')).toHaveValue('1.20.1');
   await expect(page.getByLabel('Загрузчик')).toBeDisabled();
   await expect(button(page, 'В клиент')).toHaveCount(0);
@@ -114,7 +115,7 @@ test('dragging a hint opens a pinned compatible search; only the project/version
   const searches = await calls(page, 'search_catalog');
   expect(searches.length).toBeGreaterThan(0);
   for (const search of searches) expect(search).toMatchObject({ query: 'ftbquests', projectType: 'mod', loader: 'fabric', mcVersion: '1.20.1', serverOnly: true });
-  await page.getByRole('searchbox').fill('FTB Quests'); await button(page, 'Найти').click();
+  await page.getByRole('searchbox').fill('FTB Quests'); await page.getByRole('searchbox').press('Enter');
   await button(page.locator('.mod-card').filter({ hasText: 'Actual project' }), 'Версии').click();
   await button(page.getByRole('dialog'), 'Выбрать').click();
   expect((await calls(page, 'install_catalog_item'))[0]).toMatchObject({ targetKind: 'server', targetId: '2',

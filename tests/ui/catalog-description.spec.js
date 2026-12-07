@@ -1,6 +1,6 @@
-import { test, expect, button, nav, start, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls } from './helpers.js';
 
-const open = async (page) => { await start(page); await nav(page, 'Каталог'); };
+const open = async (page) => { await start(page); await catalogNav(page); };
 const card = (page, name) => page.getByRole('article', { name, exact: true });
 const back = (page) => button(page, 'Назад к результатам');
 const body = (page) => page.getByRole('region', { name: 'Описание проекта', exact: true });
@@ -28,7 +28,7 @@ for (const [source, brand] of [['modrinth', 'Modrinth'], ['curseforge', 'CurseFo
       expect(await descriptionCalls(page)).toHaveLength(i); // no detail prefetch in either layout
       if (i % 2) await opener.press('Enter'); else await opener.locator('img').click();
       await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
-      await expect(page.getByText(`${brand} · ${tab}`, { exact: true })).toBeVisible();
+      await expect(page.getByRole('region', { name: `Страница проекта: ${title}` }).getByText(`${brand} · ${tab}`, { exact: true })).toBeVisible();
       await expect(body(page).getByRole('heading', { name: 'Author notes' })).toBeVisible();
       await expect(body(page).getByRole('listitem')).toHaveText(`Full ${id} documentation.`);
       await expect(body(page).locator('strong')).toHaveText(id);
@@ -56,7 +56,7 @@ for (const compact of [false, true]) {
     await open(page);
     if (compact) await button(page, 'Категории').click();
     await button(page, 'Магия').click();
-    await page.getByLabel('Выбранная цель').selectOption('forge');
+    await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
     await page.getByLabel('Сортировка').selectOption('updated');
     const input = page.getByLabel('Поиск в каталоге'); await input.fill('Forest'); await input.press('Enter');
     await page.getByLabel('Проектов на странице').selectOption('12');
@@ -73,7 +73,7 @@ for (const compact of [false, true]) {
     await expect(back(page)).toBeInViewport(); await back(page).click();
     await expect(opener).toBeFocused(); await expect(opener).toBeInViewport();
     expect(Math.abs((await scroll()) - original)).toBeLessThanOrEqual(1);
-    await expect(input).toHaveValue('Forest'); await expect(page.getByLabel('Выбранная цель')).toHaveValue('forge');
+    await expect(input).toHaveValue('Forest'); await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
     await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
     await expect(button(page, 'Категории: Магия')).toBeVisible();
     await expect(button(page, 'Страница 3')).toHaveAttribute('aria-current', 'page');
@@ -129,7 +129,7 @@ test('installed projects still open; version selection on the project page uses 
     defaults.list_installed_content_cmd = [{ projectId: 'Project 1', file: 'old.jar' }];
     handlers.install_catalog_item = () => ({ installedFiles: ['new.jar'], skippedWarnings: [] });
   }; });
-  await open(page); await page.getByLabel('Выбранная цель').selectOption('forge');
+  await open(page); await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   const result = card(page, 'Project 1');
   await expect(button(result, 'Установлен')).toBeDisabled();
   await button(result, 'Версии').click(); await page.keyboard.press('Escape');

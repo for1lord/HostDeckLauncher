@@ -1,6 +1,6 @@
-import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
-const open = async (page) => { await start(page); await nav(page, 'Каталог'); };
+const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid article');
 const picker = (page) => page.getByRole('region', { name: 'Категории каталога' });
 const lastSearch = async (page) => (await calls(page, 'search_catalog')).at(-1);
@@ -141,7 +141,7 @@ test('late topics and category errors do not contaminate other sources or block 
 test('rail search uses the selected server; packs start unrestricted and manual pack filters reach file selection', async ({ page }) => {
   await start(page); await nav(page, 'Серверы');
   await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
-  await nav(page, 'Каталог');
+  await catalogNav(page);
   expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
   const loader = page.getByLabel('Загрузчик', { exact: true }), mc = page.getByLabel('Версия Minecraft');
   await loader.selectOption(''); await mc.selectOption('');
@@ -192,4 +192,30 @@ test('narrow picker is searchable, restores focus and shows the chosen topic; bo
   expect((await calls(page, 'install_catalog_item')).at(-1)).toMatchObject({ targetKind: 'instance', versionId: 'v-Test project' });
   await expect(page.getByRole('region', { name: 'Загрузки' })).toContainText('versioned.jar');
   expect(await page.locator('.catalog-view').evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+});
+
+test('catalog starts compact: one source/type menu, filters on demand, and live search without a button', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = f => { f.boot.hasEmbeddedCfKey = true; }; });
+  await start(page); await nav(page, 'Каталог');
+  const choice = page.getByLabel('Источник и тип контента');
+  const filters = page.getByLabel('Фильтры каталога');
+  await expect(choice.locator('summary')).toContainText('Modrinth · Моды');
+  await expect(button(choice, 'CurseForge')).toBeHidden();
+  await expect(filters.getByLabel('Сортировка')).toBeHidden();
+  await expect(button(page, 'Найти')).toHaveCount(0);
+  await expect(page.getByText('Куда устанавливать')).toHaveCount(0);
+  await expect(page.getByText('Выбранная цель')).toHaveCount(0);
+  await expect(page.getByLabel('Профиль или сервер для установки')).toBeVisible();
+  await choice.locator('summary').click();
+  await button(choice, 'CurseForge').click();
+  await button(choice, 'Сборки').click();
+  await expect(choice.locator('summary')).toContainText('CurseForge · Сборки');
+  await choice.locator('summary').click();
+  await filters.locator('summary').click();
+  await filters.getByLabel('Сортировка').selectOption('newest');
+  await filters.getByLabel('Версия Minecraft').selectOption('1.20.1');
+  await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', sort: 'newest', mcVersion: '1.20.1' });
+  await filters.locator('summary').click();
+  await page.getByLabel('Поиск в каталоге').fill('Sodium');
+  await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', query: 'Sodium', sort: 'newest', mcVersion: '1.20.1' });
 });

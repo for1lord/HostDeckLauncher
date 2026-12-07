@@ -436,44 +436,31 @@
         <button type="button" class="btn-secondary mini" onclick={onCloseRepair}>Вернуться в консоль</button>
       </div>
     {/if}
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px">
-      <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
-        <button
-          type="button"
-          aria-pressed={source === 'modrinth'}
-          class:active={source === 'modrinth'}
-          onclick={() => setSource('modrinth')}
-        >
-          Modrinth
-        </button>
-        <button
-          type="button"
-          aria-pressed={source === 'curseforge'}
-          class:active={source === 'curseforge'}
-          onclick={() => setSource('curseforge')}
-        >
-          CurseForge
-        </button>
+    <details class="catalog-menu" aria-label="Источник и тип контента">
+      <summary class="btn-secondary menu-summary"><span>{source === 'modrinth' ? 'Modrinth' : 'CurseForge'} · {PROJECT_TABS.find(([pt]) => pt === projectType)?.[1]}</span><span aria-hidden="true">▾</span></summary>
+      <div class="catalog-menu-content">
+        <span class="menu-label">Источник</span>
+        <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
+          <button type="button" aria-pressed={source === 'modrinth'} class:active={source === 'modrinth'} onclick={() => setSource('modrinth')}>Modrinth</button>
+          <button type="button" aria-pressed={source === 'curseforge'} class:active={source === 'curseforge'} onclick={() => setSource('curseforge')}>CurseForge</button>
+        </div>
+        <span class="menu-label">Тип контента</span>
+        <div class="seg type-choices">
+          {#each PROJECT_TABS.filter(([pt]) => !repair || pt === 'mod') as [pt, label]}
+            <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => setProjectType(pt)}>{label}</button>
+          {/each}
+        </div>
       </div>
-
-      <div class="seg" style="flex:1 1 320px;min-width:0">
-        {#each PROJECT_TABS.filter(([pt]) => !repair || pt === 'mod') as [pt, label]}
-          <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => setProjectType(pt)}>
-            {label}
-          </button>
-        {/each}
-      </div>
-    </div>
+    </details>
 
     <form class="catalog-search" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
       <div class="query-row">
         <input class="inp" type="search" aria-label="Поиск в каталоге" bind:value={query}
           placeholder={`Поиск ${source === 'curseforge' ? 'в CurseForge' : 'в Modrinth'} по названию или описанию…`} />
-        <button type="submit" class="btn-primary" disabled={!desktop || needsCfKey}>
-          {@html ICONS.search} <span>{searching ? 'Поиск...' : 'Найти'}</span>
-        </button>
       </div>
-      <div class="search-filters">
+      <details class="catalog-menu filter-menu" aria-label="Фильтры каталога">
+        <summary class="btn-secondary menu-summary">Фильтры и сортировка <span aria-hidden="true">▾</span></summary>
+        <div class="search-filters">
         {#if projectType === 'mod' || projectType === 'modpack'}
           <select class="inp" aria-label="Загрузчик" disabled={Boolean(repair)} bind:value={loaderFilter} onchange={submitSearch}>
             <option value="fabric">Fabric</option>
@@ -521,7 +508,8 @@
             Только серверные
           </button>
         {/if}
-      </div>
+        </div>
+      </details>
     </form>
   </div>
 
@@ -569,7 +557,7 @@
     </div>
 
     <aside class="card" style="display:flex;flex-direction:column;gap:10px">
-      <h3>{projectType === 'modpack' ? 'Установка сборки' : 'Куда устанавливать'}</h3>
+      {#if projectType === 'modpack'}<h3>Установка сборки</h3>{/if}
 
       {#if projectType === 'modpack'}
         <p class="hint">
@@ -605,8 +593,7 @@
         </div>
 
         <div class="field">
-          <label for="catTarget">Выбранная цель</label>
-          <select id="catTarget" class="inp" value={targetId} disabled={!target} title={target?.name}
+          <select id="catTarget" class="inp" aria-label="Профиль или сервер для установки" value={targetId} disabled={!target} title={installHint || target?.name}
             onchange={(e) => selectTarget(targetKind, e.currentTarget.value)}>
             {#if !target}
               <option value="">{targetKind === 'server' ? 'Нет серверов' : 'Нет профилей'}</option>
@@ -620,7 +607,6 @@
               {/each}
             {/if}
           </select>
-          {#if installHint}<p class="hint">{installHint}</p>{/if}
         </div>
       {/if}
 
@@ -696,6 +682,15 @@
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }
+  .catalog-menu { margin-bottom: 8px; }
+  .menu-summary { display: inline-flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+  .menu-summary::-webkit-details-marker { display: none; }
+  .catalog-menu-content { display: grid; gap: 6px; margin-top: 8px; }
+  .menu-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+  .type-choices { flex-wrap: wrap; }
+  .type-choices button { flex: 1 1 auto; }
+  .filter-menu { margin: 0; }
+  .search-filters { margin-top: 8px; }
   .catalog-search, .query-row, .search-filters { display: flex; align-items: center; gap: 8px; }
   .catalog-search, .search-filters { flex-wrap: wrap; }
   .search-filters select { width: auto; max-width: 100%; }
