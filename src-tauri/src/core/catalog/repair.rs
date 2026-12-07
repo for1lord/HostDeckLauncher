@@ -64,13 +64,6 @@ pub async fn download(
     version: Option<&str>,
     progress: &CatalogProgress,
 ) -> Result<Download, String> {
-    download_with_limit(loader, mc, source, key, project, version, progress, super::mod_versions::MAX_JAR).await
-}
-
-pub(crate) async fn download_with_limit(
-    loader: &str, mc: &str, source: CatalogProvider, key: &str, project: &str,
-    version: Option<&str>, progress: &CatalogProgress, max_size: u64,
-) -> Result<Download, String> {
     let versions = match (source, version) {
         // The single-file endpoint verifies BOTH project ID and file ID; don't
         // download an entire version history a second time for a rollback.
@@ -101,7 +94,7 @@ pub(crate) async fn download_with_limit(
             &chosen.url,
             &staged,
             chosen.sha1.as_deref(),
-            max_size,
+            super::mod_versions::MAX_JAR,
         )
         .await?;
     let meta = InstalledModMeta {
@@ -119,8 +112,6 @@ pub(crate) async fn download_with_limit(
 }
 
 impl Download {
-    pub(crate) fn staged_path(&self) -> &Path { &self.staged }
-
     pub(crate) fn replace(
         self,
         t: &super::mod_versions::Target,
@@ -154,45 +145,6 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
-
-    // Public, fixed Modrinth data only. Run explicitly in the Windows CI job.
-    #[tokio::test]
-    #[ignore = "requires live Modrinth network access"]
-    async fn live_modrinth_sodium_version_has_expected_manifest() {
-        let versions = compatible_versions("fabric", "1.20.1", CatalogProvider::Modrinth, "", "AANobbMI").await.unwrap();
-        let published = versions.iter().find(|v| v.id == "mhZtY2lR").expect("Sodium 0.5.8 missing");
-        assert_eq!(published.version_number, "mc1.20.1-0.5.8");
-        let file = download_with_limit("fabric", "1.20.1", CatalogProvider::Modrinth, "", "AANobbMI", Some("mhZtY2lR"),
-            &CatalogProgress::default(), 64 * 1024 * 1024).await.unwrap();
-        let manifest = mod_repair::jar_identity(file.staged_path(), "fabric", Some("1.20.1")).unwrap();
-        assert_eq!(manifest.primary, ["sodium"]);
-        assert!(manifest.version.as_deref().unwrap_or("").split('+').next() == Some("0.5.8"));
-        let expected_sha = crate::core::fs_ops::sha1_file(file.staged_path()).unwrap();
-        assert_eq!(expected_sha, published.sha1.as_ref().unwrap().to_lowercase());
-
-        // Replace an isolated fixture using the same transaction as the launcher;
-        // nothing in a real user's profile or server is touched.
-        let root = tempfile::tempdir().unwrap();
-        let mods = root.path().join("mods"); fs::create_dir(&mods).unwrap();
-        let old = mods.join("old-sodium.jar");
-        let mut zip = ZipWriter::new(File::create(&old).unwrap());
-        zip.start_file("fabric.mod.json", SimpleFileOptions::default()).unwrap();
-        zip.write_all(br#"{"id":"sodium","version":"0.5.13","environment":"client"}"#).unwrap();
-        zip.finish().unwrap();
-        let target = super::super::mod_versions::Target {
-            target_kind: super::super::mod_versions::Kind::Instance, target_id: "test".into(),
-            loader: "fabric".into(), mc_version: "1.20.1".into(), file: "old-sodium.jar".into(),
-            sha1: crate::core::fs_ops::sha1_file(&old).unwrap(),
-        };
-        let installed = file.replace(&target, root.path(), false).unwrap();
-        assert!(!old.exists());
-        assert_eq!(crate::core::fs_ops::sha1_file(&mods.join(&installed)).unwrap(), expected_sha);
-        let meta = load_content_meta(root.path());
-        let record = meta.get(&installed).unwrap();
-        assert!(record.version_pinned);
-        assert_eq!(record.project_id.as_deref(), Some("AANobbMI"));
-        assert_eq!(record.version_id.as_deref(), Some("mhZtY2lR"));
-    }
 
     #[test]
     fn selected_version_must_still_be_available_for_this_loader_and_minecraft() {

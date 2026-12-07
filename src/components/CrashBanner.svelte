@@ -2,21 +2,17 @@
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
-  import ConflictRepair from './ConflictRepair.svelte';
   import type { CrashDiagnosis } from '../lib/types';
 
   interface Props {
     kind: 'instance' | 'server';
     targetId: string;
     logs: string;
-    loader: string;
-    mcVersion: string;
-    stopped: boolean;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
     onOpenMods?: () => void;
   }
 
-  let { kind, targetId, logs, loader, mcVersion, stopped, onToast, onOpenMods }: Props = $props();
+  let { kind, targetId, logs, onToast, onOpenMods }: Props = $props();
 
   let diagnosis = $state<CrashDiagnosis | null>(null);
   let analyzing = $state(false);
@@ -91,12 +87,6 @@
         {@html ICONS.bug}
         <span>{analyzing ? 'Анализ...' : 'Разобрать ошибку'}</span>
       </button>
-
-      {#if ['fabric', 'quilt'].includes(loader.toLowerCase())}
-        {#key `${kind}|${targetId}|${loader}|${mcVersion}`}
-          <ConflictRepair target={{ targetKind: kind, targetId, loader: loader.toLowerCase(), mcVersion }} {stopped} {onToast} />
-        {/key}
-      {/if}
 
       {#if !confirmMclogs}
         <button
