@@ -3,7 +3,6 @@ pub mod catalog;
 pub mod catalog_progress;
 pub(crate) mod client_repair;
 pub mod diagnostics;
-pub mod conflict_repair;
 pub mod dirs;
 pub mod drop_files;
 pub mod fs_ops;
