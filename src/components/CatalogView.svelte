@@ -453,6 +453,7 @@
         <button type="button" class="btn-secondary mini" onclick={onCloseRepair}>Вернуться в консоль</button>
       </div>
     {/if}
+    <div class="catalog-menu-row">
     <details class="catalog-menu" bind:this={sourceMenu} aria-label="Источник и тип контента">
       <summary class="btn-secondary menu-summary"><span>{source === 'modrinth' ? 'Modrinth' : 'CurseForge'} · {PROJECT_TABS.find(([pt]) => pt === projectType)?.[1]}</span><span aria-hidden="true">▾</span></summary>
       <div class="catalog-menu-content">
@@ -470,11 +471,6 @@
       </div>
     </details>
 
-    <form class="catalog-search" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
-      <div class="query-row">
-        <input class="inp" type="search" aria-label="Поиск в каталоге" bind:value={query}
-          placeholder={`Поиск ${source === 'curseforge' ? 'в CurseForge' : 'в Modrinth'} по названию или описанию…`} />
-      </div>
       <details class="catalog-menu filter-menu" bind:this={filtersMenu} aria-label="Фильтры каталога">
         <summary class="btn-secondary menu-summary">Фильтры и сортировка <span aria-hidden="true">▾</span></summary>
         <div class="search-filters">
@@ -527,6 +523,12 @@
         {/if}
         </div>
       </details>
+    </div>
+    <form class="catalog-search" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
+      <div class="query-row">
+        <input class="inp" type="search" aria-label="Поиск в каталоге" bind:value={query}
+          placeholder={`Поиск ${source === 'curseforge' ? 'в CurseForge' : 'в Modrinth'} по названию или описанию…`} />
+      </div>
     </form>
   </div>
 
@@ -699,7 +701,8 @@
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }
-  .catalog-menu { position: relative; display: inline-block; vertical-align: top; margin-bottom: 8px; }
+  .catalog-menu-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .catalog-menu { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
   .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
   .menu-summary::-webkit-details-marker { display: none; }
   .catalog-menu-content, .search-filters {
@@ -716,7 +719,7 @@
   .type-choices { display: grid; gap: 2px; }
   .type-choices button { text-align: left; }
   .filter-menu { margin: 0; }
-  .filter-menu .search-filters { left: auto; right: 0; }
+  .filter-menu .search-filters { left: 0; right: auto; }
   .search-filters { display: grid; gap: 6px; }
   .search-filters select, .search-filters button { width: 100%; min-width: 0; }
   .catalog-search, .query-row { display: flex; align-items: center; gap: 8px; }

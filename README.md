@@ -2,7 +2,7 @@
 
 Открытый Minecraft-лаунчер со встроенным выделенным сервером на **Tauri v2**, **Rust** и **Svelte 5**.
 
-**Версия:** 0.6.2 · **Лицензия:** [MIT](LICENSE)
+**Версия:** 0.6.21 · **Лицензия:** [MIT](LICENSE)
 
 ![Меню HostDeck Launcher](docs/menu.png)
 

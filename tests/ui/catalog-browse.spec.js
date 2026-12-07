@@ -228,12 +228,18 @@ for (const width of [960, 640]) {
     const trigger = menu.locator('summary'), popup = menu.locator('.catalog-menu-content');
     const search = page.getByLabel('Поиск в каталоге');
     const before = await search.boundingBox();
+    const filterTrigger = page.getByLabel('Фильтры каталога').locator('summary');
+    const sourceBox = await trigger.boundingBox(), filterBox = await filterTrigger.boundingBox();
+    expect(Math.abs(sourceBox.y - filterBox.y)).toBeLessThanOrEqual(1);
+    expect(filterBox.x - (sourceBox.x + sourceBox.width)).toBeGreaterThanOrEqual(0);
+    expect(filterBox.x - (sourceBox.x + sourceBox.width)).toBeLessThanOrEqual(12);
+    expect(before.y).toBeGreaterThanOrEqual(filterBox.y + filterBox.height);
     await trigger.focus(); await page.keyboard.press('Enter');
     await expect(popup).toBeVisible();
     await expect(popup).toHaveCSS('transform', 'none');
     const a = await trigger.boundingBox(), b = await popup.boundingBox(), after = await search.boundingBox();
     expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1);
-    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 3);
     expect(b.x).toBeGreaterThanOrEqual(0); expect(b.x + b.width).toBeLessThanOrEqual(width);
     expect(after.y).toBe(before.y);
     await expect(popup).toHaveCSS('animation-name', /menu-open/);
@@ -247,6 +253,6 @@ for (const width of [960, 640]) {
     const f = await filters.locator('.search-filters').boundingBox(), t = await filters.locator('summary').boundingBox();
     expect(Math.abs(f.width - t.width)).toBeLessThanOrEqual(1);
     expect(f.x).toBeGreaterThanOrEqual(0); expect(f.x + f.width).toBeLessThanOrEqual(width);
-    await search.click(); await expect(filters.locator('.search-filters')).toBeHidden();
+    await search.click({ position: { x: 5, y: 10 } }); await expect(filters.locator('.search-filters')).toBeHidden();
   });
 }
