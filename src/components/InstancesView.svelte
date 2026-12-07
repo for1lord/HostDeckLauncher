@@ -208,7 +208,7 @@
       queueCurrentFileId = null;
     } else {
       queueCurrentFileId = items[0].fileId;
-      void openPendingUrl(items[0].downloadUrl || items[0].pageUrl);
+      void openPendingUrl(items[0].pageUrl || items[0].downloadUrl);
     }
   }
 
@@ -286,7 +286,7 @@
     if (pendingCf.length === 0) return;
     queueActive = true;
     queueCurrentFileId = pendingCf[0].fileId;
-    await openPendingUrl(pendingCf[0].downloadUrl || pendingCf[0].pageUrl);
+    await openPendingUrl(pendingCf[0].pageUrl || pendingCf[0].downloadUrl);
   }
 
   async function dismissPending() {
@@ -839,6 +839,7 @@
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть">×</button>
               </div>
             </div>
+            <p class="hint" style="margin:0 0 6px">Откройте страницу файла и нажмите Download. Если сайт не открывается во встроенном окне, используйте браузер и затем «Проверить».</p>
             <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
               {#each pendingCf as pf (pf.fileId)}
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
@@ -853,7 +854,7 @@
                     >
                       В окне
                     </button>
-                    <button type="button" class="btn-secondary mini" onclick={() => void openPendingUrl(pf.downloadUrl || pf.pageUrl)}>
+                    <button type="button" class="btn-secondary mini" onclick={() => void openPendingUrl(pf.pageUrl || pf.downloadUrl)}>
                       В браузере
                     </button>
                   </div>

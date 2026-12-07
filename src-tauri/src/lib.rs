@@ -1370,6 +1370,16 @@ fn collect_all_pending_cf_from_downloads_cmd(
     out
 }
 
+// A direct download endpoint can start a download without ever rendering a document in WebView2.
+// Always show the human-facing file page first, including when advancing the queue.
+fn pending_cf_page(item: &PendingCfFile) -> Result<tauri::Url, String> {
+    let url: tauri::Url = item.page_url.parse().map_err(|e| format!("Некорректная ссылка CurseForge: {e}"))?;
+    if url.scheme() != "https" || !matches!(url.host_str(), Some("curseforge.com" | "www.curseforge.com")) {
+        return Err("Неверная ссылка на страницу CurseForge".to_owned());
+    }
+    Ok(url)
+}
+
 #[tauri::command]
 fn open_cf_webview_downloader(
     app: AppHandle,
@@ -1387,32 +1397,15 @@ fn open_cf_webview_downloader(
         .unwrap_or(&pending[0])
         .clone();
 
-    let url_str = if first.download_url.is_empty() {
-        &first.page_url
-    } else {
-        &first.download_url
-    };
-    let parsed_url: tauri::Url = url_str
-        .parse()
-        .map_err(|e| format!("Некорректный URL загрузки: {e}"))?;
-
-    if let Some(existing) = app.get_webview_window("cf-downloader") {
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        let _ = existing.set_title(&format!(
-            "CurseForge — {} (осталось {})",
-            first.mod_name,
-            pending.len()
-        ));
-        let _ = existing.navigate(parsed_url);
-        return Ok(());
-    }
+    let parsed_url = pending_cf_page(&first)?;
+    // Each window owns its profile, queue and download callback. Reusing one global window
+    // retained the previous profile's callback and could install a file into the wrong profile.
+    let window_label = format!("cf-downloader-{}", Uuid::new_v4());
 
     let cache_dir = st.dirs.cache.join("cf_webview");
-    let dl_tmp = mc_dir.join("hostdeck").join("cf_dl_tmp");
-    let _ = fs::create_dir_all(&cache_dir);
-    let _ = fs::create_dir_all(&dl_tmp);
+    let dl_tmp = mc_dir.join("hostdeck").join("cf_dl_tmp").join(&window_label);
+    fs::create_dir_all(&cache_dir).map_err(|e| format!("Не удалось создать кэш окна CurseForge: {e}"))?;
+    fs::create_dir_all(&dl_tmp).map_err(|e| format!("Не удалось создать папку загрузок CurseForge: {e}"))?;
 
     let current_file_id = Arc::new(Mutex::new(first.file_id));
     let last_dl_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
@@ -1423,8 +1416,9 @@ fn open_cf_webview_downloader(
     let mc_dir_cb = mc_dir.clone();
     let app_cb = app.clone();
     let inst_id_cb = instance_id.clone();
+    let label_cb = window_label.clone();
 
-    tauri::WebviewWindowBuilder::new(&app, "cf-downloader", tauri::WebviewUrl::External(parsed_url))
+    tauri::WebviewWindowBuilder::new(&app, &window_label, tauri::WebviewUrl::External(parsed_url))
         .title(format!(
             "CurseForge — {} (осталось {})",
             first.mod_name,
@@ -1454,37 +1448,27 @@ fn open_cf_webview_downloader(
                     let saved = path.or_else(|| last_path_cb.lock().unwrap().take());
                     if let Some(file_path) = saved {
                         let cur_fid = *cur_id_cb.lock().unwrap();
-                        if let Ok(res) =
-                            import_paths_for_pending_cf(&mc_dir_cb, &[file_path.clone()], Some(cur_fid))
-                        {
-                            let _ = fs::remove_file(&file_path);
-                            let _ = app_cb.emit(
-                                "cf-pending-updated",
-                                serde_json::json!({
-                                    "instanceId": inst_id_cb,
-                                    "collected": res.collected,
-                                    "remaining": res.remaining,
-                                }),
-                            );
-                            if let Some(next) = res.remaining.first() {
-                                *cur_id_cb.lock().unwrap() = next.file_id;
-                                let next_str = if next.download_url.is_empty() {
-                                    &next.page_url
-                                } else {
-                                    &next.download_url
-                                };
-                                if let Some(win) = app_cb.get_webview_window("cf-downloader") {
-                                    let _ = win.set_title(&format!(
-                                        "CurseForge — {} (осталось {})",
-                                        next.mod_name,
-                                        res.remaining.len()
-                                    ));
-                                    if let Ok(u) = next_str.parse::<tauri::Url>() {
-                                        let _ = win.navigate(u);
+                        match import_paths_for_pending_cf(&mc_dir_cb, &[file_path.clone()], Some(cur_fid)) {
+                            Ok(res) if res.collected > 0 => {
+                                let _ = fs::remove_file(&file_path);
+                                let _ = app_cb.emit("cf-pending-updated", serde_json::json!({
+                                    "instanceId": inst_id_cb, "collected": res.collected, "remaining": res.remaining,
+                                }));
+                                if let Some(next) = res.remaining.first() {
+                                    *cur_id_cb.lock().unwrap() = next.file_id;
+                                    if let Some(win) = app_cb.get_webview_window(&label_cb) {
+                                        let _ = win.set_title(&format!("CurseForge — {} (осталось {})", next.mod_name, res.remaining.len()));
+                                        if let Ok(url) = pending_cf_page(next) { let _ = win.navigate(url); }
                                     }
+                                } else if let Some(win) = app_cb.get_webview_window(&label_cb) {
+                                    let _ = win.close();
                                 }
-                            } else if let Some(win) = app_cb.get_webview_window("cf-downloader") {
-                                let _ = win.close();
+                            }
+                            _ => {
+                                // Keep unmatched files for recovery; never discard a failed import.
+                                if let Some(win) = app_cb.get_webview_window(&label_cb) {
+                                    let _ = win.set_title("CurseForge — файл не удалось установить, используйте браузер и Проверить");
+                                }
                             }
                         }
                     }
@@ -2318,6 +2302,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_window_opens_verified_file_page_instead_of_direct_download() {
+        let mut item = super::PendingCfFile {
+            project_id: 1, file_id: 2, mod_name: "Example".into(), slug: "example".into(),
+            file_name: "example.zip".into(), sha1: None, subdir: "resourcepacks".into(),
+            page_url: "https://www.curseforge.com/minecraft/texture-packs/example/files/2".into(),
+            download_url: "https://www.curseforge.com/api/v1/mods/1/files/2/download".into(),
+        };
+        assert_eq!(super::pending_cf_page(&item).unwrap().as_str(), item.page_url);
+        item.page_url = "https://www.curseforge.com.evil.example/files/2".into();
+        assert!(super::pending_cf_page(&item).is_err());
+    }
+
     use crate::core::auth::offline_uuid;
     use crate::core::java::parse_java_major;
     use crate::core::launch::ensure_native_paths;

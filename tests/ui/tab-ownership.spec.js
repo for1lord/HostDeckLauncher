@@ -159,7 +159,7 @@ test('opening a profile folder never opens the shared data root; content does no
 
 test('a single automatic Downloads scan advances the profile browser queue', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = (f) => {
-    const files = [1, 2].map((fileId) => ({ fileId, modName: `Pending ${fileId}`, fileName: `${fileId}.jar`, pageUrl: `https://example.invalid/${fileId}` }));
+    const files = [1, 2].map((fileId) => ({ fileId, modName: `Pending ${fileId}`, fileName: `${fileId}.jar`, pageUrl: `https://example.invalid/${fileId}`, downloadUrl: `https://example.invalid/api/${fileId}` }));
     f.defaults.open_external_target = null;
     f.handlers.get_pending_cf_files = () => [...files];
     f.handlers.collect_all_pending_cf_from_downloads_cmd = () => {
@@ -169,6 +169,7 @@ test('a single automatic Downloads scan advances the profile browser queue', asy
     f.handlers.collect_pending_cf_from_downloads_cmd = () => ({ collected: 0, remaining: files });
   }; });
   await start(page); await button(page, /Контент \(/).click();
+  await expect(page.getByText(/Если сайт не открывается во встроенном окне/)).toBeVisible();
   await button(page, 'Очередь').click();
   await page.evaluate(() => { window.fixture.ready = true; window.dispatchEvent(new Event('focus')); });
   await expect.poll(() => calls(page, 'open_external_target')).toEqual([{ target: 'https://example.invalid/1' }, { target: 'https://example.invalid/2' }]);

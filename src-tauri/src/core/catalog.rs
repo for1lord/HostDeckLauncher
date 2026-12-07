@@ -2418,7 +2418,7 @@ fn match_and_install_pending_files(
     mc_dir: &Path,
     candidate_files: &[std::path::PathBuf],
     recent_hashes_only: bool,
-    preferred_file_id: Option<u64>,
+    _preferred_file_id: Option<u64>,
 ) -> Result<CollectPendingResp, String> {
     let pending = load_pending_cf(mc_dir);
     if pending.is_empty() {
@@ -2460,6 +2460,10 @@ fn match_and_install_pending_files(
             })
             .cloned();
 
+        // A matching filename is not sufficient when CurseForge supplied a hash.
+        if let (Some(path), Some(expected)) = (&matched, &item.sha1) {
+            if !sha1_file(path).map(|got| got.eq_ignore_ascii_case(expected)).unwrap_or(false) { matched = None; }
+        }
         if matched.is_none() {
             if let Some(ref want_sha) = item.sha1 {
                 for p in &clean_files {
@@ -2502,11 +2506,6 @@ fn match_and_install_pending_files(
                     }
                 }
             }
-        }
-
-        // Direct WebView download fallback: if the browser saved a single file specifically for this pending id
-        if matched.is_none() && preferred_file_id == Some(item.file_id) && clean_files.len() == 1 {
-            matched = clean_files.first().cloned();
         }
 
         if let Some(src_path) = matched {
@@ -2589,4 +2588,36 @@ pub fn import_paths_for_pending_cf(
     preferred_file_id: Option<u64>,
 ) -> Result<CollectPendingResp, String> {
     match_and_install_pending_files(mc_dir, paths, false, preferred_file_id)
+}
+
+#[cfg(test)]
+mod pending_webview_tests {
+    use super::*;
+
+    fn item() -> PendingCfFile {
+        PendingCfFile {
+            project_id: 1, file_id: 2, mod_name: "Example".into(), slug: "example".into(),
+            file_name: "example.zip".into(), sha1: Some("a94a8fe5ccb19ba61c4c0873d391e987982fbbd3".into()),
+            subdir: "resourcepacks".into(), page_url: "https://www.curseforge.com/minecraft/texture-packs/example/files/2".into(),
+            download_url: "https://www.curseforge.com/api/v1/mods/1/files/2/download".into(),
+        }
+    }
+
+    #[test]
+    fn webview_does_not_install_unrelated_or_corrupt_downloads() {
+        let dir = tempfile::tempdir().unwrap();
+        save_pending_cf(dir.path(), &[item()]);
+        let wrong = dir.path().join("example.zip");
+        fs::write(&wrong, b"wrong").unwrap();
+        let res = import_paths_for_pending_cf(dir.path(), &[wrong.clone()], Some(2)).unwrap();
+        assert_eq!(res.collected, 0);
+        assert_eq!(res.remaining.len(), 1);
+        assert!(!dir.path().join("resourcepacks/example.zip").exists());
+        assert!(wrong.exists());
+        fs::write(&wrong, b"test").unwrap();
+        let res = import_paths_for_pending_cf(dir.path(), &[wrong], Some(2)).unwrap();
+        assert_eq!(res.collected, 1);
+        assert!(res.remaining.is_empty());
+        assert_eq!(fs::read(dir.path().join("resourcepacks/example.zip")).unwrap(), b"test");
+    }
 }
