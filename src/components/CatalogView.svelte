@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { MediaQuery } from 'svelte/reactivity';
   import { api, isTauriEnv } from '../lib/api';
   import Modal from './Modal.svelte';
   import CatalogCategories from './CatalogCategories.svelte';
@@ -75,16 +74,17 @@
   const desktop = isTauriEnv();
   let sourceMenu = $state<HTMLDetailsElement | null>(null);
   let filtersMenu = $state<HTMLDetailsElement | null>(null);
+  let categoryMenu = $state<HTMLDetailsElement | null>(null);
   function dismissMenus(event: PointerEvent) {
     const target = event.target;
     if (!(target instanceof Node)) return;
-    for (const menu of [sourceMenu, filtersMenu]) {
+    for (const menu of [sourceMenu, filtersMenu, categoryMenu]) {
       if (menu?.open && !menu.contains(target)) menu.open = false;
     }
   }
   function dismissMenusOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
-    const menu = [sourceMenu, filtersMenu].find(item => item?.open && item.contains(document.activeElement));
+    const menu = [sourceMenu, filtersMenu, categoryMenu].find(item => item?.open && item.contains(document.activeElement));
     if (menu) { event.preventDefault(); menu.open = false; menu.querySelector('summary')?.focus(); }
   }
 
@@ -231,11 +231,6 @@
   let loadingCategories = $state(false);
   let categoryRevision = $state(0);
   const categoryCache = new Map<string, CatalogCategory[]>();
-  const wide = new MediaQuery('(min-width: 1120px) and (min-height: 481px)');
-  let panelExpanded = $state(true);
-  let categoryDialog = $state(false);
-  let showPanel = $derived(desktop && !needsCfKey && wide.current && panelExpanded);
-  $effect(() => { if (wide.current) categoryDialog = false; });
 
   $effect(() => {
     const provider = source, type = projectType;
@@ -260,7 +255,10 @@
   });
 
   function selectCategory(topic: CatalogCategory | null) {
-    categoryDialog = false;
+    if (categoryMenu) {
+      categoryMenu.open = false;
+      categoryMenu.querySelector('summary')?.focus({ preventScroll: true });
+    }
     if (selectedCategory?.id === topic?.id) return;
     selectedCategory = topic;
     submitSearch();
@@ -523,6 +521,12 @@
         {/if}
         </div>
       </details>
+      {#if desktop && !needsCfKey}
+        <details class="catalog-menu category-menu" bind:this={categoryMenu} aria-label="Категории каталога">
+          <summary class="btn-secondary menu-summary" title={selectedCategory ? categoryTitle(selectedCategory.name) : 'Все категории'}><span>Категории{selectedCategory ? `: ${categoryTitle(selectedCategory.name)}` : ''}</span><span aria-hidden="true">▾</span></summary>
+          <section class="catalog-menu-content category-content" aria-label="Выбор категории">{@render categoryPicker()}</section>
+        </details>
+      {/if}
     </div>
     <form class="catalog-search" onsubmit={(e) => { e.preventDefault(); submitSearch(); }}>
       <div class="query-row">
@@ -532,17 +536,11 @@
     </form>
   </div>
 
-  <div class="catalog-layout" class:with-toolbar={desktop && !needsCfKey} class:with-categories={showPanel}>
+  <div class="catalog-layout" class:with-toolbar={desktop && !needsCfKey}>
     {#if desktop && !needsCfKey}
-      <CatalogResultsBar theme={selectedCategory ? categoryTitle(selectedCategory.name) : ''}
-        expanded={showPanel || categoryDialog} inlinePicker={wide.current}
-        onCategories={() => { if (wide.current) panelExpanded = !panelExpanded; else categoryDialog = true; }}
-        limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
+      <CatalogResultsBar limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
         {page} pages={totalPages} {pageSize} {layout} onPage={goToPage}
         onSize={(size) => { pageSize = size; submitSearch(); }} onLayout={(next) => { layout = next; saveCatalogLayout(next); }} />
-    {/if}
-    {#if showPanel}
-      <section class="card topic-panel" aria-label="Категории каталога">{@render categoryPicker()}</section>
     {/if}
     <div class="catalog-grid" class:rows={layout === 'list'} bind:this={gridEl} aria-busy={searching}>
       {#if !desktop}
@@ -643,13 +641,6 @@
   </CatalogProjectPage>
 {/if}
 
-{#if categoryDialog && !wide.current}
-  <Modal label="Категории каталога" onClose={() => categoryDialog = false}>
-    <div class="topic-dialog">{@render categoryPicker()}</div>
-    <div class="modal-actions"><button type="button" class="btn-secondary" onclick={() => categoryDialog = false}>Закрыть</button></div>
-  </Modal>
-{/if}
-
 {#if pickedProject}
   <Modal label={pickedProject.title} onClose={() => (pickedProject = null)}>
       <h2>{pickedProject.title}</h2>
@@ -704,6 +695,7 @@
   .catalog-menu-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
   .catalog-menu { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
   .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
+  .menu-summary span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .menu-summary::-webkit-details-marker { display: none; }
   .catalog-menu-content, .search-filters {
     position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 194px;
@@ -729,10 +721,6 @@
   @media (max-width: 480px) { .query-row { flex-basis: 100%; } }
   .catalog-layout.with-toolbar { grid-template-rows: auto minmax(0, 1fr); }
   .with-toolbar > aside { grid-column: -2 / -1; grid-row: 1 / 3; }
-  .catalog-layout.with-categories { grid-template-columns: clamp(165px, 16%, 225px) minmax(0, 1fr) clamp(210px, 20%, 280px); }
-  .with-categories > :global(.results-bar) { grid-column: span 2; }
-  .topic-panel { min-height: 0; padding: 12px; }
-  .topic-dialog { max-height: 65vh; display: flex; flex-direction: column; }
   .catalog-grid { container-type: inline-size; }
   .catalog-grid.rows { grid-template-columns: minmax(0, 1fr); gap: 7px; }
 </style>

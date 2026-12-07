@@ -3,10 +3,6 @@
   import { ICONS } from '../lib/icons';
 
   interface Props {
-    theme: string;
-    expanded: boolean;
-    inlinePicker: boolean;
-    onCategories: () => void;
     page: number;
     pages: number;
     pageSize: number;
@@ -16,16 +12,11 @@
     onSize: (size: number) => void;
     onLayout: (layout: CatalogLayout) => void;
   }
-  let { theme, expanded, inlinePicker, onCategories, page, pages, pageSize, limited, layout, onPage, onSize, onLayout }: Props = $props();
+  let { page, pages, pageSize, limited, layout, onPage, onSize, onLayout }: Props = $props();
   let numbers = $derived(pageLinks(page, pages));
 </script>
 
 <div class="results-bar">
-  <button type="button" class="btn-secondary mini trigger" aria-expanded={expanded}
-    aria-haspopup={inlinePicker ? undefined : 'dialog'} onclick={onCategories}>
-    {@html ICONS.sliders} <span>Категории{theme ? `: ${theme}` : ''}</span>
-  </button>
-
   {#if pages > 1}
     <nav aria-label="Страницы каталога" class="pages">
       <button type="button" aria-label="Назад" title="Предыдущая страница" disabled={page === 1} onclick={() => onPage(page - 1)}>{@html ICONS.chevLeft}</button>
@@ -52,9 +43,6 @@
 <style>
   .results-bar, .display-options, label, .pages { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
   .results-bar { color: var(--text-secondary); font-size: 12px; }
-  .trigger { max-width: min(100%, 260px); }
-  .trigger span { overflow: hidden; text-overflow: ellipsis; }
-  .trigger :global(svg) { width: 15px; height: 15px; flex-shrink: 0; }
   .display-options { margin-inline-start: auto; }
   label { gap: 5px; font-size: 11px; }
   select.inp { width: auto; height: 30px; padding: 3px 7px; }

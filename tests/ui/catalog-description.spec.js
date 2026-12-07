@@ -54,7 +54,7 @@ for (const compact of [false, true]) {
       handlers.get_catalog_description = () => '## Guide\n\n' + 'Long paragraph.\n\n'.repeat(80);
     }; });
     await open(page);
-    if (compact) await button(page, 'Категории').click();
+    await page.locator('.category-menu summary').click();
     await button(page, 'Магия').click();
     await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
     await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
@@ -75,7 +75,7 @@ for (const compact of [false, true]) {
     expect(Math.abs((await scroll()) - original)).toBeLessThanOrEqual(1);
     await expect(input).toHaveValue('Forest'); await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
     await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
-    await expect(button(page, 'Категории: Магия')).toBeVisible();
+    await expect(page.locator('.category-menu summary')).toContainText('Категории: Магия');
     await expect(button(page, 'Страница 3')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByLabel('Проектов на странице')).toHaveValue('12');
     expect(await calls(page, 'search_catalog')).toHaveLength(searches);
