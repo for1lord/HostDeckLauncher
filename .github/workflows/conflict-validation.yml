@@ -1,0 +1,30 @@
+name: Validate conflict repair on Windows
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - name: Check conflict detection and real JAR identity
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib conflict_repair::tests
+      - name: Check version replacement and preview
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib mod_versions::tests
+      - name: Check catalog version filtering
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib catalog::repair::tests
+      - name: Check real Modrinth version and JAR metadata (public data)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib live_modrinth_sodium_version_has_expected_manifest -- --ignored
+      - name: Check real mclo.gs analysis (synthetic log, no personal data)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib synthetic_fabric_error_returns_version_advice -- --ignored

@@ -1009,6 +1009,7 @@
         <CrashBanner
           kind="instance"
           targetId={instance.id}
+          loader={instance.loader} mcVersion={instance.mcVersion} stopped={instance.status === 'stopped'}
           {logs}
           {onToast}
           onOpenMods={() => { contentTab = 'mod'; activeTab = 'content'; }}
