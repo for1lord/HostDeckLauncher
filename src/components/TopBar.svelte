@@ -59,7 +59,7 @@
         <span>{activeServer.name}</span>
       </div>
     {/if}
-  {:else if activeInstance}
+  {:else if activeInstance && (activeView !== 'instances' || sidePanelCollapsed)}
     <div class="mode-badge tnum" data-tip="Выбранный клиентский профиль: название, версия Minecraft и загрузчик модов">
       {#if activeInstance.icon}
         <img src={activeInstance.icon} alt="" class="top-inst-ico" />
