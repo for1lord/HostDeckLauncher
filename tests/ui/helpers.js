@@ -20,10 +20,14 @@ export const start = async (page) => {
 export const calls = (page, cmd) => page.evaluate((cmd) => window.fixture.calls.filter((c) => c.cmd === cmd).map((c) => c.args), cmd);
 export const tickServers = (page) => page.evaluate(() => window.fixture.emit('servers-tick', window.fixture.boot.servers.map((s) => ({ ...s, cpu: s.cpu + 1 }))));
 
-// Legacy catalog regression scenarios interact with the expanded controls.
-export const openCatalogControls = async (page) => {
-  for (const details of await page.locator('.catalog-view details.catalog-menu').all()) {
-    if (!await details.evaluate(el => el.open)) await details.locator('summary').click();
-  }
+export const catalogNav = async (page) => nav(page, 'Каталог');
+export const openCatalogMenu = async (page, label) => {
+  const details = page.locator(`.catalog-view details[aria-label="${label}"]`);
+  await expect(details).toBeVisible();
+  if (!await details.evaluate(el => el.open)) await details.locator('summary').click();
 };
-export const catalogNav = async (page) => { await nav(page, 'Каталог'); await openCatalogControls(page); };
+export const catalogChoice = async (page, name) => {
+  await openCatalogMenu(page, 'Источник и тип контента');
+  await button(page.getByLabel('Источник и тип контента'), name).click();
+};
+export const openCatalogControls = async (page) => openCatalogMenu(page, 'Фильтры каталога');

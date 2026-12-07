@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, start, nav, button, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, start, nav, button, calls } from './helpers.js';
 
 const drop = (page, { files = [], links = '', format = 'text/uri-list' }) => page.evaluate(({ files, links, format }) => {
   const dataTransfer = new DataTransfer();
@@ -133,7 +133,7 @@ test('a dropped page and a catalog click for the same pack do not schedule two n
     f.handlers.search_catalog = () => ({ totalHits: 1, hits: [{ ...f.hit('Pack name', 'modpack'), projectId: 'Ab123', slug: 'my-pack' }] });
     f.hold('install_modpack_from_catalog');
   }; });
-  await start(page); await catalogNav(page); await button(page, 'Сборки').click();
+  await start(page); await catalogNav(page); await catalogChoice(page, 'Сборки');
   await button(page, 'Скачать сборку').click();
   await drop(page, { links: 'https://modrinth.com/modpack/my-pack/' });
   await profile(page);

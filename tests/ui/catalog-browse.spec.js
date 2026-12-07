@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid article');
@@ -16,10 +16,10 @@ for (const [source, provider] of [['modrinth', 'Modrinth'], ['curseforge', 'Curs
       }];
     }; });
     await open(page);
-    await button(page, provider).click();
+    await catalogChoice(page, provider);
     for (const [i, [type, tab]] of [['mod', 'Моды'], ['plugin', 'Плагины'], ['modpack', 'Сборки'],
       ['shader', 'Шейдеры'], ['resourcepack', 'Ресурспаки'], ['datapack', 'Датапаки']].entries()) {
-      await button(page, tab).click();
+      await catalogChoice(page, tab);
       const topics = picker(page);
       await expect(button(topics, 'Все категории')).toHaveAttribute('aria-pressed', 'true');
       await expect(topics.getByRole('heading', { name: 'New group' })).toBeVisible();
@@ -43,8 +43,8 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await open(page);
   const q = page.getByLabel('Поиск в каталоге'), topics = picker(page);
   await q.fill('forest'); await q.press('Enter');
-  await page.getByLabel('Сортировка').selectOption('updated');
-  await button(page, 'Только серверные').click();
+  await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
+  await openCatalogControls(page); await button(page, 'Только серверные').click();
   await size(page).selectOption('12');
   const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
   await button(topics, 'Магия').click();
@@ -94,7 +94,7 @@ test('changing page size resets to page one; last CurseForge page is truncated w
     boot.hasEmbeddedCfKey = true;
     handlers.search_catalog = ({ offset, limit }) => ({ totalHits: 12_345, hits: Array.from({ length: limit }, (_, i) => hit(`Project ${offset + i + 1}`)) });
   }; });
-  await open(page); await button(page, 'CurseForge').click();
+  await open(page); await catalogChoice(page, 'CurseForge');
   await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
   await expect(size(page)).toHaveValue('24');
   await button(page, 'Страница 417').click();
@@ -120,7 +120,7 @@ test('changing page size resets to page one; last CurseForge page is truncated w
 
 test('late topics and category errors do not contaminate other sources or block browsing and retry', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = ({ boot, hold }) => { boot.hasEmbeddedCfKey = true; hold('list_catalog_categories'); }; });
-  await open(page); await button(page, 'CurseForge').click();
+  await open(page); await catalogChoice(page, 'CurseForge');
   await page.evaluate(() => {
     const [mr, cf] = window.fixture.pending.list_catalog_categories;
     cf.reject('categories offline'); mr.resolve([{ id: 'magic', name: 'wrong source' }]);
@@ -131,7 +131,7 @@ test('late topics and category errors do not contaminate other sources or block 
   await button(picker(page), 'Повторить загрузку категорий').click();
   await page.evaluate(() => window.fixture.pending.list_catalog_categories[2].resolve([{ id: '123', name: 'CF topic' }]));
   await button(picker(page), 'CF topic').click();
-  await button(page, 'Modrinth').click();
+  await catalogChoice(page, 'Modrinth');
   await expect(cards(page)).toHaveCount(24);
   expect(await lastSearch(page)).toMatchObject({ source: 'modrinth', category: null });
   await expect(button(page, 'Категории')).toHaveAttribute('aria-expanded', 'true');
@@ -144,18 +144,18 @@ test('rail search uses the selected server; packs start unrestricted and manual 
   await catalogNav(page);
   expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
   const loader = page.getByLabel('Загрузчик', { exact: true }), mc = page.getByLabel('Версия Minecraft');
-  await loader.selectOption(''); await mc.selectOption('');
+  await openCatalogControls(page); await loader.selectOption(''); await openCatalogControls(page); await mc.selectOption('');
   await tickServers(page);
   await expect(mc).toHaveValue('');
-  await button(page, 'Сборки').click();
+  await catalogChoice(page, 'Сборки');
   expect(await lastSearch(page)).toMatchObject({ projectType: 'modpack', mcVersion: null, loader: null });
-  await loader.selectOption('quilt'); await mc.selectOption('1.20.1');
+  await openCatalogControls(page); await loader.selectOption('quilt'); await openCatalogControls(page); await mc.selectOption('1.20.1');
   await button(cards(page).first(), 'Версии').click();
   expect((await calls(page, 'get_catalog_versions')).at(-1)).toMatchObject({ projectType: 'modpack', loader: 'quilt', mcVersion: '1.20.1' });
   await page.keyboard.press('Escape');
-  await button(page, 'Плагины').click();
+  await catalogChoice(page, 'Плагины');
   expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
-  await button(page, 'Сборки').click();
+  await catalogChoice(page, 'Сборки');
   await expect(mc).toHaveValue(''); await expect(loader).toHaveValue('');
 });
 
@@ -208,9 +208,9 @@ test('catalog starts compact: one source/type menu, filters on demand, and live 
   await expect(page.getByLabel('Профиль или сервер для установки')).toBeVisible();
   await choice.locator('summary').click();
   await button(choice, 'CurseForge').click();
+  await choice.locator('summary').click();
   await button(choice, 'Сборки').click();
   await expect(choice.locator('summary')).toContainText('CurseForge · Сборки');
-  await choice.locator('summary').click();
   await filters.locator('summary').click();
   await filters.getByLabel('Сортировка').selectOption('newest');
   await filters.getByLabel('Версия Minecraft').selectOption('1.20.1');
@@ -219,3 +219,34 @@ test('catalog starts compact: one source/type menu, filters on demand, and live 
   await page.getByLabel('Поиск в каталоге').fill('Sodium');
   await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', query: 'Sodium', sort: 'newest', mcVersion: '1.20.1' });
 });
+
+for (const width of [960, 640]) {
+  test(`catalog menus open downwards without expanding the toolbar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await start(page); await nav(page, 'Каталог');
+    const menu = page.getByLabel('Источник и тип контента');
+    const trigger = menu.locator('summary'), popup = menu.locator('.catalog-menu-content');
+    const search = page.getByLabel('Поиск в каталоге');
+    const before = await search.boundingBox();
+    await trigger.focus(); await page.keyboard.press('Enter');
+    await expect(popup).toBeVisible();
+    await expect(popup).toHaveCSS('transform', 'none');
+    const a = await trigger.boundingBox(), b = await popup.boundingBox(), after = await search.boundingBox();
+    expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1);
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+    expect(b.x).toBeGreaterThanOrEqual(0); expect(b.x + b.width).toBeLessThanOrEqual(width);
+    expect(after.y).toBe(before.y);
+    await expect(popup).toHaveCSS('animation-name', /menu-open/);
+    await button(menu, 'Шейдеры').click();
+    await expect(popup).toBeHidden(); await expect(trigger).toContainText('Шейдеры');
+    await trigger.click(); await button(menu, 'Сборки').focus(); await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden(); await expect(trigger).toBeFocused();
+    const filters = page.getByLabel('Фильтры каталога');
+    await filters.locator('summary').click();
+    await expect(filters.locator('.search-filters')).toHaveCSS('transform', 'none');
+    const f = await filters.locator('.search-filters').boundingBox(), t = await filters.locator('summary').boundingBox();
+    expect(Math.abs(f.width - t.width)).toBeLessThanOrEqual(1);
+    expect(f.x).toBeGreaterThanOrEqual(0); expect(f.x + f.width).toBeLessThanOrEqual(width);
+    await search.click(); await expect(filters.locator('.search-filters')).toBeHidden();
+  });
+}
