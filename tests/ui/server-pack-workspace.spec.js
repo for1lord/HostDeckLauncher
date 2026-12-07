@@ -137,3 +137,52 @@ test('long invitation title and refresh label fit inside their own card at deskt
   }
   expect(await calls(page, 'get_network_info')).toHaveLength(4); // bootstrap + three unobstructed clicks
 });
+
+test('search filters server files by title or filename without rescanning and keeps actions targeted', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.boot.servers[1].status = 'stopped';
+    const disk = {
+      mod: Array.from({ length: 360 }, (_, i) => ({ file: `mod-${i}.jar`, title: `Mod ${i}`, enabled: true, sizeBytes: 1024 })),
+      plugin: [{ file: 'hybrid-plugin.jar', title: 'Plugin', enabled: true, sizeBytes: 1024 }],
+    };
+    disk.mod[225] = { file: 'hidden-id-1.2.jar', title: 'Hybrid Aquatic', enabled: true, sizeBytes: 1024 };
+    f.handlers.list_installed_content_cmd = ({ projectType }) => disk[projectType].map(row => ({ ...row }));
+    f.handlers.toggle_content_cmd = ({ projectType, file }) => {
+      const row = disk[projectType].find(r => r.file === file);
+      row.enabled = false; row.file += '.disabled';
+    };
+    f.handlers.delete_content_cmd = ({ projectType, file }) => {
+      disk[projectType] = disk[projectType].filter(row => row.file !== file);
+    };
+  });
+  await tickServers(page); await filesTab(page).click();
+  const files = panel(page), search = files.getByRole('searchbox', { name: 'Поиск файлов сервера' });
+  await button(files, 'Моды').click();
+  await expect(files).toContainText('Файлов на диске: 360');
+  const readsBefore = (await serverReads(page)).length;
+  await search.fill('  hYbRiD  ');
+  await expect(files.getByRole('listitem')).toHaveCount(1);
+  await expect(files.getByRole('listitem')).toContainText('Hybrid Aquatic');
+  await expect(files).toContainText('Файлов на диске: 360 · Найдено: 1');
+  expect(await serverReads(page)).toHaveLength(readsBefore);
+  await button(files.getByRole('listitem'), 'Выкл').click();
+  await expect(files.getByRole('listitem')).toContainText('hidden-id-1.2.jar.disabled');
+  expect(await calls(page, 'toggle_content_cmd')).toEqual([{ ...target('3', 'mod'), file: 'hidden-id-1.2.jar' }]);
+  await search.fill('HIDDEN-ID');
+  await expect(files.getByRole('listitem')).toHaveCount(1);
+  await button(files.getByRole('listitem'), 'Удалить').click();
+  await expect(files).toContainText('Файлов на диске: 359 · Найдено: 0');
+  await expect(files.getByRole('status')).toContainText('По вашему запросу файлы не найдены');
+  expect(await calls(page, 'delete_content_cmd')).toEqual([{ ...target('3', 'mod'), file: 'hidden-id-1.2.jar.disabled' }]);
+  await search.fill('hybrid');
+  await button(files, 'Плагины').click();
+  await expect(files.getByRole('listitem')).toContainText('hybrid-plugin.jar');
+  await expect(search).toHaveValue('hybrid');
+  await button(files, 'Очистить поиск').click();
+  await expect(search).toHaveValue('');
+  await expect(files.getByRole('listitem')).toHaveCount(1);
+  await page.locator('.side-item').first().click();
+  await expect(search).toHaveValue('');
+});

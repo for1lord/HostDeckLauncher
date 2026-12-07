@@ -29,6 +29,10 @@
   let folder = $derived(kind === 'mod' ? 'mods' : 'plugins');
   let compatible = $derived(kind === 'mod' ? isModLoader(core) : pluginCore);
   let files = $state.raw<InstalledMod[] | null>(null);
+  let search = $state('');
+  let query = $derived(search.trim().toLocaleLowerCase());
+  let filteredFiles = $derived(files?.filter(m => !query ||
+    [m.title, m.file].some(value => value?.toLocaleLowerCase().includes(query))) ?? []);
   let error = $state<string | null>(null);
   let writing = $state(false);
 
@@ -80,9 +84,17 @@
     <button type="button" class:active={kind === 'mod'} aria-pressed={kind === 'mod'} onclick={() => choice = 'mod'}>Моды</button>
     <button type="button" class:active={kind === 'plugin'} aria-pressed={kind === 'plugin'} onclick={() => choice = 'plugin'}>Плагины</button>
   </div>
+  <div class="file-search">
+    <input class="inp" type="search" aria-label="Поиск файлов сервера"
+      placeholder={kind === 'mod' ? 'Поиск модов по названию или файлу' : 'Поиск плагинов по названию или файлу'}
+      bind:value={search} />
+    {#if search}
+      <button type="button" class="btn-secondary mini" onclick={() => search = ''}>Очистить поиск</button>
+    {/if}
+  </div>
   <p class="location">
     <code>servers/{serverId}/{folder}/</code>
-    {#if files !== null}· Файлов на диске: {files.length}{/if}
+    {#if files !== null}· Файлов на диске: {files.length}{#if query}{' · Найдено: '}{filteredFiles.length}{/if}{/if}
   </p>
   {@render children()}
   {#if !compatible}
@@ -94,9 +106,11 @@
     <p class="hint" role="status">Чтение файлов…</p>
   {:else if !files.length}
     <p class="hint">В {folder}/ файлы не найдены.{kind === 'plugin' ? ' Файлы модов сборки смотрите в разделе «Моды».' : ''}</p>
+  {:else if filteredFiles.length === 0}
+    <p class="hint" role="status">По вашему запросу файлы не найдены.</p>
   {:else}
     <ul class="files" aria-label={kind === 'mod' ? 'Файлы модов' : 'Файлы плагинов'}>
-      {#each files as m (m.file)}
+      {#each filteredFiles as m (m.file)}
         <li class="inst-item" class:off={!m.enabled}>
           <div class="mod-row-ico">
             {#if m.iconData}<img src={m.iconData} alt="" />{:else}{(m.title || m.file).slice(0, 2).toUpperCase()}{/if}
@@ -123,6 +137,9 @@
 <style>
   .tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .tools .btn-primary { height: 30px; padding: 0 10px; font-size: 11.5px; }
+  .file-search { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .file-search input { flex: 1; min-width: 0; }
+  .file-search button { flex: none; }
   .location, .note { margin: 8px 0; overflow-wrap: anywhere; }
   .location { font-size: 12px; color: var(--text-secondary); }
   .files { max-height: 420px; overflow-y: auto; list-style: none; }
