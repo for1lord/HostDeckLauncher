@@ -48,6 +48,10 @@ import type {
   WorldTransferTarget,
 } from './types';
 
+export interface MclogsProblem { message: string; solutions: string[]; lines: string[] }
+export interface ConflictTarget { targetKind: 'instance' | 'server'; targetId: string; loader: string; mcVersion: string }
+export interface ConflictFile { id: string; file: string; sha1: string }
+
 export interface LauncherRelease { version: string; notes: string }
 
 type ServerWorldSelection = { serverId: number; worldFolder: string; dimensionFolder: string };
@@ -406,8 +410,15 @@ export const api = {
       loader: params.loader || null,
       mcVersion: params.mcVersion || null,
     }),
+  analyseMclogs: (kind: 'instance' | 'server', id: string) => call<MclogsProblem[]>('analyse_mclogs_cmd', { kind, id }),
+  findConflictMod: (target: ConflictTarget, id: string) => call<ConflictFile | null>('find_conflict_mod', { target, id }),
+  planModConflicts: (target: ConflictTarget) => call<ConflictFile[]>('plan_mod_conflicts', { target }),
+  disableConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('disable_conflicting_mod', { target, selected }),
+  deleteConflictingMod: (target: ConflictTarget, selected: ConflictFile) => call<void>('delete_conflicting_mod', { target, selected }),
+  verifySuggestedModVersion: (target: ModVersionTarget, versionId: string) =>
+    call<{ version: string; sha1: string }>('verify_suggested_mod_version', { target, versionId }),
   listModVersions: (target: ModVersionTarget) => call<CatalogVersion[]>('list_mod_versions', { target }),
-  changeModVersion: (target: ModVersionTarget, selection: { kind: 'catalog'; versionId: string; automatic?: boolean } | { kind: 'pin'; pinned: boolean }) =>
+  changeModVersion: (target: ModVersionTarget, selection: { kind: 'catalog'; versionId: string; automatic?: boolean; expectedSha1?: string } | { kind: 'pin'; pinned: boolean }) =>
     call<string>('change_mod_version', { target, selection }),
   replaceModWithJar: (target: ModVersionTarget, file: File, report: OnCatalogProgress) =>
     withDroppedFile(file, report, token => call<string>('change_mod_version', { target, selection: { kind: 'local', token } })),
