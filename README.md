@@ -33,10 +33,10 @@ npm.cmd run tauri build
 
 ## Скачать (Windows x64)
 
-Готовые сборки в разделе [**Releases v0.6.1**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.6.1):
+Готовые сборки в разделе [**Releases v0.6.2**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.6.2):
 
 | Формат | Файл | Примечание |
 |---|---|---|
-| Установщик (NSIS) | `HostDeck-Launcher-0.6.1-windows-x64-setup.exe` | Рекомендуемый вариант |
-| Установщик (MSI) | `HostDeck-Launcher-0.6.1-windows-x64.msi` | Пакет Windows Installer |
-| Портативная сборка | `HostDeck-Launcher-0.6.1-windows-x64-portable.zip` | Распаковать и запускать без установки |
+| Установщик (NSIS) | `HostDeck-Launcher-0.6.2-windows-x64-setup.exe` | Рекомендуемый вариант |
+| Установщик (MSI) | `HostDeck-Launcher-0.6.2-windows-x64.msi` | Пакет Windows Installer |
+| Портативная сборка | `HostDeck-Launcher-0.6.2-windows-x64-portable.zip` | Распаковать и запускать без установки |
