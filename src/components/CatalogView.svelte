@@ -2,6 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { api, isTauriEnv } from '../lib/api';
   import Modal from './Modal.svelte';
+  import CatalogFilterSelect from './CatalogFilterSelect.svelte';
   import CatalogCategories from './CatalogCategories.svelte';
   import CatalogResult from './CatalogResult.svelte';
   import CatalogProjectPage from './CatalogProjectPage.svelte';
@@ -473,36 +474,24 @@
         <summary class="btn-secondary menu-summary">Фильтры и сортировка <span aria-hidden="true">▾</span></summary>
         <div class="search-filters">
         {#if projectType === 'mod' || projectType === 'modpack'}
-          <select class="inp" aria-label="Загрузчик" disabled={Boolean(repair)} bind:value={loaderFilter} onchange={submitSearch}>
-            <option value="fabric">Fabric</option>
-            <option value="neoforge">NeoForge</option>
-            <option value="forge">Forge</option>
-            <option value="quilt">Quilt</option>
-            <option value="">Любой загрузчик</option>
-          </select>
+          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} disabled={Boolean(repair)} options={[
+            { value: 'fabric', label: 'Fabric' }, { value: 'neoforge', label: 'NeoForge' },
+            { value: 'forge', label: 'Forge' }, { value: 'quilt', label: 'Quilt' }, { value: '', label: 'Любой загрузчик' }
+          ]} onChange={(value) => { loaderFilter = value; submitSearch(); }} />
         {:else if projectType === 'plugin' && hasLoaderFilter}
-          <select class="inp" aria-label="Загрузчик" bind:value={loaderFilter} onchange={submitSearch}>
-            <option value="paper">Paper</option>
-            <option value="purpur">Purpur</option>
-            <option value="folia">Folia</option>
-            <option value="spigot">Spigot</option>
-            <option value="">Любой загрузчик</option>
-          </select>
+          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} options={[
+            { value: 'paper', label: 'Paper' }, { value: 'purpur', label: 'Purpur' },
+            { value: 'folia', label: 'Folia' }, { value: 'spigot', label: 'Spigot' }, { value: '', label: 'Любой загрузчик' }
+          ]} onChange={(value) => { loaderFilter = value; submitSearch(); }} />
         {/if}
-
-        <select class="inp mono" aria-label="Версия Minecraft" disabled={Boolean(repair)} bind:value={mcFilter} onchange={submitSearch}>
-          <option value="">Любая версия</option>
-          {#each mcVersionOptions as ver (ver)}
-            <option value={ver}>{ver}</option>
-          {/each}
-        </select>
-
-        <select class="inp" aria-label="Сортировка" bind:value={sort} onchange={submitSearch}>
-          <option value="downloads">По загрузкам</option>
-          <option value="relevance">{source === 'curseforge' ? 'По популярности' : 'По релевантности'}</option>
-          <option value="updated">Недавно обновлены</option>
-          <option value="newest">Новые</option>
-        </select>
+        <CatalogFilterSelect label="Версия Minecraft" value={mcFilter} disabled={Boolean(repair)}
+          options={[{ value: '', label: 'Любая версия' }, ...mcVersionOptions.map(ver => ({ value: ver, label: ver }))]}
+          onChange={(value) => { mcFilter = value; submitSearch(); }} />
+        <CatalogFilterSelect label="Сортировка" value={sort} options={[
+          { value: 'downloads', label: 'По загрузкам' },
+          { value: 'relevance', label: source === 'curseforge' ? 'По популярности' : 'По релевантности' },
+          { value: 'updated', label: 'Недавно обновлены' }, { value: 'newest', label: 'Новые' }
+        ]} onChange={(value) => { sort = value; submitSearch(); }} />
 
         {#if source === 'modrinth' && projectType === 'mod'}
           <button
@@ -707,13 +696,14 @@
   @keyframes menu-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
   @media (prefers-reduced-motion: reduce) { .catalog-menu-content, .search-filters { animation: none; } }
   .catalog-menu-content { display: grid; gap: 5px; }
+  .category-content { display: block; height: min(65vh, 420px); overflow: hidden; }
   .menu-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
   .type-choices { display: grid; gap: 2px; }
   .type-choices button { text-align: left; }
   .filter-menu { margin: 0; }
   .filter-menu .search-filters { left: 0; right: auto; }
   .search-filters { display: grid; gap: 6px; }
-  .search-filters select, .search-filters button { width: 100%; min-width: 0; }
+  .search-filters button { width: 100%; min-width: 0; }
   .catalog-search, .query-row { display: flex; align-items: center; gap: 8px; }
   .catalog-search { flex-wrap: wrap; }
   .query-row { flex: 1 1 250px; min-width: 0; }

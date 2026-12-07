@@ -31,3 +31,12 @@ export const catalogChoice = async (page, name) => {
   await button(page.getByLabel('Источник и тип контента'), name).click();
 };
 export const openCatalogControls = async (page) => openCatalogMenu(page, 'Фильтры каталога');
+
+export async function selectCatalogFilter(locator, value) {
+  await locator.click();
+  const options = locator.locator('..').locator('.filter-option');
+  const values = await options.evaluateAll(buttons => buttons.map(b => b.dataset.value));
+  const index = values.indexOf(value);
+  if (index < 0) throw new Error(`Missing filter option: ${value}`);
+  await options.nth(index).click();
+}

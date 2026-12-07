@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { selectCatalogFilter, catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid .mod-card');
@@ -12,7 +12,7 @@ test('filter, page, search and retry; ignore late results and errors from supers
   await button(page, /Вперёд/).click();
   await expect(cards(page)).toHaveCount(2);
   await expect(cards(page).first()).toContainText('Project 25');
-  await openCatalogControls(page); await page.getByLabel('Загрузчик', { exact: true }).selectOption('forge');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Загрузчик', { exact: true }), 'forge');
   await expect(cards(page)).toHaveCount(24);
   expect((await calls(page, 'search_catalog')).at(-1)).toMatchObject({ loader: 'forge', offset: 0 });
 
@@ -44,7 +44,7 @@ test('filter, page, search and retry; ignore late results and errors from supers
 test('CurseForge without a key invalidates Modrinth search; saving the key resumes the correct source', async ({ page }) => {
   await open(page);
   await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-  await openCatalogControls(page); await page.getByLabel('Загрузчик', { exact: true }).selectOption('quilt');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Загрузчик', { exact: true }), 'quilt');
   await page.getByLabel('Поиск в каталоге').fill('iris');
   await page.evaluate(() => window.fixture.hold('search_catalog'));
   await page.getByLabel('Поиск в каталоге').press('Enter');
@@ -80,14 +80,14 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
 test('returning from key settings without saving keeps the server and project category', async ({ page }) => {
   await open(page);
   await catalogChoice(page, 'Плагины');
-  await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Сортировка'), 'updated');
   await catalogChoice(page, 'CurseForge');
   await button(page, 'Настроить CurseForge').click();
   await catalogNav(page); // no key saved: no request and no switch back to the client
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('2');
   await openCatalogMenu(page, 'Источник и тип контента');
   await expect(button(page, 'Плагины')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
+  await expect(page.getByLabel('Сортировка')).toHaveAttribute('data-value', 'updated');
   await expect(button(page, 'Настроить CurseForge')).toBeVisible();
   expect(await calls(page, 'update_settings')).toHaveLength(0);
   expect((await calls(page, 'search_catalog')).some((c) => c.source === 'curseforge')).toBe(false);
@@ -100,17 +100,17 @@ test('contextual server target, manual filters and category survive server ticks
   await button(page, 'Из каталога').click();
   await openCatalogControls(page);
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('2');
-  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('paper');
+  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveAttribute('data-value', 'paper');
   await page.getByLabel('Профиль или сервер для установки').selectOption('1');
-  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
+  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveAttribute('data-value', 'fabric');
   await page.locator('.filter-menu summary').click();
   await button(page, 'В клиент').click();
   await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-  await expect(page.getByLabel('Версия Minecraft')).toHaveValue('1.20.1');
-  await openCatalogControls(page); await page.getByLabel('Версия Minecraft').selectOption('');
+  await expect(page.getByLabel('Версия Minecraft')).toHaveAttribute('data-value', '1.20.1');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Версия Minecraft'), '');
   await tickServers(page);
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
-  await expect(page.getByLabel('Версия Minecraft')).toHaveValue('');
+  await expect(page.getByLabel('Версия Minecraft')).toHaveAttribute('data-value', '');
 
   await page.evaluate(() => {
     const f = window.fixture;
