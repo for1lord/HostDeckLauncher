@@ -2,7 +2,9 @@ import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, 
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid article');
-const picker = (page) => page.getByRole('region', { name: 'Категории каталога' });
+const picker = (page) => page.getByRole('region', { name: 'Выбор категории' });
+const categoryTrigger = (page) => page.locator('.category-menu summary');
+const openCategories = async (page) => { const menu = page.locator('.category-menu'); if (!await menu.evaluate(el => el.open)) await categoryTrigger(page).click(); };
 const lastSearch = async (page) => (await calls(page, 'search_catalog')).at(-1);
 const size = (page) => page.getByLabel('Проектов на странице');
 
@@ -20,6 +22,7 @@ for (const [source, provider] of [['modrinth', 'Modrinth'], ['curseforge', 'Curs
     for (const [i, [type, tab]] of [['mod', 'Моды'], ['plugin', 'Плагины'], ['modpack', 'Сборки'],
       ['shader', 'Шейдеры'], ['resourcepack', 'Ресурспаки'], ['datapack', 'Датапаки']].entries()) {
       await catalogChoice(page, tab);
+      await openCategories(page);
       const topics = picker(page);
       await expect(button(topics, 'Все категории')).toHaveAttribute('aria-pressed', 'true');
       await expect(topics.getByRole('heading', { name: 'New group' })).toBeVisible();
@@ -47,21 +50,21 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await openCatalogControls(page); await button(page, 'Только серверные').click();
   await size(page).selectOption('12');
   const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
-  await button(topics, 'Магия').click();
+  await openCategories(page); await button(topics, 'Магия').click();
   await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
   await button(page, 'Страница 5').click();
   await expect(cards(page)).toHaveCount(7);
   await expect(cards(page).first()).toContainText('forest 49');
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'magic', offset: 48 });
   await expect(button(page, 'Страница 5')).toHaveAttribute('aria-current', 'page');
-  await button(topics, 'Приключения').click();
-  await expect(button(topics, 'Магия')).toHaveAttribute('aria-pressed', 'false');
+  await openCategories(page); await button(topics, 'Приключения').click();
+  await openCategories(page); await expect(button(topics, 'Магия')).toHaveAttribute('aria-pressed', 'false');
   await expect(button(page, 'Страница 4')).toBeVisible();
   await expect(button(page, 'Страница 5')).toHaveCount(0);
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'adventure', offset: 0 });
-  await button(page, 'Категории: Приключения').click();
-  await expect(topics).toHaveCount(0);
-  await button(page, 'Категории: Приключения').click();
+  await categoryTrigger(page).click();
+  await expect(topics).toBeHidden();
+  await categoryTrigger(page).click();
   await button(topics, 'Все категории').click();
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: null, offset: 0 });
   await expect(button(page, 'Страница 9')).toBeVisible();
@@ -125,6 +128,7 @@ test('late topics and category errors do not contaminate other sources or block 
     const [mr, cf] = window.fixture.pending.list_catalog_categories;
     cf.reject('categories offline'); mr.resolve([{ id: 'magic', name: 'wrong source' }]);
   });
+  await openCategories(page);
   await expect(picker(page).getByRole('alert')).toContainText('categories offline');
   await expect(cards(page)).toHaveCount(24);
   await expect(button(page, 'wrong source')).toHaveCount(0);
@@ -134,7 +138,7 @@ test('late topics and category errors do not contaminate other sources or block 
   await catalogChoice(page, 'Modrinth');
   await expect(cards(page)).toHaveCount(24);
   expect(await lastSearch(page)).toMatchObject({ source: 'modrinth', category: null });
-  await expect(button(page, 'Категории')).toHaveAttribute('aria-expanded', 'true');
+  await expect(categoryTrigger(page)).toContainText('Категории');
   expect((await calls(page, 'search_catalog')).filter(c => c.source === 'modrinth' && c.category !== null)).toEqual([]);
 });
 
@@ -167,14 +171,14 @@ test('narrow picker is searchable, restores focus and shows the chosen topic; bo
     handlers.install_catalog_item = () => ({ installedFiles: ['versioned.jar'], skippedWarnings: [] });
   }; });
   await open(page);
-  const dialog = page.getByRole('dialog'), trigger = button(page, /^Категории/);
+  const dialog = page.getByRole('dialog'), trigger = categoryTrigger(page), topics = picker(page);
   await expect(button(page, 'Список')).toHaveAttribute('aria-pressed', 'true');
   await trigger.click();
-  await expect(dialog).toHaveAccessibleName('Категории каталога');
-  await dialog.getByLabel('Найти категорию').fill('89');
-  await button(dialog, 'Extra theme 89').click();
-  await expect(dialog).toHaveCount(0);
-  await expect(trigger).toHaveAccessibleName('Категории: Extra theme 89');
+  await expect(topics).toBeVisible();
+  await topics.getByLabel('Найти категорию').fill('89');
+  await button(topics, 'Extra theme 89').click();
+  await expect(topics).toBeHidden();
+  await expect(trigger).toContainText('Категории: Extra theme 89');
   await expect(trigger).toBeFocused();
   expect(await lastSearch(page)).toMatchObject({ category: 'topic-89' });
   const before = (await calls(page, 'search_catalog')).length;
@@ -254,5 +258,33 @@ for (const width of [960, 640]) {
     expect(Math.abs(f.width - t.width)).toBeLessThanOrEqual(1);
     expect(f.x).toBeGreaterThanOrEqual(0); expect(f.x + f.width).toBeLessThanOrEqual(width);
     await search.click({ position: { x: 5, y: 10 } }); await expect(filters.locator('.search-filters')).toBeHidden();
+  });
+}
+
+for (const width of [960, 640]) {
+  test(`category dropdown stays compact, scrollable and keyboard accessible at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await page.addInitScript(() => { window.configureFixture = ({ defaults }) => {
+      defaults.list_catalog_categories = Array.from({ length: 90 }, (_, i) => ({ id: `category-${i}`, name: `Category ${i}` }));
+    }; });
+    await start(page); await nav(page, 'Каталог');
+    const menu = page.getByLabel('Категории каталога'), trigger = menu.locator('summary');
+    const search = page.getByLabel('Поиск в каталоге'), before = await search.boundingBox();
+    await trigger.focus(); await page.keyboard.press('Enter');
+    const popup = picker(page); await expect(popup).toBeVisible();
+    await expect(popup).toHaveCSS('transform', 'none');
+    const t = await trigger.boundingBox(), p = await popup.boundingBox(), after = await search.boundingBox();
+    expect(Math.abs(t.width - p.width)).toBeLessThanOrEqual(1);
+    expect(p.y).toBeGreaterThanOrEqual(t.y + t.height - 3);
+    expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x + p.width).toBeLessThanOrEqual(width);
+    expect(after.y).toBe(before.y);
+    expect(await popup.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await popup.getByLabel('Найти категорию').fill('89');
+    await button(popup, 'Category 89').click();
+    await expect(popup).toBeHidden(); await expect(trigger).toContainText('Category 89');
+    await expect(trigger).toBeFocused();
+    expect(await lastSearch(page)).toMatchObject({ category: 'category-89' });
+    await trigger.click(); await popup.getByLabel('Найти категорию').focus(); await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden(); await expect(trigger).toBeFocused();
   });
 }
