@@ -35,3 +35,15 @@ export function matchesExactVersion(actual: string, expected: string): boolean {
   // recommendation names build metadata explicitly, require the full value.
   return expected.includes('+') ? actual === expected : actual.split('+')[0] === expected;
 }
+
+// Catalog labels are not the version inside fabric.mod.json. Use a loose token
+// match only to prioritize downloads; the manifest is the sole evidence.
+export function prioritizeCandidates<T extends { versionNumber: string }>(versions: T[], expected: string[], limit = 12): T[] {
+  const mayMatch = (label: string) => expected.some(value => {
+    const escaped = value.replaceAll('.', '[.]').replaceAll('+', '[+]');
+    return new RegExp(`(?:^|[^0-9])${escaped}(?:$|[^0-9])`).test(label);
+  });
+  const likely = versions.filter(v => mayMatch(v.versionNumber));
+  const rest = versions.filter(v => !mayMatch(v.versionNumber));
+  return [...likely, ...rest].slice(0, limit);
+}

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, type ConflictFile, type ConflictTarget } from '../lib/api';
   import Modal from './Modal.svelte';
-  import { matchesExactVersion, versionHints } from '../lib/mclogsCandidates';
+  import { matchesExactVersion, prioritizeCandidates, versionHints } from '../lib/mclogsCandidates';
   import type { CatalogVersion, ModVersionTarget } from '../lib/types';
 
   let { target, stopped, onToast }: {
@@ -10,7 +10,7 @@
   let open = $state(false), loading = $state(false), busy = $state(false), error = $state('');
   let files = $state.raw<ConflictFile[]>([]), selected = $state.raw<ConflictFile | null>(null);
   let snapshot = $state.raw<ConflictTarget | null>(null);
-  type Suggestion = { id: string; target: ModVersionTarget; version: CatalogVersion; pinned: boolean; requirement: string };
+  type Suggestion = { id: string; target: ModVersionTarget; version: CatalogVersion; pinned: boolean; requirement: string; jarVersion: string; jarSha1: string };
   let suggestions = $state.raw<Suggestion[]>([]), versionChoice = $state.raw<Suggestion | null>(null);
   let mclogsConsent = $state(false), mclogsLoading = $state(false), mclogsError = $state('');
   let advice = $state.raw<string[]>([]), analysed = $state(false);
@@ -60,11 +60,18 @@
         const modTarget: ModVersionTarget = { ...request, file: file.file, sha1: file.sha1 };
         try {
           const versions = await api.listModVersions(modTarget);
-          for (const version of versions) {
+          for (const version of prioritizeCandidates(versions, hint.versions)) {
+            if (token !== run || !stopped) break;
             if (!version.sha1 || version.sha1.toLowerCase() === file.sha1.toLowerCase()) continue;
-            if (!hint.versions.some(v => matchesExactVersion(version.versionNumber, v))) continue;
             if (result.some(s => s.target.file === file.file && s.version.id === version.id)) continue;
-            result.push({ id: hint.id, target: modTarget, version, pinned: !!item.versionPinned, requirement: hint.versions.join(' или ') });
+            try {
+              const verified = await api.verifySuggestedModVersion(modTarget, version.id);
+              if (token !== run || !stopped) break;
+              if (verified.sha1.toLowerCase() !== version.sha1.toLowerCase() ||
+                  !hint.versions.some(v => matchesExactVersion(verified.version, v))) continue;
+              result.push({ id: hint.id, target: modTarget, version, pinned: !!item.versionPinned,
+                requirement: hint.versions.join(' или '), jarVersion: verified.version, jarSha1: verified.sha1 });
+            } catch { /* A failed or unidentifiable download is never suggested. */ }
             if (result.length >= 20) break;
           }
         } catch { /* Untracked or unavailable projects are advice only, never guessed. */ }
@@ -84,7 +91,7 @@
     const selectedVersion = versionChoice, token = run;
     busy = true; mclogsError = '';
     try {
-      const name = await api.changeModVersion(selectedVersion.target, { kind: 'catalog', versionId: selectedVersion.version.id });
+      const name = await api.changeModVersion(selectedVersion.target, { kind: 'catalog', versionId: selectedVersion.version.id, expectedSha1: selectedVersion.jarSha1 });
       if (token === run) {
         onToast(`Установлен ${name}; выбранная версия закреплена`, 'info');
         versionChoice = null; suggestions = []; advice = []; analysed = false;
@@ -104,7 +111,7 @@
   <Modal label="Исправление конфликтов модов" onClose={close}>
     <h2>Конфликт модов</h2>
     <p class="sub">{target.targetKind === 'server' ? 'Сервер' : 'Профиль'} {target.targetId} · {target.loader} · Minecraft {target.mcVersion}</p>
-    <p class="explain">mclo.gs может предложить требования к версиям. Лаунчер ищет точные совпадения в каталоге; совместимость со всеми остальными модами не проверяется.</p>
+    <p class="explain">mclo.gs может предложить требования к версиям. Лаунчер скачивает до 12 версий каждого мода для проверки их JAR-манифестов; совместимость со всеми остальными модами не проверяется.</p>
     <p class="explain">Отключение уберёт функции мода и может вызвать другие ошибки зависимостей. Файл сохраняется как .jar.disabled; его можно включить обратно в списке модов. После изменений запустите игру или сервер снова.</p>
     {#if !mclogsConsent}
       <button type="button" class="btn-secondary mini" disabled={busy || !stopped || mclogsLoading} onclick={() => mclogsConsent = true}>
@@ -122,10 +129,10 @@
       <section aria-label="Рекомендации mclo.gs">
         <p class="explain">Рекомендации сервиса (не являются гарантией совместимости всей сборки):</p>
         {#if !advice.length}<p class="explain">Сервис не предложил решений.</p>{:else}<ul class="advice">{#each advice as line}<li>{line}</li>{/each}</ul>{/if}
-        {#if !suggestions.length}<p class="explain">Точную версию установленного мода в каталоге найти не удалось. Проверьте рекомендации вручную.</p>
+        {#if !suggestions.length}<p class="explain">Среди проверенных версий установленного мода совпадений не найдено. Проверьте рекомендации вручную.</p>
         {:else}<ul class="conflicts">
           {#each suggestions as suggestion (suggestion.target.file + ':' + suggestion.version.id)}
-            <li><span><strong>{suggestion.id}</strong> · {suggestion.version.versionNumber}<br /><small>{suggestion.target.file} → {suggestion.version.fileName} · Требование: {suggestion.requirement}{suggestion.pinned ? ' · текущая версия закреплена' : ''}</small></span>
+            <li><span><strong>{suggestion.id}</strong> · {suggestion.jarVersion}<br /><small>{suggestion.target.file} → {suggestion.version.fileName} · Требование: {suggestion.requirement}{suggestion.pinned ? ' · текущая версия закреплена' : ''}</small></span>
               <button type="button" class="btn-secondary mini" disabled={busy || !stopped} onclick={() => versionChoice = suggestion}>Выбрать…</button></li>
           {/each}
         </ul>{/if}
@@ -133,7 +140,7 @@
     {/if}
     {#if versionChoice}
       <div class="confirm" role="group" aria-label="Подтверждение замены версии">
-        <p>Заменить {versionChoice.target.file} на {versionChoice.version.fileName} ({versionChoice.version.versionNumber})? {versionChoice.pinned ? 'Текущая версия закреплена. ' : ''}Новая версия будет закреплена. Проверьте остальные зависимости: mclo.gs не гарантирует совместимость всей сборки. Автоматического отката после успешной замены нет.</p>
+        <p>Заменить {versionChoice.target.file} на {versionChoice.version.fileName} ({versionChoice.jarVersion})? {versionChoice.pinned ? 'Текущая версия закреплена. ' : ''}Новая версия будет закреплена. Проверьте остальные зависимости: mclo.gs не гарантирует совместимость всей сборки. Автоматического отката после успешной замены нет.</p>
         <button type="button" class="btn-secondary mini" disabled={busy} onclick={() => versionChoice = null}>Отмена замены</button>
         <button type="button" class="btn-primary mini" disabled={busy || !stopped} onclick={applyVersion}>{busy ? 'Установка…' : 'Подтвердить замену'}</button>
       </div>

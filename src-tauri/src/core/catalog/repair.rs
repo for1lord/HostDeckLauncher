@@ -64,6 +64,13 @@ pub async fn download(
     version: Option<&str>,
     progress: &CatalogProgress,
 ) -> Result<Download, String> {
+    download_with_limit(loader, mc, source, key, project, version, progress, super::mod_versions::MAX_JAR).await
+}
+
+pub(crate) async fn download_with_limit(
+    loader: &str, mc: &str, source: CatalogProvider, key: &str, project: &str,
+    version: Option<&str>, progress: &CatalogProgress, max_size: u64,
+) -> Result<Download, String> {
     let versions = match (source, version) {
         // The single-file endpoint verifies BOTH project ID and file ID; don't
         // download an entire version history a second time for a rollback.
@@ -94,7 +101,7 @@ pub async fn download(
             &chosen.url,
             &staged,
             chosen.sha1.as_deref(),
-            super::mod_versions::MAX_JAR,
+            max_size,
         )
         .await?;
     let meta = InstalledModMeta {
@@ -112,6 +119,8 @@ pub async fn download(
 }
 
 impl Download {
+    pub(crate) fn staged_path(&self) -> &Path { &self.staged }
+
     pub(crate) fn replace(
         self,
         t: &super::mod_versions::Target,
@@ -145,6 +154,21 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use zip::{write::SimpleFileOptions, ZipWriter};
+
+    // Public, fixed Modrinth data only. Run explicitly in the Windows CI job.
+    #[tokio::test]
+    #[ignore = "requires live Modrinth network access"]
+    async fn live_modrinth_sodium_version_has_expected_manifest() {
+        let versions = compatible_versions("fabric", "1.20.1", CatalogProvider::Modrinth, "", "AANobbMI").await.unwrap();
+        let published = versions.iter().find(|v| v.id == "mhZtY2lR").expect("Sodium 0.5.8 missing");
+        assert_eq!(published.version_number, "mc1.20.1-0.5.8");
+        let file = download_with_limit("fabric", "1.20.1", CatalogProvider::Modrinth, "", "AANobbMI", Some("mhZtY2lR"),
+            &CatalogProgress::default(), 64 * 1024 * 1024).await.unwrap();
+        let manifest = mod_repair::jar_identity(file.staged_path(), "fabric", Some("1.20.1")).unwrap();
+        assert_eq!(manifest.primary, ["sodium"]);
+        assert!(manifest.version.as_deref().unwrap_or("").split('+').next() == Some("0.5.8"));
+        assert_eq!(crate::core::fs_ops::sha1_file(file.staged_path()).unwrap(), published.sha1.as_ref().unwrap().to_lowercase());
+    }
 
     #[test]
     fn selected_version_must_still_be_available_for_this_loader_and_minecraft() {

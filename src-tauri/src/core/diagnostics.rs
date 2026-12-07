@@ -366,3 +366,27 @@ pub async fn analyse_with_mclogs(dirs: &AppDirs, kind: &str, id: &str) -> Result
         }
     }).collect())
 }
+
+#[cfg(test)]
+mod mclogs_live_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires live mclo.gs network access"]
+    async fn synthetic_fabric_error_returns_version_advice() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(dir.path()));
+        std::fs::create_dir_all(&dirs.logs).unwrap();
+        let log = concat!(
+            "[11:37:10] [main/INFO]: Loading Minecraft 1.20.1 with Fabric Loader 0.14.23\n",
+            "[11:37:10] [main/WARN]: Mod resolution failed\n",
+            "[11:37:10] [main/ERROR]: Incompatible mods found!\n",
+            "net.fabricmc.loader.impl.FormattedException: Some of your mods are incompatible with the game or each other!\n",
+            "More details:\n",
+            " - Mod 'Indium' (indium) 1.0.27+mc1.20.1 requires version 0.5.3 of mod 'Sodium' (sodium), but only the wrong version is present: 0.4.10+build.27!\n"
+        );
+        std::fs::write(dirs.logs.join("inst-test.log"), log).unwrap();
+        let result = analyse_with_mclogs(&dirs, "instance", "test").await.unwrap();
+        assert!(result.iter().flat_map(|p| &p.solutions).any(|s| s == "Install the mod 'Sodium' with version 0.5.3."));
+        assert!(result.iter().flat_map(|p| &p.lines).any(|line| line.contains("'Sodium' (sodium)")));
+    }
+}
