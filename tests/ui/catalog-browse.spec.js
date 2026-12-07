@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { selectCatalogFilter, catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid article');
@@ -46,7 +46,7 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await open(page);
   const q = page.getByLabel('Поиск в каталоге'), topics = picker(page);
   await q.fill('forest'); await q.press('Enter');
-  await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Сортировка'), 'updated');
   await openCatalogControls(page); await button(page, 'Только серверные').click();
   await size(page).selectOption('12');
   const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
@@ -148,19 +148,19 @@ test('rail search uses the selected server; packs start unrestricted and manual 
   await catalogNav(page);
   expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
   const loader = page.getByLabel('Загрузчик', { exact: true }), mc = page.getByLabel('Версия Minecraft');
-  await openCatalogControls(page); await loader.selectOption(''); await openCatalogControls(page); await mc.selectOption('');
+  await openCatalogControls(page); await selectCatalogFilter(loader, ''); await openCatalogControls(page); await selectCatalogFilter(mc, '');
   await tickServers(page);
-  await expect(mc).toHaveValue('');
+  await expect(mc).toHaveAttribute('data-value', '');
   await catalogChoice(page, 'Сборки');
   expect(await lastSearch(page)).toMatchObject({ projectType: 'modpack', mcVersion: null, loader: null });
-  await openCatalogControls(page); await loader.selectOption('quilt'); await openCatalogControls(page); await mc.selectOption('1.20.1');
+  await openCatalogControls(page); await selectCatalogFilter(loader, 'quilt'); await openCatalogControls(page); await selectCatalogFilter(mc, '1.20.1');
   await button(cards(page).first(), 'Версии').click();
   expect((await calls(page, 'get_catalog_versions')).at(-1)).toMatchObject({ projectType: 'modpack', loader: 'quilt', mcVersion: '1.20.1' });
   await page.keyboard.press('Escape');
   await catalogChoice(page, 'Плагины');
   expect(await lastSearch(page)).toMatchObject({ projectType: 'plugin', mcVersion: '1.21.1', loader: 'paper' });
   await catalogChoice(page, 'Сборки');
-  await expect(mc).toHaveValue(''); await expect(loader).toHaveValue('');
+  await expect(mc).toHaveAttribute('data-value', ''); await expect(loader).toHaveAttribute('data-value', '');
 });
 
 test('narrow picker is searchable, restores focus and shows the chosen topic; both layouts keep project info and install actions', async ({ page }) => {
@@ -216,8 +216,8 @@ test('catalog starts compact: one source/type menu, filters on demand, and live 
   await button(choice, 'Сборки').click();
   await expect(choice.locator('summary')).toContainText('CurseForge · Сборки');
   await filters.locator('summary').click();
-  await filters.getByLabel('Сортировка').selectOption('newest');
-  await filters.getByLabel('Версия Minecraft').selectOption('1.20.1');
+  await selectCatalogFilter(filters.getByLabel('Сортировка'), 'newest');
+  await selectCatalogFilter(filters.getByLabel('Версия Minecraft'), '1.20.1');
   await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', sort: 'newest', mcVersion: '1.20.1' });
   await filters.locator('summary').click();
   await page.getByLabel('Поиск в каталоге').fill('Sodium');
@@ -278,7 +278,10 @@ for (const width of [960, 640]) {
     expect(p.y).toBeGreaterThanOrEqual(t.y + t.height - 3);
     expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x + p.width).toBeLessThanOrEqual(width);
     expect(after.y).toBe(before.y);
-    expect(await popup.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    const topicsList = popup.locator('.topics');
+    expect(await topicsList.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await topicsList.hover(); await page.mouse.wheel(0, 450);
+    await expect.poll(() => topicsList.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
     await popup.getByLabel('Найти категорию').fill('89');
     await button(popup, 'Category 89').click();
     await expect(popup).toBeHidden(); await expect(trigger).toContainText('Category 89');
@@ -288,3 +291,21 @@ for (const width of [960, 640]) {
     await expect(popup).toBeHidden(); await expect(trigger).toBeFocused();
   });
 }
+
+test('filter options use themed buttons, support wheel scrolling and Escape', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ defaults }) => {
+    defaults.list_mc_versions = Array.from({ length: 80 }, (_, i) => ({ id: `1.${i}.1`, kind: 'release' }));
+  }; });
+  await start(page); await nav(page, 'Каталог'); await openCatalogControls(page);
+  const version = page.getByLabel('Версия Minecraft');
+  await version.click();
+  await expect(version).toHaveAttribute('aria-expanded', 'true');
+  const options = version.locator('..').locator('.filter-options');
+  await expect(options.locator('[aria-pressed="true"]')).toHaveCount(1);
+  await options.hover(); await page.mouse.wheel(0, 250);
+  expect(await options.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect.poll(() => options.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(version).toBeFocused(); await expect(version).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByLabel('Фильтры каталога').locator('.search-filters')).toBeVisible();
+});

@@ -107,7 +107,7 @@ test('dragging a hint opens a pinned compatible search; only the project/version
   await row(page, 'ftbquests').dragTo(help(page).getByRole('group', { name: /^Подбор в каталоге/ }));
   await expect(page.getByRole('searchbox')).toHaveValue('ftbquests');
   await openCatalogControls(page);
-  await expect(page.getByLabel('Версия Minecraft')).toHaveValue('1.20.1');
+  await expect(page.getByLabel('Версия Minecraft')).toHaveAttribute('data-value', '1.20.1');
   await expect(page.getByLabel('Загрузчик')).toBeDisabled();
   await expect(button(page, 'В клиент')).toHaveCount(0);
   await expect(button(page, 'Сборки')).toHaveCount(0);

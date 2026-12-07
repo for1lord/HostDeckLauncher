@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls } from './helpers.js';
+import { selectCatalogFilter, catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const card = (page, name) => page.getByRole('article', { name, exact: true });
@@ -57,7 +57,7 @@ for (const compact of [false, true]) {
     await page.locator('.category-menu summary').click();
     await button(page, 'Магия').click();
     await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-    await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
+    await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Сортировка'), 'updated');
     const input = page.getByLabel('Поиск в каталоге'); await input.fill('Forest'); await input.press('Enter');
     await page.getByLabel('Проектов на странице').selectOption('12');
     await button(page, compact ? 'Плитки' : 'Список').click();
@@ -74,7 +74,7 @@ for (const compact of [false, true]) {
     await expect(opener).toBeFocused(); await expect(opener).toBeInViewport();
     expect(Math.abs((await scroll()) - original)).toBeLessThanOrEqual(1);
     await expect(input).toHaveValue('Forest'); await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
-    await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
+    await expect(page.getByLabel('Сортировка')).toHaveAttribute('data-value', 'updated');
     await expect(page.locator('.category-menu summary')).toContainText('Категории: Магия');
     await expect(button(page, 'Страница 3')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByLabel('Проектов на странице')).toHaveValue('12');

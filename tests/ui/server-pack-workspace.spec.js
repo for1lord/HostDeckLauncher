@@ -84,7 +84,7 @@ test('file actions use the visible folder on the selected server even when names
   await button(files, 'Из каталога').click();
   await openCatalogControls(page);
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('1');
-  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
+  await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveAttribute('data-value', 'fabric');
   await openCatalogMenu(page, 'Источник и тип контента');
   await expect(button(page, 'Моды')).toHaveAttribute('aria-pressed', 'true');
 });
