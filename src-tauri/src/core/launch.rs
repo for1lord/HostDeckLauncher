@@ -31,6 +31,28 @@ pub(crate) fn expand_vars(input: &str, vars: &HashMap<&str, String>) -> String {
     out
 }
 
+// Forge installs its patched client and loader modules under the instance's library root.
+// Some dependencies may instead already be in the shared cache: resolve each module path
+// independently rather than silently passing nonexistent paths to Java.
+fn resolve_module_paths(jvm: &mut [String], library_root: &Path, shared_root: &Path, sep: &str) -> Result<(), String> {
+    for i in 0..jvm.len() {
+        if jvm[i] != "-p" && jvm[i] != "--module-path" { continue; }
+        if i + 1 >= jvm.len() { return Err("Не указан путь к модулям Java".to_owned()); }
+        let mut resolved = Vec::new();
+        for entry in jvm[i + 1].split(sep) {
+            let path = PathBuf::from(entry);
+            if path.exists() { resolved.push(entry.to_owned()); continue; }
+            if let Ok(relative) = path.strip_prefix(library_root) {
+                let fallback = shared_root.join(relative);
+                if fallback.exists() { resolved.push(fallback.to_string_lossy().into_owned()); continue; }
+            }
+            return Err(format!("Не найден модуль Java для запуска: {}", path.display()));
+        }
+        jvm[i + 1] = resolved.join(sep);
+    }
+    Ok(())
+}
+
 fn push_rule_args(
     items: &[Value],
     features: &HashSet<&str>,
@@ -301,7 +323,8 @@ pub async fn launch_instance(
     vars.insert("launcher_name", "HostDeckLauncher".to_owned());
     vars.insert("launcher_version", env!("CARGO_PKG_VERSION").to_owned());
     vars.insert("classpath", classpath_str);
-    vars.insert("library_directory", dirs.libraries.to_string_lossy().into_owned());
+    let library_root = extra_libs.first().unwrap_or(&dirs.libraries);
+    vars.insert("library_directory", library_root.to_string_lossy().into_owned());
     vars.insert("classpath_separator", sep.to_owned());
     vars.insert("version_name", inst.mc_version.clone());
     vars.insert("auth_player_name", account.username.clone());
@@ -341,6 +364,7 @@ pub async fn launch_instance(
         jvm.push(tok.to_owned());
     }
     push_rule_args(&prep.jvm_args, &features, &vars, &mut jvm);
+    resolve_module_paths(&mut jvm, library_root, &dirs.libraries, sep)?;
     ensure_native_paths(&mut jvm, &vars["natives_directory"]);
     // Guarantee -cp is present even for custom profiles
     if !jvm.iter().any(|a| a == "-cp" || a == "-classpath") {
@@ -624,5 +648,34 @@ fn prepare_companion_agent(
             );
             Some(src)
         }
+    }
+}
+
+#[cfg(test)]
+mod module_path_tests {
+    use super::*;
+
+    #[test]
+    fn forge_modules_use_instance_libraries_with_shared_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let instance = temp.path().join("profile with spaces").join("libraries");
+        let shared = temp.path().join("shared libraries");
+        fs::create_dir_all(instance.join("cpw/mods")).unwrap();
+        fs::create_dir_all(shared.join("org/asm")).unwrap();
+        let loader = instance.join("cpw/mods/loader.jar");
+        let asm = shared.join("org/asm/asm.jar");
+        fs::write(&loader, b"loader").unwrap();
+        fs::write(&asm, b"asm").unwrap();
+        let mut args = vec!["-p".into(), format!("{};{}", loader.display(), instance.join("org/asm/asm.jar").display())];
+        resolve_module_paths(&mut args, &instance, &shared, ";").unwrap();
+        assert_eq!(args[1], format!("{};{}", loader.display(), asm.display()));
+    }
+
+    #[test]
+    fn missing_module_is_reported_before_java_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let instance = temp.path().join("instance");
+        let mut args = vec!["--module-path".into(), instance.join("missing.jar").to_string_lossy().into_owned()];
+        assert!(resolve_module_paths(&mut args, &instance, &temp.path().join("shared"), ";").unwrap_err().contains("missing.jar"));
     }
 }
