@@ -108,3 +108,28 @@ test('a Modrinth label alone cannot authorize a version when the downloaded mani
   expect(await calls(page, 'verify_suggested_mod_version')).toHaveLength(2);
   expect(await calls(page, 'change_mod_version')).toHaveLength(0);
 });
+
+test('range advice is checked against actual JAR metadata before offering a replacement', async ({ page }) => {
+  const file = { id: 'sodium', file: 'sodium.jar', sha1: 'a'.repeat(40) };
+  const problem = [{ ...analysis[0], solutions: ["Install the mod 'Sodium' with version >=0.5.7, <0.6.0."] }];
+  await page.addInitScript(({ file, problem }) => { window.configureFixture = f => {
+    Object.assign(f.boot.instances[0], { loader: 'fabric', mcVersion: '1.20.1', status: 'stopped' });
+    f.defaults.plan_mod_conflicts = []; f.defaults.analyse_mclogs_cmd = problem;
+    f.defaults.find_conflict_mod = file;
+    f.handlers.list_installed_content_cmd = () => [{ file: file.file, sha1: file.sha1, enabled: true, sizeBytes: 1 }];
+    f.defaults.list_mod_versions = [
+      { id: 'too-new', versionNumber: 'mc1.20.1-0.6.0', fileName: 'new.jar', sha1: 'b'.repeat(40) },
+      { id: 'works', versionNumber: 'mc1.20.1-0.5.8', fileName: 'works.jar', sha1: 'c'.repeat(40) },
+    ];
+    f.handlers.verify_suggested_mod_version = ({ versionId }) => versionId === 'too-new'
+      ? { version: '0.6.0', sha1: 'b'.repeat(40) } : { version: '0.5.8+mc1.20.1', sha1: 'c'.repeat(40) };
+  }; }, { file, problem });
+  await start(page); await button(page, 'Логи и краши').click(); await button(page, 'Исправить конфликт модов').click();
+  const modal = page.getByRole('dialog', { name: 'Исправление конфликтов модов' });
+  await button(modal, 'Подобрать версии через mclo.gs').click(); await button(modal, 'Отправить и подобрать').click();
+  const advice = modal.getByRole('region', { name: 'Рекомендации mclo.gs' });
+  await expect(advice).toContainText('works.jar');
+  await expect(advice).not.toContainText('new.jar');
+  await expect(button(advice, 'Выбрать…')).toHaveCount(1);
+  expect(await calls(page, 'change_mod_version')).toHaveLength(0);
+});
