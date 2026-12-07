@@ -186,3 +186,52 @@ test('search filters server files by title or filename without rescanning and ke
   await page.locator('.side-item').first().click();
   await expect(search).toHaveValue('');
 });
+
+test('server mod and plugin descriptions open by exact project or hash and preserve search and focus', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.handlers.list_installed_content_cmd = ({ projectType }) => projectType === 'mod'
+      ? [{ file: 'Chunky-1.3.146.jar', title: 'Chunky', sha1: 'a'.repeat(40), enabled: true, sizeBytes: 100 }]
+      : [{ file: 'plug.jar.disabled', title: 'Plugin', source: 'curseforge', projectId: '1234', enabled: false, sizeBytes: 100 }];
+    f.handlers.get_catalog_description = ({ source, sha1, projectId }) => source === 'curseforge' ? `<h2>About ${projectId}</h2>` : `## About ${sha1 || projectId}`;
+  });
+  await filesTab(page).click();
+  const files = panel(page), search = files.getByRole('searchbox', { name: 'Поиск файлов сервера' });
+  await button(files, 'Моды').click();
+  await search.fill('chun');
+  const opener = button(files, 'Открыть описание: Chunky');
+  await expect(opener).toBeVisible();
+  expect(await calls(page, 'get_catalog_description')).toEqual([]);
+  await opener.click();
+  const detail = page.getByRole('region', { name: 'Страница проекта: Chunky' });
+  await expect(detail).toContainText('Сервер: ' + pack);
+  await expect(detail.getByRole('heading', { name: 'About ' + 'a'.repeat(40) })).toBeVisible();
+  expect(await calls(page, 'get_catalog_description')).toEqual([{ source: 'modrinth', sha1: 'a'.repeat(40) }]);
+  await expect(files).toBeHidden();
+  await button(page, 'Назад к файлам сервера').click();
+  await expect(opener).toBeFocused(); await expect(search).toHaveValue('chun');
+  await search.fill('plugin'); await button(files, 'Плагины').click();
+  const plugin = button(files, 'Plugin'); await plugin.press('Enter');
+  await expect(page.getByRole('region', { name: 'Страница проекта: Plugin' })).toContainText('Отключён');
+  await expect(page.getByRole('heading', { name: 'About 1234' })).toBeVisible();
+  expect((await calls(page, 'get_catalog_description')).at(-1)).toEqual({ source: 'curseforge', projectId: '1234' });
+  await button(page, 'Назад к файлам сервера').click(); await expect(plugin).toBeFocused();
+  for (const command of ['search_catalog', 'install_catalog_item', 'toggle_content_cmd', 'delete_content_cmd']) expect(await calls(page, command)).toEqual([]);
+});
+
+test('a server change closes the old description and ignores its delayed response', async ({ page }) => {
+  await openPackServer(page);
+  await page.evaluate(() => {
+    const f = window.fixture;
+    f.handlers.list_installed_content_cmd = ({ targetId }) => [{ file: 'a.jar', title: targetId === '3' ? 'Old server mod' : 'New server mod', projectId: targetId === '3' ? 'OldId' : 'NewId', enabled: true, sizeBytes: 10 }];
+    f.hold('get_catalog_description');
+  });
+  await filesTab(page).click();
+  await button(panel(page), 'Old server mod').click();
+  await expect(page.getByRole('region', { name: 'Описание проекта' })).toContainText('Загрузка');
+  await page.locator('.side-item').first().click();
+  await expect(page.getByRole('region', { name: 'Страница проекта: Old server mod' })).toHaveCount(0);
+  await page.evaluate(() => window.fixture.pending.get_catalog_description[0].resolve('## Old response'));
+  await expect(page.getByText('Old response')).toHaveCount(0);
+});
