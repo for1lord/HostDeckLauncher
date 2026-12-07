@@ -1,6 +1,6 @@
-import { test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
-const open = async (page) => { await start(page); await nav(page, 'Каталог'); };
+const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid .mod-card');
 const downloads = (page) => page.getByRole('region', { name: 'Загрузки' });
 const progress = (page, event, cmd = 'install_catalog_item', attempt = 0) =>
@@ -43,13 +43,13 @@ test('filter, page, search and retry; ignore late results and errors from supers
 
 test('CurseForge without a key invalidates Modrinth search; saving the key resumes the correct source', async ({ page }) => {
   await open(page);
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await page.getByLabel('Загрузчик', { exact: true }).selectOption('quilt');
   await page.getByLabel('Поиск в каталоге').fill('iris');
   await page.evaluate(() => window.fixture.hold('search_catalog'));
-  await button(page, 'Найти').click();
+  await page.getByLabel('Поиск в каталоге').press('Enter');
   await button(page, 'CurseForge').click();
-  await expect(button(page, 'Найти')).toBeDisabled();
+  await expect(page.getByLabel('Поиск в каталоге')).toBeVisible();
   expect((await calls(page, 'list_catalog_categories')).some(c => c.source === 'curseforge')).toBe(false);
   await page.evaluate(() => window.fixture.pending.search_catalog[0].resolve({ hits: [window.fixture.hit('wrong source')], totalHits: 99 }));
   await expect(cards(page)).toHaveCount(0);
@@ -68,7 +68,7 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
   await expect(page.locator('.toast.err')).toContainText('read-only settings');
   await expect(key).toHaveValue('fixture-key');
   await key.press('Enter');
-  await expect(page.getByLabel('Выбранная цель')).toHaveValue('forge');
+  await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
   await expect(page.getByLabel('Поиск в каталоге')).toHaveValue('iris shaders');
   await expect.poll(async () => (await calls(page, 'search_catalog')).at(-1)?.source).toBe('curseforge');
   await page.evaluate(() => window.fixture.pending.search_catalog[1].resolve({ hits: [window.fixture.hit('CF only')], totalHits: 1 }));
@@ -83,8 +83,8 @@ test('returning from key settings without saving keeps the server and project ca
   await page.getByLabel('Сортировка').selectOption('updated');
   await button(page, 'CurseForge').click();
   await button(page, 'Настроить CurseForge').click();
-  await nav(page, 'Каталог'); // no key saved: no request and no switch back to the client
-  await expect(page.getByLabel('Выбранная цель')).toHaveValue('2');
+  await catalogNav(page); // no key saved: no request and no switch back to the client
+  await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('2');
   await expect(button(page, 'Плагины')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
   await expect(button(page, 'Настроить CurseForge')).toBeVisible();
@@ -97,16 +97,17 @@ test('contextual server target, manual filters and category survive server ticks
   await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
   await button(page, 'Моды, плагины и бэкапы').click();
   await button(page, 'Из каталога').click();
-  await expect(page.getByLabel('Выбранная цель')).toHaveValue('2');
+  await openCatalogControls(page);
+  await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('2');
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('paper');
-  await page.getByLabel('Выбранная цель').selectOption('1');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('1');
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
   await button(page, 'В клиент').click();
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await expect(page.getByLabel('Версия Minecraft')).toHaveValue('1.20.1');
   await page.getByLabel('Версия Minecraft').selectOption('');
   await tickServers(page);
-  await expect(page.getByLabel('Выбранная цель')).toHaveValue('forge');
+  await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
   await expect(page.getByLabel('Версия Minecraft')).toHaveValue('');
 
   await page.evaluate(() => {
@@ -152,7 +153,7 @@ test('a modpack needs no existing target; its archive, manifest progress and fin
     hold('install_modpack_from_catalog');
   }; });
   await open(page);
-  await expect(page.getByLabel('Выбранная цель')).toBeDisabled();
+  await expect(page.getByLabel('Профиль или сервер для установки')).toBeDisabled();
   await expect(button(cards(page).first(), 'Установить')).toBeDisabled();
   await button(page, 'Сборки').click();
   await button(cards(page).first(), 'Скачать сборку').click();
@@ -170,7 +171,7 @@ test('a modpack needs no existing target; its archive, manifest progress and fin
     instance: window.newPack, skippedWarnings: ['manual.jar: требуется ручная загрузка'], downloadedFiles: 3,
   }));
   await expect(page.locator('.side-item.active')).toContainText('New pack');
-  await nav(page, 'Каталог');
+  await catalogNav(page);
   await expect(panel).toContainText('С предупреждениями');
   await expect(panel).toContainText('Профиль «New pack» создан. Скачано файлов: 3.');
   await expect(panel).toContainText('manual.jar');
@@ -179,7 +180,7 @@ test('a modpack needs no existing target; its archive, manifest progress and fin
 test('late installed lists never mark a different target; shader and datapack requests use the right category', async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.fixture.hold('list_installed_content_cmd'));
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await button(page, 'Шейдеры').click();
   await expect.poll(async () => (await calls(page, 'list_installed_content_cmd')).at(-1)?.projectType).toBe('shader');
   await page.evaluate(() => {
@@ -198,10 +199,11 @@ test('late installed lists never mark a different target; shader and datapack re
 test('results and target remain reachable at minimum desktop size and at 150% effective scale', async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await open(page);
+  for (const details of await page.locator('.catalog-view details.catalog-menu').all()) await details.locator('summary').click();
   await expect(cards(page)).toHaveCount(24);
   const grid = page.locator('.catalog-grid');
   expect((await grid.boundingBox()).height).toBeGreaterThan((await cards(page).first().boundingBox()).height * 2);
-  await expect(page.getByLabel('Выбранная цель')).toBeInViewport();
+  await expect(page.getByLabel('Профиль или сервер для установки')).toBeInViewport();
   await button(page, /Вперёд/).click();
   await expect(cards(page).first()).toBeInViewport();
   await page.setViewportSize({ width: 640, height: 427 }); // logical viewport of 960x640 at WebView zoom 1.5
@@ -210,7 +212,7 @@ test('results and target remain reachable at minimum desktop size and at 150% ef
   await button(cards(page).last(), 'Версии').click();
   await expect(button(page, 'Закрыть')).toBeInViewport();
   await page.keyboard.press('Escape');
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   expect(await grid.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
 
@@ -234,7 +236,7 @@ test('file progress and the per-project install lock follow the original mod acr
   await expect(page.locator('.topbar')).toContainText('Загрузка Java');
   await expect(panel).not.toContainText('Java');
   await expect(panel).toContainText('25%');
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await expect(panel).not.toContainText('Forge QA');
   await expect(button(cards(page).first(), 'Установить')).toBeEnabled();
   await progress(page, { ...file, received: 4096 });
@@ -243,7 +245,7 @@ test('file progress and the per-project install lock follow the original mod acr
   await expect(panel).toContainText('Подбор зависимости');
   await nav(page, 'Миры');
   await progress(page, { ...file, file: 'fabric-api.jar', received: 2048, total: null });
-  await nav(page, 'Каталог');
+  await catalogNav(page);
   await expect(panel).toContainText('fabric-api.jar');
   await expect(panel).toContainText('Получено: 2 КиБ');
   await expect(panel).not.toContainText('%');
@@ -299,6 +301,7 @@ test('versioned CurseForge install: error, retry, late progress isolation and cl
 test('download history is bounded and scrolls without displacing the target or overflowing a narrow catalog', async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await open(page);
+  for (const details of await page.locator('.catalog-view details.catalog-menu').all()) await details.locator('summary').click();
   await page.evaluate(() => {
     window.fixture.handlers.install_catalog_item = ({ projectId }) => ({ installedFiles: [`${projectId}.jar`], skippedWarnings: [] });
   });
@@ -311,10 +314,10 @@ test('download history is bounded and scrolls without displacing the target or o
   await expect(entries.last()).toContainText('Project 2');
   await progress(page, { kind: 'file', stage: 'downloading', file: `mod-${'long'.repeat(30)}.jar`, received: 123, total: 1234 });
   await expect(panel.getByRole('progressbar')).toBeInViewport();
-  await expect(page.getByLabel('Выбранная цель')).toBeInViewport();
+  await expect(page.getByLabel('Профиль или сервер для установки')).toBeInViewport();
   expect(await panel.getByRole('list').evaluate((el) => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   await page.setViewportSize({ width: 640, height: 427 });
-  await page.getByLabel('Выбранная цель').selectOption('forge');
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await button(panel, 'Очистить завершённые загрузки').click();
   await expect(entries).toHaveCount(1);
   await expect(entries.first()).toContainText('Профиль: Fabric SMP 1.21.4');

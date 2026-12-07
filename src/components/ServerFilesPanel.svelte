@@ -17,10 +17,12 @@
     contentRevision: number;
     onRefreshFiles: (serverId: string) => void;
     onOpenCatalogForServer: (kind: Kind) => void;
+    onOpenDescription: (item: InstalledMod, kind: Kind, opener: HTMLButtonElement) => void;
+    onCopyLink: (event: MouseEvent, item: InstalledMod, kind: Kind) => void;
     onToast: (msg: string, kind: 'err' | 'info') => void;
     children: Snippet;
   }
-  let { serverId, core, mcVersion, stopped, catalogBlocked, contentRevision, onRefreshFiles, onOpenCatalogForServer, onToast, children }: Props = $props();
+  let { serverId, core, mcVersion, stopped, catalogBlocked, contentRevision, onRefreshFiles, onOpenCatalogForServer, onOpenDescription, onCopyLink, onToast, children }: Props = $props();
 
   // Core selects the initial folder, not which files the user is allowed to see.
   let pluginCore = $derived(isPluginCore(core) || core === 'paperclip');
@@ -112,11 +114,12 @@
     <ul class="files" aria-label={kind === 'mod' ? 'Файлы модов' : 'Файлы плагинов'}>
       {#each filteredFiles as m (m.file)}
         <li class="inst-item" class:off={!m.enabled}>
-          <div class="mod-row-ico">
+          <button type="button" class="mod-row-ico" aria-label={`Открыть описание: ${m.title || m.file}`}
+            onclick={(e) => onOpenDescription(m, kind, e.currentTarget)}>
             {#if m.iconData}<img src={m.iconData} alt="" />{:else}{(m.title || m.file).slice(0, 2).toUpperCase()}{/if}
-          </div>
+          </button>
           <div class="file-detail">
-            <div class="nm">{m.title || m.file}</div>
+            <div class="nm"><button type="button" class="project-name" data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={e => onCopyLink(e, m, kind)} onclick={e => onOpenDescription(m, kind, e.currentTarget)}>{m.title || m.file}</button></div>
             <div class="sz tnum">{m.file} • {(m.sizeBytes / 1024).toFixed(0)} KB{m.versionNumber ? ` · ${m.versionNumber}` : ''}{m.versionPinned ? ' · Версия закреплена' : ''}{m.enabled ? '' : ' • отключён'}</div>
           </div>
           <div class="inst-actions">

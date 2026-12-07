@@ -1,13 +1,17 @@
 <script lang="ts">
   import type { RepairActions } from '../lib/missingMods';
   import { coreNames, serverStatusLabel } from '../lib/serverStatus';
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import { installedDescriptionRef } from '../lib/installedProject';
+  import { copyProjectLink, installedPageUrl } from '../lib/projectLinks';
   import { api } from '../lib/api';
   import { isModLoader } from '../lib/catalogBrowse';
   import { ICONS } from '../lib/icons';
   import { detectJvmPresetId, SERVER_JVM_PRESETS } from '../lib/jvmPresets';
   import { autoUpdateModsBeforeLaunch } from '../lib/modUpdater';
   import type {
+    CatalogDescriptionRef,
+    InstalledMod,
     NetworkInfo,
     PortProbeResult,
     ServerCoreStatus,
@@ -18,6 +22,7 @@
   import NetworkView from './NetworkView.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerFilesPanel from './ServerFilesPanel.svelte';
+  import CatalogProjectPage from './CatalogProjectPage.svelte';
   import ServerPropertiesPanel from './ServerPropertiesPanel.svelte';
 
   interface Props {
@@ -69,6 +74,31 @@
     onOpenCatalogForServer,
     onToast,
   }: Props = $props();
+
+  type ContentKind = 'mod' | 'plugin';
+  let openedContent = $state.raw<{ serverId: number; item: InstalledMod; kind: ContentKind; reference: CatalogDescriptionRef | null; opener: HTMLButtonElement; scrollTop: number } | null>(null);
+  let inspector = $state<HTMLDivElement | null>(null);
+  let currentContent = $derived(activeTab === 'mods' && openedContent?.serverId === server?.id ? openedContent : null);
+  let previousTarget = '';
+  $effect(() => {
+    const key = `${server?.id ?? ''}|${activeTab}`;
+    if (key !== previousTarget) { previousTarget = key; untrack(() => { openedContent = null; }); }
+  });
+  function openDescription(item: InstalledMod, kind: ContentKind, opener: HTMLButtonElement) {
+    if (!server) return;
+    openedContent = { serverId: server.id, item, kind, reference: installedDescriptionRef(item), opener, scrollTop: inspector?.scrollTop ?? 0 };
+  }
+  async function backToFiles() {
+    const point = openedContent;
+    openedContent = null;
+    await tick();
+    if (!point || point.serverId !== server?.id || activeTab !== 'mods') return;
+    if (inspector?.isConnected) inspector.scrollTop = point.scrollTop;
+    if (point.opener.isConnected) point.opener.focus({ preventScroll: true });
+  }
+  function copyLink(e: MouseEvent, item: InstalledMod, kind: ContentKind) {
+    return copyProjectLink(e, () => installedPageUrl(item, kind), onToast);
+  }
 
   function resourceDraft({ id, name, ramGb, cpuLimit, jvmArgs }: ServerEntry): ServerResources {
     return { id, name, ramGb, cpuLimit, jvmArgs: jvmArgs ?? '' };
@@ -392,7 +422,7 @@
     <p class="hint">Нажмите «Создать сервер» (+) в списке серверов слева.</p>
   </div>
 {:else}
-  <div class="srv-tabs-bar">
+  <div class="srv-tabs-bar" style:display={currentContent ? 'none' : undefined}>
     <div class="seg" style="flex:1">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => onSelectTab('overview')}>
         Обзор и ядро
@@ -425,7 +455,7 @@
       {onToast}
     />
   {:else if activeTab === 'mods'}
-    <div class="inspector">
+    <div class="inspector" bind:this={inspector} hidden={currentContent !== null}>
       <div class="grid2">
         {#key server.id}
           <ServerFilesPanel
@@ -433,7 +463,7 @@
             core={actualCore?.name ?? server.core}
             mcVersion={server.mcVersion} stopped={server.status === 'stopped' && !serverBusy && !toggling && !restarting}
             {catalogBlocked}
-            {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} {onToast}
+            {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} onOpenDescription={openDescription} onCopyLink={copyLink} {onToast}
           >
             {#if catalogBlocked || coreStatus?.state === 'missing'}
               {@render coreDetection()}
@@ -474,6 +504,16 @@
         </div>
       </div>
     </div>
+    {#if currentContent}
+      {@const content = currentContent}
+      <CatalogProjectPage onCopy={e => copyLink(e, content.item, content.kind)}
+        project={{ title: content.item.title || content.item.file, iconUrl: content.item.iconData }}
+        reference={content.reference} typeLabel={content.kind === 'mod' ? 'Мод сервера' : 'Плагин сервера'}
+        backLabel="Назад к файлам сервера" destination={`Сервер: ${server.name}`}
+        onBack={backToFiles} {onToast}>
+        <span class="hint">{content.item.enabled ? 'Включён' : 'Отключён'}{content.item.versionNumber ? ` · ${content.item.versionNumber}` : ''}</span>
+      </CatalogProjectPage>
+    {/if}
   {:else}
     <div class="view-scroll">
       <div class="card">

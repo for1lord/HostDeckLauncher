@@ -208,3 +208,15 @@ test('one profile launch control serves the overview and 50/50 workflow; QuickPl
     { instanceId: 'fabric-smp-1', quickPlayServerId: 1 }, { instanceId: 'fabric-smp-1', quickPlayServerId: null },
   ]);
 });
+
+test('profile overview avoids duplicating the selected profile in the top bar while keeping context when the list is collapsed', async ({ page }) => {
+  await start(page);
+  const badge = page.locator('.topbar .mode-badge');
+  await expect(badge).toHaveCount(0);
+  await expect(page.locator('.stage-title')).toContainText('Fabric SMP');
+  await button(page, 'Контент (0)').click();
+  await expect(badge).toHaveCount(0);
+  const collapse = button(page, 'Свернуть панель');
+  await collapse.click();
+  await expect(badge).toContainText('Fabric SMP');
+});
