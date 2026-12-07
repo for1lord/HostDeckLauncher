@@ -1574,12 +1574,6 @@ fn analyze_logs_cmd(st: State<AppState>, kind: String, id: String) -> Result<Cra
 }
 
 #[tauri::command]
-async fn analyse_mclogs_cmd(st: State<'_, AppState>, kind: String, id: String)
-    -> Result<Vec<crate::core::diagnostics::MclogsProblem>, String> {
-    crate::core::diagnostics::analyse_with_mclogs(&st.dirs, &kind, &id).await
-}
-
-#[tauri::command]
 async fn upload_log_mclogs_cmd(
     st: State<'_, AppState>,
     kind: String,
@@ -2275,11 +2269,6 @@ pub fn run() {
             find_modrinth_project_by_hash,
             resolve_pack_link,
             get_catalog_versions,
-            mod_versions::plan_mod_conflicts,
-            mod_versions::find_conflict_mod,
-            mod_versions::disable_conflicting_mod,
-            mod_versions::delete_conflicting_mod,
-            mod_versions::verify_suggested_mod_version,
             mod_versions::list_mod_versions,
             mod_versions::change_mod_version,
             install_catalog_item,
@@ -2288,7 +2277,6 @@ pub fn run() {
             set_content_enabled_batch_cmd,
             delete_content_batch_cmd,
             analyze_logs_cmd,
-            analyse_mclogs_cmd,
             upload_log_mclogs_cmd,
             get_pending_cf_files,
             collect_pending_cf_from_downloads_cmd,
