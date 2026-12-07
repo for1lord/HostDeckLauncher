@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const cards = (page) => page.locator('.catalog-grid .mod-card');
@@ -12,7 +12,7 @@ test('filter, page, search and retry; ignore late results and errors from supers
   await button(page, /Вперёд/).click();
   await expect(cards(page)).toHaveCount(2);
   await expect(cards(page).first()).toContainText('Project 25');
-  await page.getByLabel('Загрузчик', { exact: true }).selectOption('forge');
+  await openCatalogControls(page); await page.getByLabel('Загрузчик', { exact: true }).selectOption('forge');
   await expect(cards(page)).toHaveCount(24);
   expect((await calls(page, 'search_catalog')).at(-1)).toMatchObject({ loader: 'forge', offset: 0 });
 
@@ -44,11 +44,11 @@ test('filter, page, search and retry; ignore late results and errors from supers
 test('CurseForge without a key invalidates Modrinth search; saving the key resumes the correct source', async ({ page }) => {
   await open(page);
   await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-  await page.getByLabel('Загрузчик', { exact: true }).selectOption('quilt');
+  await openCatalogControls(page); await page.getByLabel('Загрузчик', { exact: true }).selectOption('quilt');
   await page.getByLabel('Поиск в каталоге').fill('iris');
   await page.evaluate(() => window.fixture.hold('search_catalog'));
   await page.getByLabel('Поиск в каталоге').press('Enter');
-  await button(page, 'CurseForge').click();
+  await catalogChoice(page, 'CurseForge');
   await expect(page.getByLabel('Поиск в каталоге')).toBeVisible();
   expect((await calls(page, 'list_catalog_categories')).some(c => c.source === 'curseforge')).toBe(false);
   await page.evaluate(() => window.fixture.pending.search_catalog[0].resolve({ hits: [window.fixture.hit('wrong source')], totalHits: 99 }));
@@ -79,12 +79,13 @@ test('CurseForge without a key invalidates Modrinth search; saving the key resum
 
 test('returning from key settings without saving keeps the server and project category', async ({ page }) => {
   await open(page);
-  await button(page, 'Плагины').click();
-  await page.getByLabel('Сортировка').selectOption('updated');
-  await button(page, 'CurseForge').click();
+  await catalogChoice(page, 'Плагины');
+  await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
+  await catalogChoice(page, 'CurseForge');
   await button(page, 'Настроить CurseForge').click();
   await catalogNav(page); // no key saved: no request and no switch back to the client
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('2');
+  await openCatalogMenu(page, 'Источник и тип контента');
   await expect(button(page, 'Плагины')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Сортировка')).toHaveValue('updated');
   await expect(button(page, 'Настроить CurseForge')).toBeVisible();
@@ -102,10 +103,11 @@ test('contextual server target, manual filters and category survive server ticks
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('paper');
   await page.getByLabel('Профиль или сервер для установки').selectOption('1');
   await expect(page.getByLabel('Загрузчик', { exact: true })).toHaveValue('fabric');
+  await page.locator('.filter-menu summary').click();
   await button(page, 'В клиент').click();
   await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
   await expect(page.getByLabel('Версия Minecraft')).toHaveValue('1.20.1');
-  await page.getByLabel('Версия Minecraft').selectOption('');
+  await openCatalogControls(page); await page.getByLabel('Версия Minecraft').selectOption('');
   await tickServers(page);
   await expect(page.getByLabel('Профиль или сервер для установки')).toHaveValue('forge');
   await expect(page.getByLabel('Версия Minecraft')).toHaveValue('');
@@ -115,7 +117,7 @@ test('contextual server target, manual filters and category survive server ticks
     f.handlers.search_catalog = () => ({ hits: [f.hit('Plugin', 'mod')], totalHits: 1 }); // Modrinth v2 response
     f.hold('install_catalog_item');
   });
-  await button(page, 'Плагины').click();
+  await catalogChoice(page, 'Плагины');
   await button(cards(page), 'Установить').click();
   expect((await calls(page, 'install_catalog_item')).at(-1)).toMatchObject({ projectId: 'Plugin', projectType: 'plugin', targetKind: 'server', targetId: '2', loader: 'paper', mcVersion: '1.21.1' });
   await expect(button(cards(page), 'Версии')).toBeDisabled();
@@ -155,7 +157,7 @@ test('a modpack needs no existing target; its archive, manifest progress and fin
   await open(page);
   await expect(page.getByLabel('Профиль или сервер для установки')).toBeDisabled();
   await expect(button(cards(page).first(), 'Установить')).toBeDisabled();
-  await button(page, 'Сборки').click();
+  await catalogChoice(page, 'Сборки');
   await button(cards(page).first(), 'Скачать сборку').click();
   const panel = downloads(page);
   await expect(panel).toContainText('Новый профиль');
@@ -181,7 +183,7 @@ test('late installed lists never mark a different target; shader and datapack re
   await open(page);
   await page.evaluate(() => window.fixture.hold('list_installed_content_cmd'));
   await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-  await button(page, 'Шейдеры').click();
+  await catalogChoice(page, 'Шейдеры');
   await expect.poll(async () => (await calls(page, 'list_installed_content_cmd')).at(-1)?.projectType).toBe('shader');
   await page.evaluate(() => {
     const pending = window.fixture.pending.list_installed_content_cmd;
@@ -191,7 +193,7 @@ test('late installed lists never mark a different target; shader and datapack re
   await expect(button(cards(page).first(), 'Установить')).toBeEnabled();
   expect((await calls(page, 'search_catalog')).at(-1)).toMatchObject({ projectType: 'shader', loader: null });
   await page.evaluate(() => { window.fixture.handlers.list_installed_content_cmd = () => []; });
-  await button(page, 'Датапаки').click();
+  await catalogChoice(page, 'Датапаки');
   await button(cards(page).first(), 'Версии').click();
   expect((await calls(page, 'get_catalog_versions')).at(-1)).toMatchObject({ projectType: 'datapack', loader: 'datapack' });
 });
@@ -199,7 +201,6 @@ test('late installed lists never mark a different target; shader and datapack re
 test('results and target remain reachable at minimum desktop size and at 150% effective scale', async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await open(page);
-  for (const details of await page.locator('.catalog-view details.catalog-menu').all()) await details.locator('summary').click();
   await expect(cards(page)).toHaveCount(24);
   const grid = page.locator('.catalog-grid');
   expect((await grid.boundingBox()).height).toBeGreaterThan((await cards(page).first().boundingBox()).height * 2);
@@ -269,7 +270,7 @@ test('versioned CurseForge install: error, retry, late progress isolation and cl
     hold('install_catalog_item');
   }; });
   await open(page);
-  await button(page, 'CurseForge').click();
+  await catalogChoice(page, 'CurseForge');
   await button(page, 'На сервер').click();
   const card = cards(page).nth(1), panel = downloads(page);
   await button(card, 'Версии').click();
@@ -301,7 +302,6 @@ test('versioned CurseForge install: error, retry, late progress isolation and cl
 test('download history is bounded and scrolls without displacing the target or overflowing a narrow catalog', async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await open(page);
-  for (const details of await page.locator('.catalog-view details.catalog-menu').all()) await details.locator('summary').click();
   await page.evaluate(() => {
     window.fixture.handlers.install_catalog_item = ({ projectId }) => ({ installedFiles: [`${projectId}.jar`], skippedWarnings: [] });
   });

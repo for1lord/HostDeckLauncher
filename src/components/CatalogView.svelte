@@ -73,6 +73,21 @@
   ];
 
   const desktop = isTauriEnv();
+  let sourceMenu = $state<HTMLDetailsElement | null>(null);
+  let filtersMenu = $state<HTMLDetailsElement | null>(null);
+  function dismissMenus(event: PointerEvent) {
+    const target = event.target;
+    if (!(target instanceof Node)) return;
+    for (const menu of [sourceMenu, filtersMenu]) {
+      if (menu?.open && !menu.contains(target)) menu.open = false;
+    }
+  }
+  function dismissMenusOnEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    const menu = [sourceMenu, filtersMenu].find(item => item?.open && item.contains(document.activeElement));
+    if (menu) { event.preventDefault(); menu.open = false; menu.querySelector('summary')?.focus(); }
+  }
+
   let source = $state<CatalogSource>('modrinth');
   let query = $state(untrack(() => repair?.missing.id ?? ''));
   let submittedQuery = $state(untrack(() => query));
@@ -425,6 +440,8 @@
   <button type="button" class="project-action btn-secondary mini" disabled={Boolean(pending)} onclick={() => pickedProject = hit}>Версии</button>
 {/snippet}
 
+<svelte:window onpointerdown={dismissMenus} onkeydown={dismissMenusOnEscape} />
+
 {#if !suspended}
 <div class="view-host catalog-view" bind:this={catalogEl} hidden={openedProject !== null}>
   <div class="card" style="padding:12px">
@@ -436,18 +453,18 @@
         <button type="button" class="btn-secondary mini" onclick={onCloseRepair}>Вернуться в консоль</button>
       </div>
     {/if}
-    <details class="catalog-menu" aria-label="Источник и тип контента">
+    <details class="catalog-menu" bind:this={sourceMenu} aria-label="Источник и тип контента">
       <summary class="btn-secondary menu-summary"><span>{source === 'modrinth' ? 'Modrinth' : 'CurseForge'} · {PROJECT_TABS.find(([pt]) => pt === projectType)?.[1]}</span><span aria-hidden="true">▾</span></summary>
       <div class="catalog-menu-content">
         <span class="menu-label">Источник</span>
         <div class="seg" data-tip="Переключение источника каталога: Modrinth или CurseForge">
-          <button type="button" aria-pressed={source === 'modrinth'} class:active={source === 'modrinth'} onclick={() => setSource('modrinth')}>Modrinth</button>
-          <button type="button" aria-pressed={source === 'curseforge'} class:active={source === 'curseforge'} onclick={() => setSource('curseforge')}>CurseForge</button>
+          <button type="button" aria-pressed={source === 'modrinth'} class:active={source === 'modrinth'} onclick={() => { setSource('modrinth'); if (sourceMenu) sourceMenu.open = false; }}>Modrinth</button>
+          <button type="button" aria-pressed={source === 'curseforge'} class:active={source === 'curseforge'} onclick={() => { setSource('curseforge'); if (sourceMenu) sourceMenu.open = false; }}>CurseForge</button>
         </div>
         <span class="menu-label">Тип контента</span>
         <div class="seg type-choices">
           {#each PROJECT_TABS.filter(([pt]) => !repair || pt === 'mod') as [pt, label]}
-            <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => setProjectType(pt)}>{label}</button>
+            <button type="button" aria-pressed={projectType === pt} class:active={projectType === pt} onclick={() => { setProjectType(pt); if (sourceMenu) sourceMenu.open = false; }}>{label}</button>
           {/each}
         </div>
       </div>
@@ -458,7 +475,7 @@
         <input class="inp" type="search" aria-label="Поиск в каталоге" bind:value={query}
           placeholder={`Поиск ${source === 'curseforge' ? 'в CurseForge' : 'в Modrinth'} по названию или описанию…`} />
       </div>
-      <details class="catalog-menu filter-menu" aria-label="Фильтры каталога">
+      <details class="catalog-menu filter-menu" bind:this={filtersMenu} aria-label="Фильтры каталога">
         <summary class="btn-secondary menu-summary">Фильтры и сортировка <span aria-hidden="true">▾</span></summary>
         <div class="search-filters">
         {#if projectType === 'mod' || projectType === 'modpack'}
@@ -682,21 +699,31 @@
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }
-  .catalog-menu { margin-bottom: 8px; }
-  .menu-summary { display: inline-flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+  .catalog-menu { position: relative; display: inline-block; vertical-align: top; margin-bottom: 8px; }
+  .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
   .menu-summary::-webkit-details-marker { display: none; }
-  .catalog-menu-content { display: grid; gap: 6px; margin-top: 8px; }
+  .catalog-menu-content, .search-filters {
+    position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 194px;
+    max-width: calc(100vw - 24px); max-height: min(65vh, 420px); overflow-y: auto;
+    box-sizing: border-box; padding: 7px; border: 1px solid var(--border-subtle);
+    border-radius: 10px; background: var(--bg-surface); box-shadow: 0 8px 24px #0008;
+    animation: menu-open 160ms ease-out;
+  }
+  @keyframes menu-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+  @media (prefers-reduced-motion: reduce) { .catalog-menu-content, .search-filters { animation: none; } }
+  .catalog-menu-content { display: grid; gap: 5px; }
   .menu-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }
-  .type-choices { flex-wrap: wrap; }
-  .type-choices button { flex: 1 1 auto; }
+  .type-choices { display: grid; gap: 2px; }
+  .type-choices button { text-align: left; }
   .filter-menu { margin: 0; }
-  .search-filters { margin-top: 8px; }
-  .catalog-search, .query-row, .search-filters { display: flex; align-items: center; gap: 8px; }
-  .catalog-search, .search-filters { flex-wrap: wrap; }
-  .search-filters select { width: auto; max-width: 100%; }
+  .filter-menu .search-filters { left: auto; right: 0; }
+  .search-filters { display: grid; gap: 6px; }
+  .search-filters select, .search-filters button { width: 100%; min-width: 0; }
+  .catalog-search, .query-row { display: flex; align-items: center; gap: 8px; }
+  .catalog-search { flex-wrap: wrap; }
   .query-row { flex: 1 1 250px; min-width: 0; }
   .query-row input { flex: 1; min-width: 0; }
-  @media (max-width: 1060px) { .query-row { flex-basis: 100%; } }
+  @media (max-width: 480px) { .query-row { flex-basis: 100%; } }
   .catalog-layout.with-toolbar { grid-template-rows: auto minmax(0, 1fr); }
   .with-toolbar > aside { grid-column: -2 / -1; grid-row: 1 / 3; }
   .catalog-layout.with-categories { grid-template-columns: clamp(165px, 16%, 225px) minmax(0, 1fr) clamp(210px, 20%, 280px); }

@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 test('only Settings edits the CurseForge key; Save enables the catalog', async ({ page }) => {
   await start(page); await nav(page, 'Настройки');
@@ -9,13 +9,13 @@ test('only Settings edits the CurseForge key; Save enables the catalog', async (
   expect(await calls(page, 'update_settings')).toHaveLength(0);
   await button(page, 'Сохранить').click();
   expect(await calls(page, 'update_settings')).toHaveLength(1);
-  await catalogNav(page); await button(page, 'CurseForge').click();
+  await catalogNav(page); await catalogChoice(page, 'CurseForge');
   await expect(page.locator('.mod-card')).toHaveCount(24);
   expect((await calls(page, 'search_catalog')).at(-1).source).toBe('curseforge');
   await nav(page, 'Настройки');
   await expect(key).toHaveValue('fixture-draft');
   await key.fill(''); await button(page, 'Сохранить').click();
-  await catalogNav(page); await button(page, 'CurseForge').click();
+  await catalogNav(page); await catalogChoice(page, 'CurseForge');
   await expect(button(page, 'Настроить CurseForge')).toBeVisible();
   await expect(page.locator('.catalog-grid input')).toHaveCount(0);
 });

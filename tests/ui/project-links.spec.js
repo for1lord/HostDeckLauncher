@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, start, nav, button, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, start, nav, button, calls } from './helpers.js';
 
 test('right-click copies the provider project page in both layouts and the reader, without installing or navigating', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = f => {
@@ -12,7 +12,7 @@ test('right-click copies the provider project page in both layouts and the reade
   await title.click({ button: 'right' });
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('https://modrinth.com/mod/cobblemon-delta');
   await expect(page.locator('.project-page')).toHaveCount(0);
-  await button(page, 'CurseForge').click(); await button(page, 'Плитки').click(); await button(page, 'Сборки').click();
+  await catalogChoice(page, 'CurseForge'); await button(page, 'Плитки').click(); await catalogChoice(page, 'Сборки');
   await title.click({ button: 'right' });
   await expect.poll(() => page.evaluate(() => window.copied)).toBe('https://www.curseforge.com/minecraft/modpacks/cobblemon-delta');
   expect(await calls(page, 'get_catalog_description')).toEqual([]);

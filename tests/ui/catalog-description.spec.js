@@ -1,4 +1,4 @@
-import { catalogNav, openCatalogControls, test, expect, button, nav, start, calls } from './helpers.js';
+import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls } from './helpers.js';
 
 const open = async (page) => { await start(page); await catalogNav(page); };
 const card = (page, name) => page.getByRole('article', { name, exact: true });
@@ -20,9 +20,9 @@ for (const [source, brand] of [['modrinth', 'Modrinth'], ['curseforge', 'CurseFo
         ? `## Author notes\n\n- Full **${projectId}** documentation.`
         : `<h2>Author notes</h2><ul><li>Full <strong>${projectId}</strong> documentation.</li></ul>`;
     }; });
-    await open(page); await button(page, brand).click();
+    await open(page); await catalogChoice(page, brand);
     for (const [i, tab] of tabs.entries()) {
-      await button(page, tab).click(); await button(page, i % 2 ? 'Плитки' : 'Список').click();
+      await catalogChoice(page, tab); await button(page, i % 2 ? 'Плитки' : 'Список').click();
       const title = `Pack ${i}`, result = card(page, title), id = source === 'modrinth' ? `Abc${i}` : String(700 + i);
       const opener = button(result, i % 2 ? title : `Открыть описание: ${title}`);
       expect(await descriptionCalls(page)).toHaveLength(i); // no detail prefetch in either layout
@@ -57,7 +57,7 @@ for (const compact of [false, true]) {
     if (compact) await button(page, 'Категории').click();
     await button(page, 'Магия').click();
     await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
-    await page.getByLabel('Сортировка').selectOption('updated');
+    await openCatalogControls(page); await page.getByLabel('Сортировка').selectOption('updated');
     const input = page.getByLabel('Поиск в каталоге'); await input.fill('Forest'); await input.press('Enter');
     await page.getByLabel('Проектов на странице').selectOption('12');
     await button(page, compact ? 'Плитки' : 'Список').click();
@@ -110,7 +110,7 @@ test('provider markup is a reading surface, and external documentation opens onl
       <a href="https://example.org/docs"><strong>Read the guide</strong></a><img src="logo.png" alt="Project logo">
       <img src="https://media.example.org/biome.png" alt="Biome preview">`;
   }; });
-  await open(page); await button(page, 'CurseForge').click();
+  await open(page); await catalogChoice(page, 'CurseForge');
   await button(card(page, 'Project 1'), 'Project 1').click();
   const content = body(page);
   await expect(content.getByText('Getting started')).toBeVisible();
