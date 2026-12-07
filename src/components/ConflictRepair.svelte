@@ -14,14 +14,14 @@
   type Suggestion = { id: string; target: ModVersionTarget; version: CatalogVersion; pinned: boolean; requirement: string; jarVersion: string; jarSha1: string };
   let suggestions = $state.raw<Suggestion[]>([]), versionChoice = $state.raw<Suggestion | null>(null);
   let mclogsConsent = $state(false), mclogsLoading = $state(false), mclogsError = $state('');
-  let advice = $state.raw<string[]>([]), analysed = $state(false);
+  let advice = $state.raw<string[]>([]), searchDetails = $state.raw<string[]>([]), analysed = $state(false);
   let run = 0;
 
   async function find() {
     if (!stopped || loading) return;
     const token = ++run, request = { ...target };
     snapshot = request; open = true; loading = true; error = ''; selected = null; files = [];
-    mclogsConsent = false; mclogsLoading = false; mclogsError = ''; advice = []; suggestions = []; versionChoice = null; analysed = false;
+    mclogsConsent = false; mclogsLoading = false; mclogsError = ''; advice = []; searchDetails = []; suggestions = []; versionChoice = null; analysed = false;
     try {
       const result = await api.planModConflicts(request);
       if (token === run) files = result;
@@ -47,40 +47,48 @@
   async function analyse() {
     if (!snapshot || !stopped || mclogsLoading || busy) return;
     const request = snapshot, token = run;
-    mclogsConsent = false; mclogsLoading = true; mclogsError = ''; suggestions = []; advice = []; analysed = false;
+    mclogsConsent = false; mclogsLoading = true; mclogsError = ''; suggestions = []; advice = []; searchDetails = []; analysed = false;
     try {
       const problems = await api.analyseMclogs(request.targetKind, request.targetId);
       const hints = versionHints(problems);
       const result: Suggestion[] = [];
+      const details: string[] = [];
+      if (!hints.length) details.push('Не удалось однозначно связать рекомендацию с ID мода в ответе mclo.gs или распознать условие версии.');
       const installed = hints.length ? await api.listInstalledContent(request.targetKind, request.targetId, 'mod') : [];
       for (const hint of hints) {
         if (token !== run || !stopped) break;
         const file = await api.findConflictMod(request, hint.id);
-        if (!file) continue;
+        if (!file) { details.push(`${hint.name} (${hint.id}): не удалось однозначно найти установленный JAR по ID мода.`); continue; }
         const item = installed.find(m => m.file === file.file && m.sha1?.toLowerCase() === file.sha1.toLowerCase());
-        if (!item) continue;
+        if (!item) { details.push(`${hint.name}: файл отсутствует в списке модов или его SHA-1 изменился. Обновите список и повторите проверку.`); continue; }
         const modTarget: ModVersionTarget = { ...request, file: file.file, sha1: file.sha1 };
         try {
           const versions = await api.listModVersions(modTarget);
+          let failed = 0, missingHash = 0, checked = 0;
+          const previous = result.length;
           for (const version of prioritizeCandidates(versions, hint.versions)) {
             if (token !== run || !stopped) break;
-            if (!version.sha1 || version.sha1.toLowerCase() === file.sha1.toLowerCase()) continue;
+            if (!version.sha1) { missingHash++; continue; }
+            if (version.sha1.toLowerCase() === file.sha1.toLowerCase()) continue;
             if (result.some(s => s.target.file === file.file && s.version.id === version.id)) continue;
             try {
+              checked++;
               const verified = await api.verifySuggestedModVersion(modTarget, version.id);
               if (token !== run || !stopped) break;
               if (verified.sha1.toLowerCase() !== version.sha1.toLowerCase() ||
                   !hint.versions.some(v => matchesExactVersion(verified.version, v))) continue;
               result.push({ id: hint.id, target: modTarget, version, pinned: !!item.versionPinned,
                 requirement: hint.versions.join(' или '), jarVersion: verified.version, jarSha1: verified.sha1 });
-            } catch { /* A failed or unidentifiable download is never suggested. */ }
+            } catch { failed++; /* A failed or unidentifiable download is never suggested. */ }
             if (result.length >= 20) break;
           }
-        } catch { /* Untracked or unavailable projects are advice only, never guessed. */ }
+          if (result.length === previous) details.push(`${hint.name}: каталог вернул ${versions.length} версий; проверено ${checked}, ошибок загрузки или проверки ${failed}, без SHA-1 ${missingHash}. Подходящая версия среди проверенных не подтверждена${versions.length > 12 ? ' (предел поиска — 12)' : ''}.`);
+        } catch (e) { details.push(`${hint.name}: не удалось получить версии проекта: ${String(e)}`); }
         if (result.length >= 20) break;
       }
       if (token === run) {
         suggestions = result;
+        searchDetails = details;
         advice = problems.flatMap(p => p.solutions).filter(Boolean).slice(0, 20);
         analysed = true;
       }
@@ -132,6 +140,7 @@
       <section aria-label="Рекомендации mclo.gs">
         <p class="explain">Рекомендации сервиса (не являются гарантией совместимости всей сборки):</p>
         {#if !advice.length}<p class="explain">Сервис не предложил решений.</p>{:else}<ul class="advice">{#each advice as line}<li>{line}</li>{/each}</ul>{/if}
+        {#if searchDetails.length}<ul class="advice">{#each searchDetails as detail}<li>{detail}</li>{/each}</ul>{/if}
         {#if !suggestions.length}<p class="explain">Среди проверенных версий установленного мода совпадений не найдено. Проверьте рекомендации вручную.</p>
         {:else}<ul class="conflicts">
           {#each suggestions as suggestion (suggestion.target.file + ':' + suggestion.version.id)}

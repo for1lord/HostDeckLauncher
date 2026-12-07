@@ -133,3 +133,19 @@ test('range advice is checked against actual JAR metadata before offering a repl
   await expect(button(advice, 'Выбрать…')).toHaveCount(1);
   expect(await calls(page, 'change_mod_version')).toHaveLength(0);
 });
+
+test('explains catalog errors rather than silently reporting no match', async ({ page }) => {
+  const file = { id: 'sodium', file: 'sodium.jar', sha1: 'a'.repeat(40) };
+  await page.addInitScript(({ analysis, file }) => { window.configureFixture = f => {
+    Object.assign(f.boot.instances[0], { loader: 'fabric', mcVersion: '1.20.1', status: 'stopped' });
+    f.defaults.plan_mod_conflicts = []; f.defaults.analyse_mclogs_cmd = analysis;
+    f.defaults.find_conflict_mod = file;
+    f.handlers.list_installed_content_cmd = () => [{ file: file.file, sha1: file.sha1, enabled: true, sizeBytes: 1 }];
+    f.handlers.list_mod_versions = () => { throw Error('Проект не найден по SHA-1 этого JAR'); };
+  }; }, { analysis, file });
+  await start(page); await button(page, 'Логи и краши').click(); await button(page, 'Проверить совместимость модов').click();
+  const modal = page.getByRole('dialog', { name: 'Проверка совместимости модов' });
+  await button(modal, 'Подобрать версии через mclo.gs').click(); await button(modal, 'Отправить и подобрать').click();
+  await expect(modal).toContainText('Проект не найден по SHA-1 этого JAR');
+  expect(await calls(page, 'change_mod_version')).toHaveLength(0);
+});
