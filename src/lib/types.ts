@@ -187,9 +187,10 @@ export interface ServerEntry {
   cpuLimitApplied?: ServerCpuReport | null;
   cpuLimitCheck?: ServerCpuReport | null;
   jvmArgs?: string;
+  javaPath?: string | null;
 }
 
-export type ServerResources = Pick<ServerEntry, 'id' | 'name' | 'ramGb' | 'cpuLimit'> & { jvmArgs: string };
+export type ServerResources = Pick<ServerEntry, 'id' | 'name' | 'ramGb' | 'cpuLimit'> & { jvmArgs: string; javaPath: string };
 
 export interface JavaRuntime {
   major: number;

@@ -417,6 +417,9 @@ export const api = {
       { targetKind, targetId, projectType },
       () => []
     ),
+  checkModSides: (instanceId: string) => call<{ mods: { file: string; sha1: string | null; side: string; reason: string; warnings: string[] }[]; modrinthOnline: boolean }>('check_mod_sides_cmd', { instanceId }),
+  deleteCatalogFile: (args: { targetKind: 'instance' | 'server'; targetId: string; projectType: string; file: string; hash: string; source: CatalogSource; projectId: string }) =>
+    call<void>('delete_catalog_file_cmd', args),
   toggleContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>
     call<boolean>('toggle_content_cmd', { targetKind, targetId, projectType, file }),
   deleteContent: (targetKind: 'instance' | 'server', targetId: string, projectType: string, file: string) =>

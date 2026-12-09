@@ -2621,3 +2621,28 @@ mod pending_webview_tests {
         assert_eq!(fs::read(dir.path().join("resourcepacks/example.zip")).unwrap(), b"test");
     }
 }
+
+/// Delete only the exact catalog file the user reviewed, never a title/slug match.
+pub fn delete_catalog_file(root: &Path, project_type: &str, file: &str, hash: &str, provider: CatalogProvider, project_id: &str) -> Result<(), String> {
+    if !matches!(project_type, "mod" | "plugin" | "shader" | "resourcepack" | "datapack") || sanitize_filename(file) != file {
+        return Err("Недопустимое имя файла или тип контента".into());
+    }
+    let meta = read_content_meta(root)?;
+    let record = meta.get(file.strip_suffix(".disabled").unwrap_or(file)).or_else(|| meta.get(file)).ok_or("Проект файла не определён")?;
+    let decimal = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let saved_provider = record.source.unwrap_or_else(|| {
+        if record.client_side.is_some() || record.server_side.is_some() { CatalogProvider::Modrinth }
+        else if record.project_id.as_deref().is_some_and(decimal) && record.version_id.as_deref().map_or(true, decimal) { CatalogProvider::CurseForge }
+        else { CatalogProvider::Modrinth }
+    });
+    if record.project_id.as_deref() != Some(project_id) || saved_provider != provider {
+        return Err("Проект файла изменился. Обновите каталог.".into());
+    }
+    let path = root.join(content_subdir(project_type)).join(file);
+    let info = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if !info.file_type().is_file() || super::fs_ops::is_link(&info) { return Err("Недопустимый файл".into()); }
+    if hash.len() != 40 || !sha1_file(&path)?.eq_ignore_ascii_case(hash) {
+        return Err("Файл изменился. Обновите каталог перед удалением.".into());
+    }
+    fs::remove_file(path).map_err(|e| e.to_string())
+}

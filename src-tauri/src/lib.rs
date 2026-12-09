@@ -1515,6 +1515,23 @@ async fn list_installed_content_cmd(
     .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModSideCheckResp {
+    mods: Vec<crate::core::mod_side_check::SideReport>,
+    modrinth_online: bool,
+}
+
+#[tauri::command]
+async fn check_mod_sides_cmd(st: State<'_, AppState>, instance_id: String) -> Result<ModSideCheckResp, String> {
+    if !st.instances.lock().unwrap().iter().any(|i| i.id == instance_id) {
+        return Err("Инстанс не найден".into());
+    }
+    let root = st.dirs.instance_mc_dir(&instance_id);
+    let (mods, modrinth_online) = crate::core::mod_side_check::check(&root).await?;
+    Ok(ModSideCheckResp { mods, modrinth_online })
+}
+
 #[tauri::command]
 fn set_mod_side_override_cmd(
     st: State<AppState>,
@@ -1598,6 +1615,28 @@ fn delete_content_cmd(
         st.dirs.instance_mc_dir(&target_id)
     };
     delete_installed_file(&root, &project_type, &file)
+}
+
+#[tauri::command]
+fn delete_catalog_file_cmd(
+    st: State<AppState>, target_kind: String, target_id: String, project_type: String,
+    file: String, hash: String, source: CatalogProvider, project_id: String,
+) -> Result<(), String> {
+    match target_kind.as_str() {
+        "server" => {
+            let id: u32 = target_id.parse().map_err(|_| "Неверный ID сервера")?;
+            let _operation = st.server_mgr.reserve_stopped(id)?;
+            st.server_mgr.server(id)?;
+            core::catalog::delete_catalog_file(&st.dirs.server_dir(id), &project_type, &file, &hash, source, &project_id)
+        }
+        "instance" => {
+            let instances = st.instances.lock().unwrap();
+            let instance = instances.iter().find(|i| i.id == target_id).ok_or("Профиль не найден")?;
+            if instance.status != "stopped" { return Err("Сначала закройте Minecraft".into()); }
+            core::catalog::delete_catalog_file(&st.dirs.instance_mc_dir(&target_id), &project_type, &file, &hash, source, &project_id)
+        }
+        _ => Err("Неверная цель".into()),
+    }
 }
 
 // ---------------------------------------------------------------- Worlds
@@ -2258,6 +2297,7 @@ pub fn run() {
             install_catalog_item,
             list_installed_content_cmd,
             set_mod_side_override_cmd,
+            check_mod_sides_cmd,
             set_content_enabled_batch_cmd,
             delete_content_batch_cmd,
             analyze_logs_cmd,
@@ -2269,6 +2309,7 @@ pub fn run() {
             dismiss_pending_cf_files,
             toggle_content_cmd,
             delete_content_cmd,
+            delete_catalog_file_cmd,
             list_worlds_cmd,
             list_server_worlds_cmd,
             list_all_worlds_cmd,

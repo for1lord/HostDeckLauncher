@@ -732,6 +732,7 @@
     {:else if isServerSection}
       <ServersView
         server={activeServer}
+        {javas}
         {refreshingNetwork}
         onRefreshNetwork={() => refreshNetwork()}
         autoUpdateMods={settings.autoUpdateMods}
