@@ -12,6 +12,7 @@
   import type {
     CatalogDescriptionRef,
     InstalledMod,
+    JavaRuntime,
     NetworkInfo,
     PortProbeResult,
     ServerCoreStatus,
@@ -30,6 +31,7 @@
     contentRevision: number;
     onRefreshFiles: (serverId: string) => void;
     server: ServerEntry | null;
+    javas: JavaRuntime[];
     network: NetworkInfo;
     refreshingNetwork: boolean;
     onRefreshNetwork: () => void;
@@ -55,6 +57,7 @@
     contentRevision,
     onRefreshFiles,
     server,
+    javas,
     network,
     refreshingNetwork,
     onRefreshNetwork,
@@ -100,8 +103,8 @@
     return copyProjectLink(e, () => installedPageUrl(item, kind), onToast);
   }
 
-  function resourceDraft({ id, name, ramGb, cpuLimit, jvmArgs }: ServerEntry): ServerResources {
-    return { id, name, ramGb, cpuLimit, jvmArgs: jvmArgs ?? '' };
+  function resourceDraft({ id, name, ramGb, cpuLimit, jvmArgs, javaPath }: ServerEntry): ServerResources {
+    return { id, name, ramGb, cpuLimit, jvmArgs: jvmArgs ?? '', javaPath: javaPath ?? '' };
   }
 
   let draft = $state<ServerResources | null>(null);
@@ -343,7 +346,7 @@
       }
       onRefreshServer(updated);
       if (!silent) {
-        onToast('Ресурсы сервера и лимиты CPU/RAM применены', 'ok');
+        onToast('Настройки сервера сохранены. Java применяется при следующем запуске.', 'ok');
       }
       return true;
     } catch (e) {
@@ -677,6 +680,20 @@
             <div class="slider-row">
               <input id="srvCpu" type="range" min="15" max="100" step="5" bind:value={draft.cpuLimit} />
             </div>
+          </div>
+
+          <div class="field">
+            <label for="srvJava">Java для сервера</label>
+            <select id="srvJava" class="inp" bind:value={draft.javaPath}>
+              <option value="">По умолчанию (команда ядра)</option>
+              {#if draft.javaPath && !javas.some(j => j.path === draft?.javaPath)}
+                <option value={draft.javaPath}>Недоступная Java: {draft.javaPath}</option>
+              {/if}
+              {#each javas as java (java.path)}
+                <option value={java.path}>Java {java.major} · {java.managed ? 'HostDeck' : 'Система'} · {java.path}</option>
+              {/each}
+            </select>
+            <p class="hint">Применяется при следующем запуске. Java можно скачать в настройках лаунчера. Выбирайте версию, совместимую с ядром и плагинами.</p>
           </div>
 
           <div class="field">

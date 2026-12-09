@@ -83,6 +83,21 @@
   let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
   let contentSearch = $state('');
   let installed = $state<InstalledMod[]>([]);
+  let sideChecking = $state(false);
+  let sideReports = $state<Record<string, { sha1: string | null; side: string; reason: string; warnings: string[] }>>({});
+  async function checkModSides() {
+    if (!instance || sideChecking) return;
+    const id = instance.id;
+    sideChecking = true;
+    try {
+      const result = await api.checkModSides(id);
+      if (instanceId !== id) return;
+      sideReports = Object.fromEntries(result.mods.map(m => [m.file, m]));
+      onToast(result.modrinthOnline ? 'Проверка завершена. Результаты не меняют синхронизацию: проверьте их и при необходимости выберите сторону вручную.' : 'Modrinth недоступен: показаны только локальные данные.', 'info');
+    } catch (e) { onToast(String(e), 'err'); }
+    finally { sideChecking = false; }
+  }
+
   let loadingContent = $state(false);
   let selectedFiles = $state<string[]>([]);
   let batchBusy = $state(false);
@@ -230,6 +245,7 @@
       const list = await api.listInstalledContent('instance', instId, pt);
       if (!current()) return;
       installed = list;
+      sideReports = {};
       selectedFiles = selectedFiles.filter((f) => list.some((i) => i.file === f));
     } catch {
       if (current()) installed = [];
@@ -510,6 +526,8 @@
     try {
       await api.setModSideOverride('instance', instance.id, file, side);
       installed = installed.map((m) => (m.file === file ? { ...m, sideOverride: side } : m));
+      const { [file]: _old, ...rest } = sideReports;
+      sideReports = rest;
     } catch (e) {
       onToast(String(e), 'err');
     }
@@ -804,6 +822,7 @@
           <span>Контент профиля ({filteredInstalled.length})</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             {#if contentTab === 'mod'}
+              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
               <button
                 type="button"
                 class="btn-secondary mini"
@@ -953,6 +972,13 @@
                   {/if}
                 </div>
                 <div class="sz">{item.file} • {(item.sizeBytes / 1024).toFixed(0)} KB{item.versionPinned ? ' · Версия закреплена' : ''}</div>
+                {#if contentTab === 'mod' && sideReports[item.file] && item.sha1 && sideReports[item.file].sha1 === item.sha1}
+                  {@const report = sideReports[item.file]}
+                  <div class="sz" style="white-space:normal;overflow-wrap:anywhere">
+                    Объявлено: {report.side === 'client' ? 'клиент' : report.side === 'server' ? 'сервер' : report.side === 'both' ? 'клиент и сервер' : 'неизвестно'} · {report.reason}
+                    {#each report.warnings as warning}<br /><span style="color:var(--accent-primary)">{warning}</span>{/each}
+                  </div>
+                {/if}
               </div>
 
               {#if contentTab === 'mod'}

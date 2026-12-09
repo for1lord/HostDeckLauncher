@@ -215,6 +215,8 @@ pub struct ServerEntry {
     pub cpu_limit_check: Option<CpuLimitCheck>,
     #[serde(default)]
     pub jvm_args: String,
+    #[serde(default)]
+    pub java_path: Option<String>,
 }
 
 /// Fields edited on the Overview tab. Neither the installed core nor Minecraft
@@ -228,6 +230,9 @@ pub struct ServerResources {
     pub cpu_limit: u32,
     #[serde(default)]
     pub jvm_args: String,
+    // None preserves the setting for older callers; an empty string resets it.
+    #[serde(default)]
+    pub java_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

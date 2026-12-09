@@ -224,6 +224,42 @@
     });
   }
 
+  // Deletion requires an unambiguous provider/project identity and a content hash.
+  function exactInstalled(hit: CatalogHit): InstalledMod[] {
+    return installedItems.filter(item => item.projectId === hit.projectId && installedProjectSource(item) === source);
+  }
+  let deleteArmed = $state('');
+  let deleteBusy = $state(false);
+  let deleteTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    void targetKind; void targetId; void projectType; void source;
+    deleteArmed = '';
+    clearTimeout(deleteTimer);
+  });
+  async function deleteProject(hit: CatalogHit, item: InstalledMod) {
+    if (!item.sha1 || !targetId || deleteBusy || target?.status !== 'stopped') return;
+    const key = `${targetKind}:${targetId}:${projectType}:${source}:${hit.projectId}:${item.file}:${item.sha1}`;
+    if (deleteArmed !== key) {
+      deleteArmed = key;
+      clearTimeout(deleteTimer);
+      deleteTimer = setTimeout(() => { deleteArmed = ''; }, 6000);
+      return;
+    }
+    deleteArmed = '';
+    clearTimeout(deleteTimer);
+    const args = { targetKind, targetId, projectType, file: item.file, hash: item.sha1, source, projectId: hit.projectId };
+    deleteBusy = true;
+    try {
+      await api.deleteCatalogFile(args);
+      if (targetKind === args.targetKind && targetId === args.targetId && projectType === args.projectType) {
+        installedItems = installedItems.filter(row => row.file !== args.file);
+      }
+      onContentInstalled(args.targetKind, args.targetId);
+      onToast(`Удалён файл ${args.file}`, 'ok');
+    } catch (e) { onToast(String(e), 'err'); }
+    finally { deleteBusy = false; }
+  }
+
   let needsCfKey = $derived(source === 'curseforge' && !hasCfKey);
 
   let selectedCategory = $state<CatalogCategory | null>(null);
@@ -437,6 +473,16 @@
     {pending?.state.kind === 'active' ? 'Загрузка...' : pending ? 'В очереди' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
   </button>
   <button type="button" class="project-action btn-secondary mini" disabled={Boolean(pending)} onclick={() => pickedProject = hit}>Версии</button>
+  {@const exact = exactInstalled(hit)}
+  {#if projectType !== 'modpack' && exact.length === 1 && exact[0].sha1}
+    {@const item = exact[0]}
+    {@const key = `${targetKind}:${targetId}:${projectType}:${source}:${hit.projectId}:${item.file}:${item.sha1}`}
+    <button type="button" class="delete-project" class:armed={deleteArmed === key}
+      aria-label={deleteArmed === key ? `Подтвердить удаление ${hit.title}` : `Удалить ${hit.title}`}
+      title={target?.status !== 'stopped' ? 'Сначала остановите профиль или сервер' : deleteArmed === key ? `Нажмите ещё раз, чтобы удалить ${item.file}` : `Удалить ${item.file}`}
+      disabled={deleteBusy || loadingInstalled || Boolean(pending) || target?.status !== 'stopped'}
+      onclick={() => deleteProject(hit, item)}>{@html ICONS.trash}</button>
+  {/if}
 {/snippet}
 
 <svelte:window onpointerdown={dismissMenus} onkeydown={dismissMenusOnEscape} />
@@ -681,6 +727,10 @@
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }
+  .delete-project { width: 30px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--bg-elevated); color: var(--text-secondary); cursor: pointer; }
+  .delete-project:hover, .delete-project.armed { color: #ff7474; border-color: #ff7474; }
+  .delete-project.armed { background: #ff747426; }
+  .delete-project:disabled { opacity: .45; cursor: not-allowed; }
   .catalog-menu-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
   .catalog-menu { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
   .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }

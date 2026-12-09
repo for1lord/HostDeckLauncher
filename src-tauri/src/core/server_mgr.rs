@@ -33,6 +33,21 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
+// Keep the core installer’s command unchanged; override only its Java executable.
+fn apply_server_java(command: &mut [String], java: Option<&str>) -> Result<(), String> {
+    let Some(java) = java.filter(|p| !p.trim().is_empty()) else { return Ok(()); };
+    let executable = command.first_mut().ok_or("Пустая команда запуска сервера")?;
+    let name = Path::new(&*executable).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !name.eq_ignore_ascii_case("java") && !name.eq_ignore_ascii_case("java.exe") && !name.eq_ignore_ascii_case("javaw.exe") {
+        return Err("Команда сервера запускается не через Java напрямую; выбранную Java нельзя применить безопасно".into());
+    }
+    if !Path::new(java).is_file() {
+        return Err(format!("Выбранная Java не найдена: {java}. Выберите другую Java в настройках сервера."));
+    }
+    *executable = java.to_owned();
+    Ok(())
+}
+
 pub struct RunningServer {
     pub child: Child,
     pub pid: u32,
@@ -225,6 +240,7 @@ impl ServerManager {
             cpu_limit_applied: None,
             cpu_limit_check: None,
             jvm_args: String::new(),
+            java_path: None,
         }
     }
 
@@ -489,6 +505,7 @@ impl ServerManager {
         let _ = app.emit("server-log-reset", sid);
 
         let mut cmd_parts = apply_ram_flags(&s.command, s.ram_gb);
+        apply_server_java(&mut cmd_parts, s.java_path.as_deref())?;
         if !cmd_parts.iter().any(|a| a == "-Dfile.encoding=UTF-8") {
             cmd_parts.insert(1.min(cmd_parts.len()), "-Dfile.encoding=UTF-8".into());
         }
@@ -693,6 +710,9 @@ impl ServerManager {
             server.name = resources.name;
             server.ram_gb = resources.ram_gb;
             server.jvm_args = resources.jvm_args;
+            if let Some(java) = resources.java_path {
+                server.java_path = if java.trim().is_empty() { None } else { Some(java) };
+            }
             if server.cpu_limit == resources.cpu_limit {
                 let updated = server.clone();
                 save_json_atomic(&dirs.servers_file, &*list)?;
@@ -2204,4 +2224,45 @@ pub fn spawn_companion_ipc_server(port: u16, ctx: DiagContext) {
             write_http_json(&mut st, "200 OK", body);
         }
     });
+}
+
+#[cfg(test)]
+mod server_java_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn override_changes_only_java_and_missing_path_fails() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let mut command = vec!["java".into(), "-Xmx4G".into(), "-jar".into(), "server.jar".into()];
+        apply_server_java(&mut command, Some(path)).unwrap();
+        assert_eq!(command, vec![path, "-Xmx4G", "-jar", "server.jar"]);
+        let mut default_command = vec!["java".to_owned(), "-jar".to_owned()];
+        apply_server_java(&mut default_command, None).unwrap();
+        assert_eq!(default_command[0], "java");
+        assert!(apply_server_java(&mut default_command, Some("nonexistent-java-test")).is_err());
+        let mut script = vec!["start.bat".to_owned()];
+        assert!(apply_server_java(&mut script, Some(path)).is_err());
+    }
+
+    #[test]
+    fn java_selection_is_per_server_persisted_and_resettable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let mgr = ServerManager::default();
+        let one = mgr.create_server(&dirs, "one".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        let two = mgr.create_server(&dirs, "two".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        let request = |java: Option<&str>| -> ServerResources {
+            let mut value = json!({"id":one.id,"name":"one","ramGb":2,"cpuLimit":80,"jvmArgs":""});
+            if let Some(path) = java { value["javaPath"] = json!(path); }
+            serde_json::from_value(value).unwrap()
+        };
+        mgr.update_resources(&dirs, request(Some("/example/java"))).unwrap();
+        mgr.update_resources(&dirs, request(None)).unwrap(); // legacy caller must not clear it
+        assert_eq!(ServerManager::load(&dirs).server(one.id).unwrap().java_path.as_deref(), Some("/example/java"));
+        assert_eq!(mgr.server(two.id).unwrap().java_path, None);
+        mgr.update_resources(&dirs, request(Some(""))).unwrap();
+        assert_eq!(mgr.server(one.id).unwrap().java_path, None);
+    }
 }
