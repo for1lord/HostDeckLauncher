@@ -216,7 +216,8 @@ export const api = {
     call<string | null>('pick_export_mrpack', { defaultName }, () => null),
   pickInstanceIcon: () => call<string | null>('pick_instance_icon', undefined, () => null),
   pickServerIcon: () => call<string | null>('pick_server_icon', undefined, () => null),
-  setServerIcon: (serverId: number, imagePath: string | null) => call<ServerEntry>('set_server_icon_cmd', { serverId, imagePath }),
+  readServerIconSource: (imagePath: string) => call<string>('read_server_icon_source_cmd', { imagePath }),
+  setServerIcon: (serverId: number, pngData: string | null) => call<ServerEntry>('set_server_icon_cmd', { serverId, pngData }),
 
   // Accounts & skins
   loginOffline: (username: string) => call<Account[]>('login_offline', { username }),
