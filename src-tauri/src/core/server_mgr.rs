@@ -784,6 +784,27 @@ impl ServerManager {
         Ok(list[idx].clone())
     }
 
+    pub fn set_quick_commands(&self, dirs: &AppDirs, sid: u32, commands: Vec<String>) -> Result<ServerEntry, String> {
+        if commands.len() > 30 { return Err("Можно сохранить не более 30 команд".into()); }
+        let mut clean = Vec::new();
+        for command in commands {
+            let command = command.trim();
+            if command.is_empty() || command.len() > 256 || command.chars().any(char::is_control) {
+                return Err("Команда должна быть непустой, не длиннее 256 байт и без управляющих символов".into());
+            }
+            if clean.iter().any(|c: &String| c == command) { return Err("Такая команда уже добавлена".into()); }
+            clean.push(command.to_owned());
+        }
+        let mut list = self.servers.lock().unwrap();
+        let idx = list.iter().position(|s| s.id == sid).ok_or("Сервер не найден")?;
+        let old = std::mem::replace(&mut list[idx].quick_commands, clean);
+        if let Err(error) = save_json_atomic(&dirs.servers_file, &*list) {
+            list[idx].quick_commands = old;
+            return Err(error);
+        }
+        Ok(list[idx].clone())
+    }
+
     pub fn update_resources(
         &self,
         dirs: &AppDirs,
@@ -2387,6 +2408,26 @@ mod server_icon_tests {
         assert_eq!(fs::read(server_icon).unwrap(), minecraft);
     }
 
+}
+
+#[cfg(test)]
+mod quick_command_tests {
+    use super::*;
+    #[test]
+    fn commands_are_persisted_per_server_and_invalid_input_does_not_replace_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let mgr = ServerManager::default();
+        let one = mgr.create_server(&dirs, "one".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        let two = mgr.create_server(&dirs, "two".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        mgr.set_quick_commands(&dirs, one.id, vec!["/my:command value".into()]).unwrap();
+        assert_eq!(ServerManager::load(&dirs).server(one.id).unwrap().quick_commands, vec!["/my:command value"]);
+        assert!(mgr.server(two.id).unwrap().quick_commands.is_empty());
+        assert!(mgr.set_quick_commands(&dirs, one.id, vec!["say hi\nstop".into()]).is_err());
+        assert_eq!(mgr.server(one.id).unwrap().quick_commands, vec!["/my:command value"]);
+        mgr.set_quick_commands(&dirs, one.id, vec![]).unwrap();
+        assert!(ServerManager::load(&dirs).server(one.id).unwrap().quick_commands.is_empty());
+    }
 }
 
 #[cfg(test)]
