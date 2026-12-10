@@ -68,7 +68,7 @@ const paperCommands = [
 ];
 export const hasPaperCommands = (core: string) => ['paper', 'purpur', 'paperclip'].includes(core.toLowerCase());
 
-export function consoleCompletions(text: string, caret: number, core: string) {
+export function consoleCompletions(text: string, caret: number, core: string, discovered: CommandWord[] = []) {
   const trimmed = text.trimStart();
   const start = text.length - trimmed.length + (trimmed.startsWith('/') ? 1 : 0);
   const empty = { items: [] as CommandWord[], from: caret, to: caret, usage: '', prefix: '' };
@@ -79,7 +79,9 @@ export function consoleCompletions(text: string, caret: number, core: string) {
   const tokens = text.slice(start, caret).split(/\s+/);
   const prefix = tokens.pop()!;
   const suffix = text.slice(caret).match(/^\S+/)?.[0] ?? '';
-  let choices = hasPaperCommands(core) ? paperCommands : commands;
+  const builtins = hasPaperCommands(core) ? paperCommands : commands;
+  const known = new Set(builtins.map(c => c.word.toLowerCase()));
+  let choices = [...builtins, ...discovered.filter(c => !known.has(c.word.toLowerCase()))];
   let usage = '';
   const path: string[] = [];
   for (const token of tokens) {

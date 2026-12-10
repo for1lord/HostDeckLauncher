@@ -2067,6 +2067,11 @@ fn stop_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_server_quick_commands_cmd(st: State<'_, AppState>, server_id: u32, commands: Vec<String>) -> Result<ServerEntry, String> {
+    st.server_mgr.set_quick_commands(&st.dirs, server_id, commands)
+}
+
+#[tauri::command]
 fn send_server_command_cmd(st: State<AppState>, server_id: u32, command: String) -> Result<(), String> {
     st.server_mgr.send_command(server_id, &command)
 }
@@ -2386,6 +2391,7 @@ pub fn run() {
             start_server_cmd,
             stop_server_cmd,
             send_server_command_cmd,
+            set_server_quick_commands_cmd,
             get_server_logs_cmd,
             backup_server_cmd,
             probe_server_port_cmd,

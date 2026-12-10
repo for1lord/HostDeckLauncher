@@ -1,13 +1,14 @@
 <script lang="ts">
   import type { RepairActions } from '../lib/missingMods';
   import { serverStatusLabel } from '../lib/serverStatus';
-  import { tick } from 'svelte';
+  import { tick, onDestroy } from 'svelte';
   import { api } from '../lib/api';
   import type { ServerEntry } from '../lib/types';
   import MissingModHelp from './MissingModHelp.svelte';
   import CrashBanner from './CrashBanner.svelte';
   import ServerCommandLine from './ServerCommandLine.svelte';
-  import { hasPaperCommands } from '../lib/serverCommands';
+  import { refreshServerHelp } from '../lib/serverHelp';
+  import type { CommandWord } from '../lib/serverCommands';
 
   interface Props {
     repairActions: RepairActions;
@@ -15,16 +16,61 @@
     core: string;
     logs: string;
     onClearLogs: () => void;
+    discovered: CommandWord[];
+    onDiscovered: (serverId: number, commands: CommandWord[]) => void;
+    onQuickChanged: (serverId: number, commands: string[]) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { repairActions, server, core, logs, onClearLogs, onToast }: Props = $props();
+  let { repairActions, server, core, logs, onClearLogs, onToast, discovered, onDiscovered, onQuickChanged }: Props = $props();
 
   let searchQuery = $state('');
   let levelFilter = $state<'all' | 'warn' | 'players'>('all');
   let autoScroll = $state(true);
   let bodyEl = $state<HTMLDivElement | null>(null);
   let commandLine: ServerCommandLine;
+
+  let quickInput = $state('');
+  let quickBusy = $state(false);
+  let helpBusy = $state(false);
+  let helpAbort: AbortController | null = null;
+  let disposed = false;
+  onDestroy(() => { disposed = true; helpAbort?.abort(); });
+  $effect(() => { if (server.status !== 'running') helpAbort?.abort(); });
+
+  async function updateHelp() {
+    if (helpBusy || server.status !== 'running') return;
+    const id = server.id;
+    const controller = new AbortController();
+    helpAbort = controller; helpBusy = true;
+    try {
+      const result = await refreshServerHelp(id, api.sendServerCommand, controller.signal);
+      if (disposed || controller.signal.aborted) return;
+      onDiscovered(id, result.commands);
+      onToast(`Обновлено команд: ${result.commands.length}${result.partial ? ' (не все страницы получены)' : ''}. Справка сервера может быть неполной.`, 'info');
+    } catch (e) { if (!disposed && !controller.signal.aborted) onToast(String(e), 'err'); }
+    finally { if (helpAbort === controller) { helpAbort = null; helpBusy = false; } }
+  }
+
+  async function saveQuick(commands: string[]) {
+    if (quickBusy) return false;
+    quickBusy = true;
+    const id = server.id;
+    try {
+      const updated = await api.setServerQuickCommands(id, commands);
+      onQuickChanged(id, updated.quickCommands ?? []);
+      return true;
+    } catch (e) { if (!disposed) onToast(String(e), 'err'); return false; }
+    finally { quickBusy = false; }
+  }
+  async function addQuick() {
+    const value = quickInput.trim();
+    if (!value || /[\x00-\x1f\x7f]/.test(value) || new TextEncoder().encode(value).length > 256) {
+      onToast('Введите команду без переносов строки, длиной до 256 байт', 'err'); return;
+    }
+    if ((server.quickCommands ?? []).includes(value)) { onToast('Такая команда уже добавлена', 'err'); return; }
+    if (await saveQuick([...(server.quickCommands ?? []), value])) quickInput = '';
+  }
 
   let rawLines = $derived(logs ? logs.split('\n') : []);
 
@@ -143,46 +189,22 @@
   </div>
 
   <div class="console-quick-row">
-    <span class="hint" style="font-weight:700">Быстрые команды:</span>
-    {#each [
-      ['list', 'Список игроков онлайн'],
-      ...(hasPaperCommands(core) ? [['tps', 'Проверить TPS сервера']] : []),
-      ['save-all', 'Сохранить мир на диск'],
-      ['time set day', 'Установить день'],
-      ['time set night', 'Установить ночь'],
-      ['weather clear', 'Ясная погода'],
-      ['gamerule keepInventory true', 'Сохранять инвентарь при смерти'],
-      ['whitelist list', 'Показать белый список'],
-    ] as [qcmd, qtip]}
-      <button
-        type="button"
-        class="btn-secondary mini"
-        style="height:26px;padding:0 8px;font-size:11px"
-        disabled={server.status !== 'running'}
-        data-tip={qtip}
-        onclick={() => sendCmd(qcmd)}
-      >
-        {qcmd}
-      </button>
+    <button type="button" class="btn-secondary mini" disabled={helpBusy || server.status !== 'running'} onclick={updateHelp}
+      data-tip="Запрашивает help и страницы справки; список может быть неполным">
+      {helpBusy ? 'Получение команд…' : 'Обновить список команд'}
+    </button>
+    {#each server.quickCommands ?? [] as command (command)}
+      <div class="quick-item">
+        <button type="button" class="btn-secondary mini" disabled={server.status !== 'running'}
+          data-tip="Вставить в консоль без отправки" onclick={() => commandLine.prefill(command)}>{command}</button>
+        <button type="button" class="quick-remove" disabled={quickBusy} aria-label={`Удалить быструю команду ${command}`}
+          onclick={() => saveQuick((server.quickCommands ?? []).filter(c => c !== command))}>×</button>
+      </div>
     {/each}
-
-    {#each [
-      ['op ', 'Выдать права оператора: введите ник'],
-      ['whitelist add ', 'Добавить игрока в белый список'],
-      ['kick ', 'Кикнуть игрока с сервера'],
-      ['say ', 'Отправить сообщение от имени сервера'],
-    ] as [pref, ptip]}
-      <button
-        type="button"
-        class="btn-secondary mini"
-        style="height:26px;padding:0 8px;font-size:11px;border-style:dashed"
-        data-tip={ptip}
-        disabled={server.status !== 'running'}
-        onclick={() => commandLine.prefill(pref)}
-      >
-        {pref.trim()} …
-      </button>
-    {/each}
+    <form class="quick-form" onsubmit={(e) => { e.preventDefault(); void addQuick(); }}>
+      <input class="inp" aria-label="Новая быстрая команда" placeholder="Команда" bind:value={quickInput} maxlength="256" />
+      <button type="submit" class="btn-secondary mini" disabled={quickBusy || !quickInput.trim()}>Добавить</button>
+    </form>
   </div>
 
   <div style="padding:8px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-surface)">
@@ -205,5 +227,13 @@
     {/if}
   </div>
 
-  <ServerCommandLine bind:this={commandLine} running={server.status === 'running'} {core} onSend={sendCmd} />
+  <ServerCommandLine bind:this={commandLine} running={server.status === 'running'} {core} {discovered} onSend={sendCmd} />
 </div>
+
+<style>
+  .quick-item { display:flex; align-items:center; max-width:100%; }
+  .quick-item > button:first-child { max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .quick-remove { border:0; background:none; color:var(--text-muted); cursor:pointer; padding:4px; }
+  .quick-form { display:flex; gap:5px; align-items:center; flex-wrap:wrap; }
+  .quick-form input { width:160px; height:26px; padding:3px 8px; font-size:11px; }
+</style>

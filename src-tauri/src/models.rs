@@ -221,6 +221,8 @@ pub struct ServerEntry {
     pub java_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quick_commands: Vec<String>,
 }
 
 /// Fields edited on the Overview tab. Neither the installed core nor Minecraft

@@ -176,6 +176,7 @@ export interface ServerEntry {
   uptimeSec: number;
   linkedInstanceId?: string | null;
   icon?: string | null;
+  quickCommands?: string[];
   command: string[];
   sw: Record<string, boolean>;
   backups: {

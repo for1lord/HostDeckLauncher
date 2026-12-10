@@ -125,6 +125,7 @@ test('hints follow the actual core, reset on server switch, and never send from 
     f.handlers.inspect_server_core_cmd = ({ serverId }) => serverId === 1
       ? { state: 'mismatch', core: { name: 'vanilla', mcVersion: '1.21.1' } } : { state: 'unknown' };
     f.defaults.send_server_command_cmd = null;
+    f.boot.servers[1].quickCommands = ['whitelist add '];
   }; });
   await openServers(page);
   await expect(page.locator('.stage-sub')).toContainText('Vanilla');
@@ -136,7 +137,7 @@ test('hints follow the actual core, reset on server switch, and never send from 
   await input.fill('/tp'); await expect(list.locator('code')).toHaveText(['tp', 'tps']);
   await input.fill('/tps'); await input.press('Enter'); await expect(input).toHaveValue('');
   expect(await sent(page)).toEqual([{ serverId: 2, command: 'tps' }]);
-  await button(page, 'whitelist add …').click();
+  await button(page, 'whitelist add ').click();
   await expect(input).toHaveValue('whitelist add '); await expect(input).toBeFocused();
   await expect(input).toHaveAccessibleDescription('whitelist add <ник>');
   await input.fill('gamerule keepInventory '); await expect(list.locator('code')).toHaveText(['true', 'false']);

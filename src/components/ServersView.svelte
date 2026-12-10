@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { RepairActions } from '../lib/missingMods';
+  import type { CommandWord } from '../lib/serverCommands';
   import { coreNames, serverStatusLabel } from '../lib/serverStatus';
   import { tick, untrack } from 'svelte';
   import { installedDescriptionRef } from '../lib/installedProject';
@@ -44,6 +45,9 @@
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
     onServerIconChanged: (serverId: number, icon: string | null) => void;
+    discoveredCommands: CommandWord[];
+    onDiscoveredCommands: (serverId: number, commands: CommandWord[]) => void;
+    onQuickCommandsChanged: (serverId: number, commands: string[]) => void;
     installingCore: boolean;
     creatingClient: boolean;
     onCreateClient: (serverId: number) => void;
@@ -71,6 +75,9 @@
     onClearLogs,
     onRefreshServer,
     onServerIconChanged,
+    discoveredCommands,
+    onDiscoveredCommands,
+    onQuickCommandsChanged,
     installingCore,
     creatingClient,
     onCreateClient,
@@ -466,7 +473,8 @@
     <NetworkView {server} {network} {wanOpen} {refreshingNetwork} {onRefreshNetwork} {onProbeUpdated} {onToast} />
   {:else if activeTab === 'console'}
     {#key server.id}
-      <ServerConsolePanel {repairActions} {server} core={actualCore?.name ?? server.core} {logs} {onClearLogs} {onToast} />
+      <ServerConsolePanel {repairActions} {server} core={actualCore?.name ?? server.core} {logs} {onClearLogs} {onToast}
+        discovered={discoveredCommands} onDiscovered={onDiscoveredCommands} onQuickChanged={onQuickCommandsChanged} />
     {/key}
   {:else if activeTab === 'properties'}
     <ServerPropertiesPanel

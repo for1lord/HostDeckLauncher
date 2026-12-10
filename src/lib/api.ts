@@ -580,6 +580,8 @@ export const api = {
     call<CompanionSyncResp>('sync_companion_server_cmd', { instanceId }),
   startServer: (serverId: number) => call<void>('start_server_cmd', { serverId }),
   stopServer: (serverId: number) => call<void>('stop_server_cmd', { serverId }),
+  setServerQuickCommands: (serverId: number, commands: string[]) =>
+    call<ServerEntry>('set_server_quick_commands_cmd', { serverId, commands }),
   sendServerCommand: (serverId: number, command: string) =>
     call<void>('send_server_command_cmd', { serverId, command }),
   getServerLogs: (serverId: number) => call<string>('get_server_logs_cmd', { serverId }, () => ''),
