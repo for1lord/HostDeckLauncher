@@ -2,15 +2,15 @@
   import { tick } from 'svelte';
   import { consoleCompletions, consoleText, type CommandWord } from '../lib/serverCommands';
 
-  interface Props { running: boolean; core: string; onSend: (command: string) => Promise<boolean> }
-  let { running, core, onSend }: Props = $props();
+  interface Props { running: boolean; core: string; discovered?: CommandWord[]; onSend: (command: string) => Promise<boolean> }
+  let { running, core, discovered = [], onSend }: Props = $props();
   const listId = 'server-command-options';
   let text = $state(''), caret = $state(0), selected = $state(0);
   let focused = $state(false), dismissed = $state(false), sending = $state(false);
   let input: HTMLInputElement;
   let list = $state<HTMLDivElement>();
   let history: string[] = [], historyIndex = -1, historyDraft = '';
-  let result = $derived(consoleCompletions(text, caret, core));
+  let result = $derived(consoleCompletions(text, caret, core, discovered));
   let open = $derived(running && focused && !dismissed && !!(result.items.length || result.usage));
   let active = $derived(Math.min(selected, result.items.length - 1));
 

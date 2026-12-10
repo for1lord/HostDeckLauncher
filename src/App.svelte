@@ -181,6 +181,7 @@
 
   let progress = $state<ProgressEvent | null>(null);
   let instanceLogs = $state<Record<string, string>>({});
+  let discoveredServerCommands = $state<Record<number, import('./lib/serverCommands').CommandWord[]>>({});
   let serverLogs = $state<Record<number, string>>({});
   let toasts = $state<Toast[]>([]);
   let lastUiError = $state<string | null>(null);
@@ -419,7 +420,7 @@
         instances = instances.map((x) => (x.id === id ? { ...x, status: 'stopped' } : x));
         addToast(`Minecraft завершился (код ${code ?? 0})`, code === 0 ? 'info' : 'err');
       },
-      onServerLogReset: id => { serverLogs[id] = ''; },
+      onServerLogReset: id => { serverLogs[id] = ''; const { [id]: _old, ...rest } = discoveredServerCommands; discoveredServerCommands = rest; },
       onServerLog: ({ id, line }) => {
         const prev = serverLogs[id] ?? '';
         const merged = (prev ? prev + '\n' : '') + line;
@@ -751,6 +752,9 @@
         }}
         onRefreshServer={refreshServer}
         onServerIconChanged={(id, icon) => { servers = servers.map(s => s.id === id ? { ...s, icon } : s); }}
+        discoveredCommands={activeServer ? discoveredServerCommands[activeServer.id] ?? [] : []}
+        onDiscoveredCommands={(id, commands) => { discoveredServerCommands = { ...discoveredServerCommands, [id]: commands }; }}
+        onQuickCommandsChanged={(id, commands) => { servers = servers.map(s => s.id === id ? { ...s, quickCommands: commands } : s); }}
         installingCore={activeServer !== null && installingCoreIds.includes(activeServer.id)}
         onInstallCore={installCore}
         creatingClient={activeServer !== null && creatingClientIds.includes(activeServer.id)}
