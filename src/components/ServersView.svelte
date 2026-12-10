@@ -345,6 +345,28 @@
   }
 
   let iconBusy = $state(false);
+  function minecraftIcon(source: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Не удалось открыть изображение'));
+      img.onload = () => {
+        try {
+          if (!img.naturalWidth || !img.naturalHeight || img.naturalWidth * img.naturalHeight > 40_000_000) {
+            throw new Error('Размер изображения слишком велик');
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 64;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Не удалось обработать изображение');
+          // Centre-crop to avoid distorting a non-square image.
+          const side = Math.min(img.naturalWidth, img.naturalHeight);
+          ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 64, 64);
+          resolve(canvas.toDataURL('image/png'));
+        } catch (e) { reject(e); }
+      };
+      img.src = source;
+    });
+  }
   async function changeServerIcon(clear = false) {
     if (!server || iconBusy) return;
     const id = server.id;
@@ -352,9 +374,10 @@
     try {
       const path = clear ? null : await api.pickServerIcon();
       if (!clear && !path) return;
-      const updated = await api.setServerIcon(id, path);
+      const png = path ? await minecraftIcon(await api.readServerIconSource(path)) : null;
+      const updated = await api.setServerIcon(id, png);
       onServerIconChanged(id, updated.icon ?? null);
-      onToast(clear ? 'Иконка сервера сброшена' : 'Иконка сервера обновлена', 'ok');
+      onToast(clear ? 'Иконка в HostDeck сброшена; иконка Minecraft сохранена' : 'Иконка обновлена. Для Minecraft перезапустите сервер и обновите список серверов.', 'ok');
     } catch (e) { onToast(String(e), 'err'); }
     finally { iconBusy = false; }
   }
@@ -686,7 +709,7 @@
           </div>
 
           <div class="field">
-            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px">Иконка сервера</div>
+            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px" data-tip="Изображение устанавливается также в Minecraft как server-icon.png (64×64, с обрезкой по центру). Прежний файл сохраняется в папке данных HostDeck/server-icon-backups. Для применения перезапустите сервер. Сброс убирает только иконку HostDeck.">Иконка сервера ⓘ</div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <div class="stage-emblem" style="width:42px;height:42px" aria-hidden="true">
                 {#if server.icon}<img src={server.icon} alt="" />{:else}S{server.id}{/if}

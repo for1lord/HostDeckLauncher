@@ -266,9 +266,13 @@ async fn pick_server_icon() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-fn set_server_icon_cmd(st: State<'_, AppState>, server_id: u32, image_path: Option<String>) -> Result<ServerEntry, String> {
-    let path = image_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
-    st.server_mgr.set_server_icon(&st.dirs, server_id, path.as_deref())
+fn read_server_icon_source_cmd(image_path: String) -> Result<String, String> {
+    ServerManager::read_server_icon_source(PathBuf::from(image_path).as_path())
+}
+
+#[tauri::command]
+fn set_server_icon_cmd(st: State<'_, AppState>, server_id: u32, png_data: Option<String>) -> Result<ServerEntry, String> {
+    st.server_mgr.set_server_icon(&st.dirs, server_id, png_data.as_deref())
 }
 
 // ---------------------------------------------------------------- Accounts & Skins
@@ -2310,6 +2314,7 @@ pub fn run() {
             pick_export_mrpack,
             pick_instance_icon,
             pick_server_icon,
+            read_server_icon_source_cmd,
             set_server_icon_cmd,
             login_offline,
             login_microsoft_webview,
