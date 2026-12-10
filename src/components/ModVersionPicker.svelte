@@ -55,7 +55,7 @@
   }
 </script>
 
-<button type="button" title={reason || 'Выбрать версию этого мода'} disabled={!!reason} onclick={open}>Версии</button>
+<button type="button" data-tip={reason || 'Выбрать версию этого мода'} disabled={!!reason} onclick={open}>Версии</button>
 {#if view && view.target.targetId === targetId && view.target.file === item.file && view.target.sha1 === item.sha1 && view.target.mcVersion === mcVersion && view.target.loader === loader}
   {@const v = view}
   <Modal label="Версия мода" onClose={close}>

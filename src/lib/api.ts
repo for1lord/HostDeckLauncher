@@ -215,6 +215,8 @@ export const api = {
   pickExportMrpack: (defaultName: string) =>
     call<string | null>('pick_export_mrpack', { defaultName }, () => null),
   pickInstanceIcon: () => call<string | null>('pick_instance_icon', undefined, () => null),
+  pickServerIcon: () => call<string | null>('pick_server_icon', undefined, () => null),
+  setServerIcon: (serverId: number, imagePath: string | null) => call<ServerEntry>('set_server_icon_cmd', { serverId, imagePath }),
 
   // Accounts & skins
   loginOffline: (username: string) => call<Account[]>('login_offline', { username }),
@@ -478,6 +480,9 @@ export const api = {
     call<void>('dismiss_pending_cf_files', { instanceId }),
 
   // Worlds
+  pickWorldIcon: () => call<string | null>('pick_world_icon', undefined, () => null),
+  setWorldIcon: (sourceKind: string, sourceId: string, folder: string, imagePath: string | null) =>
+    call<void>('set_world_icon_cmd', { sourceKind, sourceId, folder, imagePath }),
   listWorlds: (instanceId: string) => call<WorldInfo[]>('list_worlds_cmd', { instanceId }, () => []),
   listServerWorlds: (serverId: number) =>
     call<WorldInfo[]>('list_server_worlds_cmd', { serverId }, () => []),

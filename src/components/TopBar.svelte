@@ -54,7 +54,7 @@
 
   {#if isServerSection}
     {#if sidePanelCollapsed && activeServer}
-      <div class="mode-badge server-context" title={activeServer.name}>
+      <div class="mode-badge server-context" data-tip={activeServer.name}>
         <span style="color:var(--accent-primary)">S{activeServer.id}</span>
         <span>{activeServer.name}</span>
       </div>
@@ -71,7 +71,7 @@
   <div class="topbar-spacer"></div>
 
   {#if progress && !progress.done}
-    <div class="task-pill" title={progress.label}>
+    <div class="task-pill" data-tip={progress.label}>
       <span class="task-pill-txt">{progress.label}</span>
       <span class="task-pill-pct tnum">{Math.round(progress.pct)}%</span>
     </div>

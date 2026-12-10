@@ -755,7 +755,6 @@
                     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
                       <div style="min-width:0">
                         <div class="prop-label">{f.label}</div>
-                        <div class="prop-hint">{f.hint}</div>
                       </div>
                       <button
                         type="button"
@@ -799,7 +798,6 @@
                         oninput={(e) => setProp(f.key, (e.currentTarget as HTMLInputElement).value)}
                       />
                     </div>
-                    <div class="prop-hint" style="margin-top:4px">{f.hint}</div>
                   {:else if f.kind === 'select' && f.options}
                     {@const curVal = propsMap[f.key] ?? f.options[0][0]}
                     <div class="prop-label">{f.label}</div>
@@ -816,7 +814,6 @@
                         <option value={optVal}>{optLabel}</option>
                       {/each}
                     </select>
-                    <div class="prop-hint" style="margin-top:5px">{f.hint}</div>
                   {:else if f.kind === 'number'}
                     <div class="prop-label">{f.label}</div>
                     <input
@@ -828,7 +825,6 @@
                       value={propsMap[f.key] ?? '0'}
                       oninput={(e) => setProp(f.key, (e.currentTarget as HTMLInputElement).value)}
                     />
-                    <div class="prop-hint" style="margin-top:5px">{f.hint}</div>
                   {:else}
                     <div class="prop-label">{f.label}</div>
                     <input
@@ -839,7 +835,6 @@
                       value={propsMap[f.key] ?? ''}
                       oninput={(e) => setProp(f.key, (e.currentTarget as HTMLInputElement).value)}
                     />
-                    <div class="prop-hint" style="margin-top:5px">{f.hint}</div>
                   {/if}
                 </div>
               {/each}

@@ -69,12 +69,11 @@
   <div class="grid2">
     <div class="card">
       <header class="card-header">
-        <h3>Приглашение на «{server.name}»</h3>
+        <h3 data-tip="LAN подходит для локальной сети; для VPN друзьям понадобится тот же туннель.">Приглашение на «{server.name}»</h3>
         <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork}>
           {refreshingNetwork ? 'Обновление...' : 'Обновить сеть'}
         </button>
       </header>
-      <p class="hint">Адреса выбранного сервера. LAN подходит для локальной сети; для VPN друзьям понадобится тот же туннель.</p>
       {#each invites as item, index (item.address)}
         <div class="inst-item">
           <div style="min-width:0;flex:1">

@@ -57,12 +57,12 @@ test('compact cards count logical maps; a long server badge cannot split or disp
       const text = document.createRange(); text.selectNodeContents(date);
       const b = badge.getBoundingClientRect(), d = date.getBoundingClientRect(), c = el.getBoundingClientRect();
       return { lines: text.getClientRects().length, beside: d.left >= b.right && d.right <= c.right,
-        badgeClipped: badge.scrollWidth > badge.clientWidth, title: badge.title, height: c.height };
+        badgeClipped: badge.scrollWidth > badge.clientWidth, tip: badge.getAttribute('data-tip'), height: c.height };
     });
     expect(info.lines).toBe(1);
     expect(info.beside).toBe(true);
     expect(info.badgeClipped).toBe(true);
-    expect(info.title).toContain('Sodium Plus 2.2.11 (Сервер) — длинное название сборки');
+    expect(info.tip).toContain('Sodium Plus 2.2.11 (Сервер) — длинное название сборки');
     const clientHeight = (await client.boundingBox()).height;
     expect(info.height).toBeLessThanOrEqual(clientHeight + 35);
   }

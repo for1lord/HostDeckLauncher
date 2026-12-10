@@ -43,6 +43,7 @@
     logs: string;
     onClearLogs: () => void;
     onRefreshServer: (srv: ServerEntry) => void;
+    onServerIconChanged: (serverId: number, icon: string | null) => void;
     installingCore: boolean;
     creatingClient: boolean;
     onCreateClient: (serverId: number) => void;
@@ -69,6 +70,7 @@
     logs,
     onClearLogs,
     onRefreshServer,
+    onServerIconChanged,
     installingCore,
     creatingClient,
     onCreateClient,
@@ -335,6 +337,21 @@
     }
   }
 
+  let iconBusy = $state(false);
+  async function changeServerIcon(clear = false) {
+    if (!server || iconBusy) return;
+    const id = server.id;
+    iconBusy = true;
+    try {
+      const path = clear ? null : await api.pickServerIcon();
+      if (!clear && !path) return;
+      const updated = await api.setServerIcon(id, path);
+      onServerIconChanged(id, updated.icon ?? null);
+      onToast(clear ? 'Иконка сервера сброшена' : 'Иконка сервера обновлена', 'ok');
+    } catch (e) { onToast(String(e), 'err'); }
+    finally { iconBusy = false; }
+  }
+
   async function saveServer(silent = false): Promise<boolean> {
     if (!draft || !server) return false;
     saving = true;
@@ -497,7 +514,7 @@
               <div class="hint" style="padding:14px 0">Архивов бэкапов пока нет.</div>
             {:else}
               {#each server.backups.items as b (b.file)}
-                <div class="kv" title={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
+                <div class="kv" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
                   <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
                   <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
                 </div>
@@ -522,7 +539,7 @@
       <div class="card">
         <div class="stage-head">
           <div class="stage-head-left">
-            <div class="stage-emblem" aria-hidden="true">{@html ICONS.servers}</div>
+            <div class="stage-emblem" aria-hidden="true">{#if server.icon}<img src={server.icon} alt="" />{:else}{@html ICONS.servers}{/if}</div>
             <div style="min-width:0">
               <h2 class="stage-title">Состояние сервера</h2>
               <div class="stage-sub">
@@ -621,17 +638,18 @@
       <div class="card">
         <h3>Клиент для этого сервера</h3>
         <div class="companion-strip">
+          {#if installingCore || coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid' || inspectError || !coreStatus || needsLoaderPin}
           <div class="hint" style="flex:1 1 280px">
             {#if installingCore}Дождитесь окончания установки ядра.
             {:else if coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'}Проверьте файл запуска ядра перед созданием клиента.
             {:else if inspectError}Не удалось проверить ядро. Подробности — в разделе «Выбор ядра» ниже.
             {:else if !coreStatus}Проверка файла запуска…
             {:else if needsLoaderPin}Для клиента нужна точная версия загрузчика. Установите ядро сервера.
-            {:else if moddedClient}Отдельный профиль с версиями модов из папки этого сервера. Моды, которых нет на сервере, можно добавить в профиль вручную.
-            {:else}Отдельный профиль Vanilla той же версии Minecraft. Серверные плагины клиенту не нужны.
             {/if}
           </div>
+          {/if}
           <button type="button" class="btn-secondary" disabled={creatingClient || backingUp || catalogBlocked || needsLoaderPin || toggling || restarting}
+            data-tip={moddedClient ? 'Отдельный профиль с версиями модов из папки сервера. Остальные моды можно добавить вручную.' : 'Отдельный профиль Vanilla той же версии Minecraft. Серверные плагины клиенту не нужны.'}
             onclick={() => server && onCreateClient(server.id)}>
             {@html ICONS.sync}
             <span>{creatingClient ? 'Создание клиента…' : 'Создать клиент из сборки'}</span>
@@ -660,6 +678,19 @@
           </div>
 
           <div class="field">
+            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px">Иконка сервера</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <div class="stage-emblem" style="width:42px;height:42px" aria-hidden="true">
+                {#if server.icon}<img src={server.icon} alt="" />{:else}S{server.id}{/if}
+              </div>
+              <button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon()}>
+                {@html ICONS.image}<span>Выбрать изображение</span>
+              </button>
+              {#if server.icon}<button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon(true)}>Сбросить иконку</button>{/if}
+            </div>
+          </div>
+
+          <div class="field">
             <label for="srvRam">
               <span>Память JVM (Xmx)</span>
               <span class="val tnum">{draft.ramGb} GB</span>
@@ -682,7 +713,7 @@
             </div>
           </div>
 
-          <div class="field">
+          <div class="field" data-tip="Применяется при следующем запуске. Java можно скачать в настройках лаунчера. Выбирайте версию, совместимую с ядром и плагинами.">
             <label for="srvJava">Java для сервера</label>
             <select id="srvJava" class="inp" bind:value={draft.javaPath}>
               <option value="">По умолчанию (команда ядра)</option>
@@ -693,7 +724,6 @@
                 <option value={java.path}>Java {java.major} · {java.managed ? 'HostDeck' : 'Система'} · {java.path}</option>
               {/each}
             </select>
-            <p class="hint">Применяется при следующем запуске. Java можно скачать в настройках лаунчера. Выбирайте версию, совместимую с ядром и плагинами.</p>
           </div>
 
           <div class="field">

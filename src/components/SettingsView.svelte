@@ -161,8 +161,8 @@
 <div class="view-scroll settings-view">
   <div class="card" style="margin-bottom:12px">
     <h3>Обновление лаунчера</h3>
-    <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}. Новые стабильные релизы проверяются на GitHub при запуске.</p>
-    <button type="button" class="btn-secondary" disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease}>
+    <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}</p>
+    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease}>
       {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
     </button>
   </div>
@@ -175,7 +175,7 @@
         </button>
       </h3>
 
-      <div class="field">
+      <div class="field" data-tip="Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
           <label for="setCfKey" style="margin-bottom:0">
             API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
@@ -208,7 +208,7 @@
           required={keyRequired}
           bind:value={draft.curseforgeApiKey}
         />
-        <p class="hint" id="cfKeyHelp">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</p>
+        <span id="cfKeyHelp" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</span>
       </div>
 
       <div class="field" data-tip="Отпустите ползунок, чтобы применить масштаб. Стрелки меняют его с шагом 5%.">
@@ -258,15 +258,13 @@
       <div class="switch-row" data-tip="При наведении на неочевидные кнопки и опции показывает краткую подсказку; применяется сразу">
         <div>
           <div class="sw-label">Показывать подсказки при наведении</div>
-          <div class="sw-hint">Краткие пояснения для неочевидных параметров (вкл/выкл сразу)</div>
         </div>
         <button type="button" aria-label="Показывать подсказки при наведении" class="switch" class:on={draft.showTooltips} onclick={toggleTooltipsImmediate}></button>
       </div>
 
-      <div class="switch-row">
+      <div class="switch-row" data-tip="Перед запуском клиента возвращает файлы исходной версии. Не обновляет моды и не включает отключённые.">
         <div>
           <div class="sw-label">Восстанавливать недостающие моды сборки</div>
-          <div class="sw-hint">Перед запуском клиента возвращает файлы исходной версии. Не обновляет моды и не включает отключённые.</div>
         </div>
         <button type="button" aria-label="Восстанавливать недостающие моды сборки" aria-pressed={settings.repairClientPackMods}
           disabled={savingRepair} class="switch" class:on={settings.repairClientPackMods} onclick={toggleClientRepair}></button>
@@ -275,15 +273,13 @@
       <div class="switch-row" data-tip="Перед запуском клиента или сервера проверяет и обновляет установленные моды с Modrinth/CurseForge">
         <div>
           <div class="sw-label">Автообновление модов перед запуском</div>
-          <div class="sw-hint">Проверяет и скачивает свежие совместимые версии модов при старте игры или сервера</div>
         </div>
         <button type="button" aria-label="Автообновление модов перед запуском" class="switch" class:on={draft.autoUpdateMods} onclick={toggleAutoUpdateModsImmediate}></button>
       </div>
 
-      <div class="switch-row">
+      <div class="switch-row" data-tip="При закрытии окно прячется в системный трей. Встроенные серверы продолжат работать в фоне.">
         <div>
           <div class="sw-label">Сворачивать в трей при закрытии окна</div>
-          <div class="sw-hint">Встроенные серверы продолжат работать в фоне</div>
         </div>
         <button type="button" aria-label="Сворачивать в трей при закрытии" class="switch" class:on={draft.closeToTray} onclick={() => flip('closeToTray')}></button>
       </div>
@@ -291,7 +287,6 @@
       <div class="switch-row" data-tip="При нажатии на стандартную кнопку минимизации окно прячется в трей Windows">
         <div>
           <div class="sw-label">Убирать в трей при сворачивании окна</div>
-          <div class="sw-hint">Кнопка «_» свернёт лаунчер с панели задач в системный трей</div>
         </div>
         <button type="button" aria-label="Убирать в трей при сворачивании" class="switch" class:on={draft.minimizeToTray} onclick={() => flip('minimizeToTray')}></button>
       </div>
@@ -299,7 +294,6 @@
       <div class="switch-row" data-tip="Прячет окно на время игры и автоматически восстанавливает после закрытия Minecraft">
         <div>
           <div class="sw-label">Скрывать лаунчер при запуске Minecraft</div>
-          <div class="sw-hint">Окно вернётся автоматически после выхода из игры</div>
         </div>
         <button type="button" aria-label="Скрывать при запуске игры" class="switch" class:on={draft.hideOnGameLaunch} onclick={() => flip('hideOnGameLaunch')}></button>
       </div>
@@ -311,17 +305,14 @@
       <div class="kv">
         <span>Директория данных</span>
         <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
-          <span style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={dataDir}>{dataDir}</span>
+          <span style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-tip={dataDir}>{dataDir}</span>
           <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:10.5px" onclick={openDataFolder}>Открыть</button>
         </span>
       </div>
     </form>
 
     <div class="card">
-      <h3>Менеджер Java (Adoptium Temurin)</h3>
-      <p class="hint" style="margin-bottom:12px">
-        Автоподбор по версии игры (Java 8 для 1.16 и ниже, Java 17 для 1.17–1.20.4, Java 21 для 1.20.5+). Можно скачать нужную версию в один клик.
-      </p>
+      <h3 data-tip="Java 8 для 1.16 и ниже, Java 17 для 1.17–1.20.4, Java 21 для 1.20.5+. Выбор зависит также от модов и плагинов.">Менеджер Java (Adoptium Temurin)</h3>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
         {#each [8, 17, 21, 25] as mj}
@@ -352,7 +343,7 @@
                 {j.label}
                 <span style="color:var(--accent-primary);font-size:10px;margin-left:6px">Java {j.major}</span>
               </div>
-              <div class="sz" title={j.path}>{j.path}</div>
+              <div class="sz" data-tip={j.path}>{j.path}</div>
             </div>
             <span class="badge" class:on={j.managed} class:off={!j.managed} style="margin-left:auto">
               {j.managed ? 'HostDeck' : 'Система'}

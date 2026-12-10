@@ -19,12 +19,12 @@
 <div class="results-bar">
   {#if pages > 1}
     <nav aria-label="Страницы каталога" class="pages">
-      <button type="button" aria-label="Назад" title="Предыдущая страница" disabled={page === 1} onclick={() => onPage(page - 1)}>{@html ICONS.chevLeft}</button>
+      <button type="button" aria-label="Назад" data-tip="Предыдущая страница" disabled={page === 1} onclick={() => onPage(page - 1)}>{@html ICONS.chevLeft}</button>
       {#each numbers as n, i (n)}
         {#if i && n > numbers[i - 1] + 1}<span aria-hidden="true">…</span>{/if}
         <button type="button" class="tnum" aria-label={`Страница ${n}`} aria-current={n === page ? 'page' : undefined} onclick={() => onPage(n)}>{n}</button>
       {/each}
-      <button type="button" aria-label="Вперёд" title="Следующая страница" disabled={page === pages} onclick={() => onPage(page + 1)}>{@html ICONS.chevRight}</button>
+      <button type="button" aria-label="Вперёд" data-tip="Следующая страница" disabled={page === pages} onclick={() => onPage(page + 1)}>{@html ICONS.chevRight}</button>
     </nav>
   {/if}
 

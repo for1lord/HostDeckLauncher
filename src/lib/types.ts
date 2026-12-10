@@ -110,6 +110,7 @@ export interface WorldInfo {
   lastPlayed?: number | null;
   sizeMb: number;
   iconBase64?: string | null;
+  customIcon?: boolean;
   path?: string;
   sourceKind?: 'instance' | 'server' | string;
   sourceId?: string;
@@ -174,6 +175,7 @@ export interface ServerEntry {
   pingMs?: number | null;
   uptimeSec: number;
   linkedInstanceId?: string | null;
+  icon?: string | null;
   command: string[];
   sw: Record<string, boolean>;
   backups: {

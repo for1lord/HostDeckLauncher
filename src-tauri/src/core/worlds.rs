@@ -279,6 +279,7 @@ fn inspect_world_dir(
         size_mb: size_mb(bytes),
         dimensions,
         icon_base64,
+        custom_icon: false,
         path: wp.map(|p| p.to_string_lossy().into_owned()),
         source_kind: source_kind.to_owned(),
         source_id: source_id.to_owned(),

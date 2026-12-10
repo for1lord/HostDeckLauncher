@@ -217,7 +217,7 @@
       <form onsubmit={addOffline} style="display:flex;gap:8px;align-items:end">
         <div class="field" style="flex:1;margin-bottom:0" data-tip="Локальный ник с постоянным UUIDv3 для LAN-игры и серверов без online-mode">
           <label for="offNick">Оффлайн-профиль (без лицензии / локальный LAN)</label>
-          <input id="offNick" class="inp" placeholder="StevePlayer" required maxlength="16" pattern="[A-Za-z0-9_]+" title="1–16 латинских букв, цифр или _" bind:value={offlineNick} />
+          <input id="offNick" class="inp" placeholder="StevePlayer" required maxlength="16" pattern="[A-Za-z0-9_]+" data-tip="1–16 латинских букв, цифр или _" bind:value={offlineNick} />
         </div>
         <button type="submit" class="btn-secondary">Создать</button>
       </form>

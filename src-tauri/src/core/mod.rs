@@ -26,3 +26,4 @@ pub(crate) mod update_checksum;
 pub(crate) mod update_gate;
 pub(crate) mod portable_update;
 pub mod worlds;
+pub(crate) mod world_icons;

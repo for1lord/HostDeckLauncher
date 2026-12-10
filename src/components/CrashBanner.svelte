@@ -117,7 +117,7 @@
           class="btn-secondary mini mono"
           style="border-color:var(--semantic-success);color:var(--semantic-success)"
           onclick={copyUrl}
-          title="Нажмите, чтобы скопировать ссылку"
+          data-tip="Нажмите, чтобы скопировать ссылку"
         >
           {@html ICONS.copy}
           <span>{mclogsUrl}</span>

@@ -855,7 +855,7 @@
                 <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads}>
                   {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
-                <button type="button" class="btn-secondary mini" onclick={dismissPending} title="Скрыть">×</button>
+                <button type="button" class="btn-secondary mini" onclick={dismissPending} aria-label="Скрыть" data-tip="Скрыть">×</button>
               </div>
             </div>
             <p class="hint" style="margin:0 0 6px">Откройте страницу файла и нажмите Download. Если сайт не открывается во встроенном окне, используйте браузер и затем «Проверить».</p>
@@ -1175,14 +1175,11 @@
             {/if}
           </div>
 
-          <div class="switch-row" style="margin-top:14px">
+          <div class="switch-row" style="margin-top:14px" data-tip={draft.loader === 'fabric' || draft.loader === 'quilt'
+            ? 'Мод Fabric/Quilt: статус локального сервера по 127.0.0.1'
+            : 'Java-агент: работает без модов на любом загрузчике'}>
             <div>
               <div class="sw-label">Встроенный мониторинг HostDeck</div>
-              <div class="sw-hint">
-                {draft.loader === 'fabric' || draft.loader === 'quilt'
-                  ? 'Мод Fabric/Quilt: статус локального сервера по 127.0.0.1'
-                  : 'Java-агент: работает без модов на любом загрузчике'}
-              </div>
             </div>
             <button
               type="button"

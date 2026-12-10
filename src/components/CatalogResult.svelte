@@ -20,7 +20,7 @@
 </script>
 
 <article class="mod-card" class:row={layout === 'list'} aria-label={hit.title}>
-  <button type="button" class="mod-ico-letter" aria-label={`Открыть описание: ${hit.title}`} title={`Описание: ${hit.title}`}
+  <button type="button" class="mod-ico-letter" aria-label={`Открыть описание: ${hit.title}`} data-tip={`Описание: ${hit.title}`}
     onclick={(e) => onOpen(e.currentTarget)}>
     {#if hit.iconUrl}
       {#key hit.iconUrl}
@@ -33,17 +33,17 @@
     <h3 class="mod-title"><button type="button" class="project-name" data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={onCopy} onclick={(e) => onOpen(e.currentTarget)}>{hit.title}</button></h3>
     <div class="byline">
       {#if hit.author}<span>{hit.author}</span>{/if}
-      <span class="downloads" title={`Загрузки: ${hit.downloads.toLocaleString('ru-RU')}`}>
+      <span class="downloads" data-tip={`Загрузки: ${hit.downloads.toLocaleString('ru-RU')}`}>
         {@html ICONS.download} {count.format(hit.downloads)}
       </span>
-      {#if environment}<span title={`client: ${hit.clientSide} · server: ${hit.serverSide}`}>{environment}</span>{/if}
+      {#if environment}<span data-tip={`client: ${hit.clientSide} · server: ${hit.serverSide}`}>{environment}</span>{/if}
     </div>
   </header>
   {#if hit.description}<p class="mod-desc">{hit.description}</p>{/if}
   {#if tags.length}
     <div class="tags">
       {#each tags.slice(0, 5) as tag}<span>{tag}</span>{/each}
-      {#if tags.length > 5}<span title={tags.slice(5).join(' · ')}>+{tags.length - 5}</span>{/if}
+      {#if tags.length > 5}<span data-tip={tags.slice(5).join(' · ')}>+{tags.length - 5}</span>{/if}
     </div>
   {/if}
   <div class="actions">{@render children()}</div>

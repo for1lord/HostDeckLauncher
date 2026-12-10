@@ -139,6 +139,8 @@ pub struct WorldInfo {
     pub last_played: Option<i64>,
     pub size_mb: f64,
     pub icon_base64: Option<String>,
+    #[serde(default)]
+    pub custom_icon: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default)]
@@ -217,6 +219,8 @@ pub struct ServerEntry {
     pub jvm_args: String,
     #[serde(default)]
     pub java_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Fields edited on the Overview tab. Neither the installed core nor Minecraft
