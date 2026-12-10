@@ -81,6 +81,22 @@
     return allWorlds;
   });
 
+  let iconBusy = $state<string | null>(null);
+  async function changeIcon(world: WorldInfo, reset = false) {
+    if (iconBusy || !world.sourceKind || !world.sourceId) return;
+    const key = worldKey(world);
+    const kind = world.sourceKind, id = world.sourceId, folder = world.folder;
+    iconBusy = key;
+    try {
+      const path = reset ? null : await api.pickWorldIcon();
+      if (!reset && !path) return;
+      await api.setWorldIcon(kind, id, folder, path);
+      await reload();
+      onToast(reset ? 'Иконка мира сброшена' : 'Иконка мира обновлена', 'ok');
+    } catch (error) { onToast(String(error), 'err'); }
+    finally { iconBusy = null; }
+  }
+
   async function copySeed(text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -94,10 +110,7 @@
 <div class="view-scroll">
   <div class="card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
     <div>
-      <h3 style="margin-bottom:4px">Менеджер миров (одиночные saves и миры серверов)</h3>
-      <p class="hint">
-        Отображаются все сохранения клиентских профилей и миры встроенных серверов (чтение NBT level.dat).
-      </p>
+      <h3 data-tip="Отображаются сохранения клиентских профилей и миры встроенных серверов (чтение NBT level.dat).">Менеджер миров (одиночные saves и миры серверов)</h3>
     </div>
 
     <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
@@ -139,24 +152,25 @@
         {@const source = isServer ? `Сервер: ${w.sourceName || '#' + w.sourceId}` : `Клиент: ${w.sourceName || w.sourceId}`}
         <article class="mod-card" aria-label={w.name}>
           <div class="world-byline">
-            <span class="badge source-badge" class:on={isServer} class:off={!isServer} title={source}>{source}</span>
+            <span class="badge source-badge" class:on={isServer} class:off={!isServer} data-tip={source}>{source}</span>
             {#if w.lastPlayed}
               <span class="hint mono world-date">{new Date(w.lastPlayed).toLocaleDateString()}</span>
             {/if}
           </div>
 
           <div class="mod-top">
-            {#if w.iconBase64}
-              <img
-                class="mod-ico"
-                src={w.iconBase64.startsWith('data:') ? w.iconBase64 : `data:image/png;base64,${w.iconBase64}`}
-                alt={w.name}
-              />
-            {:else}
-              <div class="mod-ico-letter">{w.name.slice(0, 1).toUpperCase()}</div>
-            {/if}
+            <button type="button" class="mod-ico-letter world-icon" aria-label={`Выбрать иконку мира ${w.name}`}
+              data-tip="Выбрать иконку мира" disabled={iconBusy !== null || !w.sourceKind || !w.sourceId}
+              onclick={() => changeIcon(w)}>
+              {#if w.iconBase64}
+                <img class="mod-ico" src={w.iconBase64.startsWith('data:') ? w.iconBase64 : `data:image/png;base64,${w.iconBase64}`} alt="" />
+              {:else}
+                {w.name.slice(0, 1).toUpperCase()}
+              {/if}
+            </button>
             <div style="min-width:0">
               <div class="mod-title">{w.name}</div>
+              {#if w.customIcon}<button type="button" class="reset-icon" disabled={iconBusy !== null} onclick={() => changeIcon(w, true)}>Сбросить иконку</button>{/if}
               <div class="mod-meta">
                 <span>{w.gameMode}{w.hardcore ? ' (Хардкор)' : ''}</span>
                 <span class="tnum">{w.sizeMb.toFixed(1)} MB</span>
@@ -227,6 +241,11 @@
   @media (max-height: 480px) {
     .world-grid { flex: none; overflow: visible; }
   }
+  .world-icon { padding: 0; overflow: hidden; cursor: pointer; }
+  .world-icon:hover { border-color: var(--accent-primary); }
+  .world-icon:disabled { cursor: wait; opacity: .6; }
+  .reset-icon { padding: 0; border: 0; background: none; color: var(--text-secondary); cursor: pointer; font-size: 10px; }
+  .reset-icon:hover { color: var(--accent-primary); }
   .world-byline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
   .source-badge { display: block; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
   .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 10px; }

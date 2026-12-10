@@ -468,7 +468,7 @@
   {@const installed = isHitInstalled(hit)}
   {@const pending = downloads.pending(source, hit.projectId, targetKey, projectType === 'modpack' ? hit.slug : undefined)}
   <button type="button" class="project-action {installed ? 'btn-secondary installed' : 'btn-primary'}"
-    disabled={Boolean(pending) || loadingInstalled || installed || Boolean(installHint)} title={installHint || undefined} onclick={() => quickInstall(hit)}>
+    disabled={Boolean(pending) || loadingInstalled || installed || Boolean(installHint)} data-tip={installHint || undefined} onclick={() => quickInstall(hit)}>
     {@html ICONS.download}
     {pending?.state.kind === 'active' ? 'Загрузка...' : pending ? 'В очереди' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
   </button>
@@ -479,7 +479,7 @@
     {@const key = `${targetKind}:${targetId}:${projectType}:${source}:${hit.projectId}:${item.file}:${item.sha1}`}
     <button type="button" class="delete-project" class:armed={deleteArmed === key}
       aria-label={deleteArmed === key ? `Подтвердить удаление ${hit.title}` : `Удалить ${hit.title}`}
-      title={target?.status !== 'stopped' ? 'Сначала остановите профиль или сервер' : deleteArmed === key ? `Нажмите ещё раз, чтобы удалить ${item.file}` : `Удалить ${item.file}`}
+      data-tip={target?.status !== 'stopped' ? 'Сначала остановите профиль или сервер' : deleteArmed === key ? `Нажмите ещё раз, чтобы удалить ${item.file}` : `Удалить ${item.file}`}
       disabled={deleteBusy || loadingInstalled || Boolean(pending) || target?.status !== 'stopped'}
       onclick={() => deleteProject(hit, item)}>{@html ICONS.trash}</button>
   {/if}
@@ -558,7 +558,7 @@
       </details>
       {#if desktop && !needsCfKey}
         <details class="catalog-menu category-menu" bind:this={categoryMenu} aria-label="Категории каталога">
-          <summary class="btn-secondary menu-summary" title={selectedCategory ? categoryTitle(selectedCategory.name) : 'Все категории'}><span>Категории{selectedCategory ? `: ${categoryTitle(selectedCategory.name)}` : ''}</span><span aria-hidden="true">▾</span></summary>
+          <summary class="btn-secondary menu-summary" data-tip={selectedCategory ? categoryTitle(selectedCategory.name) : 'Все категории'}><span>Категории{selectedCategory ? `: ${categoryTitle(selectedCategory.name)}` : ''}</span><span aria-hidden="true">▾</span></summary>
           <section class="catalog-menu-content category-content" aria-label="Выбор категории">{@render categoryPicker()}</section>
         </details>
       {/if}
@@ -609,18 +609,10 @@
     </div>
 
     <aside class="card" style="display:flex;flex-direction:column;gap:10px">
-      {#if projectType === 'modpack'}<h3>Установка сборки</h3>{/if}
-
       {#if projectType === 'modpack'}
-        <p class="hint">
-          {#if source === 'curseforge'}
-            Сборка скачивается архивом CurseForge (<b>manifest.json</b>), создаёт новый профиль, распаковывает
-            <b>overrides</b> и автоматически докачивает все моды из манифеста по API-ключу.
-          {:else}
-            Сборка скачивается файлом <b>.mrpack</b> и создаёт новый профиль: версия Minecraft, загрузчик,
-            моды и конфиги берутся из сборки. Скачанные сборки появляются в разделе «Профили».
-          {/if}
-        </p>
+        <h3 data-tip={source === 'curseforge'
+          ? 'Сборка скачивается архивом CurseForge, создаёт новый профиль и докачивает моды из манифеста по API-ключу.'
+          : 'Сборка скачивается как .mrpack и создаёт новый профиль с версией Minecraft, загрузчиком, модами и конфигами.'}>Установка сборки</h3>
       {:else if repair}
         <p><b>Сервер S{repair.target.id} · {target?.name ?? repair.target.name}</b></p>
         <p class="hint">{installHint || `${repair.target.loader} · Minecraft ${repair.target.mcVersion} · папка mods`}</p>
@@ -645,7 +637,7 @@
         </div>
 
         <div class="field">
-          <select id="catTarget" class="inp" aria-label="Профиль или сервер для установки" value={targetId} disabled={!target} title={installHint || target?.name}
+          <select id="catTarget" class="inp" aria-label="Профиль или сервер для установки" value={targetId} disabled={!target} data-tip={installHint || target?.name}
             onchange={(e) => selectTarget(targetKind, e.currentTarget.value)}>
             {#if !target}
               <option value="">{targetKind === 'server' ? 'Нет серверов' : 'Нет профилей'}</option>
@@ -702,7 +694,7 @@
                 class="btn-primary"
                 style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
                 disabled={Boolean(downloads.pending(source, pickedProject.projectId, targetKey, projectType === 'modpack' ? pickedProject.slug : undefined)) || Boolean(installHint)}
-                title={installHint || undefined}
+                data-tip={installHint || undefined}
                 onclick={() => pickedProject && quickInstall(pickedProject, v)}
               >
                 Выбрать

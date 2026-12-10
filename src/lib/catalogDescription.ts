@@ -26,6 +26,12 @@ export function descriptionContent(source: CatalogSource, body: string, openLink
     ALLOWED_URI_REGEXP: /^https?:\/\//i,
   });
   if (!fragment) return null;
+  // Provider-supplied native titles would bypass the launcher tooltip setting.
+  for (const node of fragment.querySelectorAll('[title]')) {
+    const title = node.getAttribute('title');
+    node.removeAttribute('title');
+    if (title) node.setAttribute('data-tip', title);
+  }
   for (const img of fragment.querySelectorAll('img')) {
     const src = webUrl(img.getAttribute('src'), true);
     if (!src) { img.replaceWith(img.alt); continue; }
@@ -40,7 +46,7 @@ export function descriptionContent(source: CatalogSource, body: string, openLink
     // Don't let a normal, modified or middle click navigate the app WebView.
     const button = document.createElement('button');
     button.type = 'button';
-    button.title = `Открыть в браузере: ${url}`;
+    button.dataset.tip = `Открыть в браузере: ${url}`;
     button.append(...a.childNodes);
     button.addEventListener('click', () => openLink(url));
     a.replaceWith(button);

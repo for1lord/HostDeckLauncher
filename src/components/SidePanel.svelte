@@ -72,7 +72,7 @@
               type="button"
               class="side-item"
               class:active={selectedInstanceId === inst.id}
-              title={`${inst.name} (${inst.mcVersion} • ${inst.loader})`}
+              data-tip={`${inst.name} (${inst.mcVersion} • ${inst.loader})`}
               onclick={() => onSelectInstance(inst.id)}
             >
               <div class="side-item-ico">
@@ -91,7 +91,7 @@
                   class="dot"
                   class:on={inst.status === 'running'}
                   class:warn={inst.status === 'preparing'}
-                  title={inst.status === 'running' ? 'Запущен' : 'Остановлен'}
+                  data-tip={inst.status === 'running' ? 'Запущен' : 'Остановлен'}
                 ></span>
               {/if}
             </button>
@@ -114,11 +114,11 @@
               class:active={selectedServerId === srv.id}
               aria-label={collapsed ? `${srv.name} (S${srv.id})` : undefined}
               aria-pressed={selectedServerId === srv.id}
-              title={`${srv.name} (${srv.core} ${srv.mcVersion} :${srv.port}) · ${serverStatusLabel[srv.status]}`}
+              data-tip={`${srv.name} (${srv.core} ${srv.mcVersion} :${srv.port}) · ${serverStatusLabel[srv.status]}`}
               onclick={() => onSelectServer(srv.id)}
             >
               <div class="side-item-ico server-icon">
-                S{srv.id}
+                {#if srv.icon}<img src={srv.icon} alt="" />{:else}S{srv.id}{/if}
                 <span class="dot" aria-hidden="true" class:on={srv.status === 'running'} class:warn={srv.status === 'starting' || srv.status === 'stopping'}></span>
               </div>
               {#if !collapsed}

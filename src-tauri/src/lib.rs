@@ -256,6 +256,21 @@ async fn pick_instance_icon() -> Result<Option<String>, String> {
     Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
 }
 
+#[tauri::command]
+async fn pick_server_icon() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Выберите иконку сервера (до 512 KB)")
+        .add_filter("Изображения", &["png", "jpg", "jpeg", "webp", "gif"])
+        .pick_file().await;
+    Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+fn set_server_icon_cmd(st: State<'_, AppState>, server_id: u32, image_path: Option<String>) -> Result<ServerEntry, String> {
+    let path = image_path.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
+    st.server_mgr.set_server_icon(&st.dirs, server_id, path.as_deref())
+}
+
 // ---------------------------------------------------------------- Accounts & Skins
 #[tauri::command]
 fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, String> {
@@ -1650,7 +1665,9 @@ fn list_worlds_cmd(st: State<AppState>, instance_id: String) -> Vec<WorldInfo> {
         .find(|i| i.id == instance_id)
         .map(|i| i.name.clone())
         .unwrap_or_else(|| instance_id.clone());
-    list_instance_worlds(&st.dirs.instance_mc_dir(&instance_id), &instance_id, &inst_name)
+    let mut worlds = list_instance_worlds(&st.dirs.instance_mc_dir(&instance_id), &instance_id, &inst_name);
+    core::world_icons::apply_icons(&st.dirs, &mut worlds);
+    worlds
 }
 
 #[tauri::command]
@@ -1664,7 +1681,9 @@ fn list_server_worlds_cmd(st: State<AppState>, server_id: u32) -> Vec<WorldInfo>
         .find(|s| s.id == server_id)
         .map(|s| s.name.clone())
         .unwrap_or_else(|| format!("Сервер #{server_id}"));
-    list_server_worlds(&st.dirs.server_dir(server_id), server_id, &srv_name)
+    let mut worlds = list_server_worlds(&st.dirs.server_dir(server_id), server_id, &srv_name);
+    core::world_icons::apply_icons(&st.dirs, &mut worlds);
+    worlds
 }
 
 #[tauri::command]
@@ -1694,10 +1713,42 @@ async fn list_all_worlds_cmd(st: State<'_, AppState>) -> Result<Vec<WorldInfo>, 
         for (sid, name) in srv_pairs {
             out.extend(list_server_worlds(&dirs.server_dir(sid), sid, &name));
         }
+        core::world_icons::apply_icons(&dirs, &mut out);
         out
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_world_icon() -> Result<Option<String>, String> {
+    let picked = rfd::AsyncFileDialog::new().set_title("Выберите иконку мира (до 512 КБ)")
+        .add_filter("Изображения", &["png", "jpg", "jpeg", "webp", "gif"]).pick_file().await;
+    Ok(picked.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn set_world_icon_cmd(st: State<'_, AppState>, source_kind: String, source_id: String, folder: String, image_path: Option<String>) -> Result<(), String> {
+    let dirs = st.dirs.clone();
+    let world_root = match source_kind.as_str() {
+        "instance" => {
+            if !st.instances.lock().unwrap().iter().any(|i| i.id == source_id) { return Err("Профиль не найден".into()); }
+            dirs.instance_mc_dir(&source_id)
+        }
+        "server" => {
+            let id: u32 = source_id.parse().map_err(|_| "Неверный ID сервера")?;
+            if source_id != id.to_string() || !st.server_mgr.servers.lock().unwrap().iter().any(|s| s.id == id) { return Err("Сервер не найден".into()); }
+            dirs.server_dir(id)
+        }
+        _ => return Err("Неверный источник мира".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let worlds = if source_kind == "instance" { list_instance_worlds(&world_root, &source_id, "") }
+            else { list_server_worlds(&world_root, source_id.parse().map_err(|_| "Неверный ID сервера")?, "") };
+        if !worlds.iter().any(|w| w.folder == folder) { return Err("Мир больше не найден. Обновите список.".into()); }
+        let path = image_path.as_deref().filter(|s| !s.is_empty()).map(std::path::Path::new);
+        core::world_icons::set_icon(&dirs, &source_kind, &source_id, &folder, path)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2253,6 +2304,8 @@ pub fn run() {
             pick_import_archive,
             pick_export_mrpack,
             pick_instance_icon,
+            pick_server_icon,
+            set_server_icon_cmd,
             login_offline,
             login_microsoft_webview,
             start_ms_device_code,
@@ -2313,6 +2366,8 @@ pub fn run() {
             list_worlds_cmd,
             list_server_worlds_cmd,
             list_all_worlds_cmd,
+            pick_world_icon,
+            set_world_icon_cmd,
             backup_world_cmd,
             backup_server_world_cmd,
             preview_world_transfer_cmd,

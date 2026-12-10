@@ -241,6 +241,7 @@ impl ServerManager {
             cpu_limit_check: None,
             jvm_args: String::new(),
             java_path: None,
+            icon: None,
         }
     }
 
@@ -694,6 +695,32 @@ impl ServerManager {
         for sid in sids {
             let _ = self.stop_server(dirs, sid);
         }
+    }
+
+    /// Launcher-only avatar; never modify Minecraft's server-icon.png.
+    pub fn set_server_icon(&self, dirs: &AppDirs, sid: u32, source: Option<&Path>) -> Result<ServerEntry, String> {
+        let icon = match source {
+            None => None,
+            Some(path) => {
+                const LIMIT: u64 = 512 * 1024;
+                let file = fs::File::open(path).map_err(|e| format!("Не открыть изображение: {e}"))?;
+                let meta = file.metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() || meta.len() > LIMIT { return Err("Размер иконки не должен превышать 512 KB".into()); }
+                let mut bytes = Vec::new();
+                file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                if bytes.len() as u64 > LIMIT { return Err("Размер иконки не должен превышать 512 KB".into()); }
+                Some(crate::core::catalog::bytes_to_data_url(&bytes)
+                    .ok_or("Поддерживаются только PNG, JPEG, WEBP или GIF размером до 512 KB")?)
+            }
+        };
+        let mut list = self.servers.lock().unwrap();
+        let idx = list.iter().position(|s| s.id == sid).ok_or("Сервер не найден")?;
+        let previous = std::mem::replace(&mut list[idx].icon, icon);
+        if let Err(e) = save_json_atomic(&dirs.servers_file, &*list) {
+            list[idx].icon = previous;
+            return Err(e);
+        }
+        Ok(list[idx].clone())
     }
 
     pub fn update_resources(
@@ -2264,5 +2291,33 @@ mod server_java_tests {
         assert_eq!(mgr.server(two.id).unwrap().java_path, None);
         mgr.update_resources(&dirs, request(Some(""))).unwrap();
         assert_eq!(mgr.server(one.id).unwrap().java_path, None);
+    }
+}
+
+#[cfg(test)]
+mod server_icon_tests {
+    use super::*;
+    #[test]
+    fn avatar_persists_independently_and_does_not_change_minecraft_icon() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let mgr = ServerManager::default();
+        let first = mgr.create_server(&dirs, "one".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        let second = mgr.create_server(&dirs, "two".into(), "paper".into(), "1.20.1".into(), None, 2.0, 80, None);
+        let server_icon = dirs.server_dir(first.id).join("server-icon.png");
+        fs::write(&server_icon, b"minecraft icon").unwrap();
+        let image = tmp.path().join("avatar.png");
+        fs::write(&image, b"\x89PNG\r\n\x1a\nimage").unwrap();
+        let updated = mgr.set_server_icon(&dirs, first.id, Some(&image)).unwrap();
+        assert!(updated.icon.as_deref().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(ServerManager::load(&dirs).server(first.id).unwrap().icon, updated.icon);
+        assert_eq!(mgr.server(second.id).unwrap().icon, None);
+        fs::write(&image, b"not an image").unwrap();
+        assert!(mgr.set_server_icon(&dirs, first.id, Some(&image)).is_err());
+        assert_eq!(mgr.server(first.id).unwrap().icon, updated.icon);
+        assert!(mgr.set_server_icon(&dirs, 99999, Some(&image)).is_err());
+        mgr.set_server_icon(&dirs, first.id, None).unwrap();
+        assert_eq!(ServerManager::load(&dirs).server(first.id).unwrap().icon, None);
+        assert_eq!(fs::read(server_icon).unwrap(), b"minecraft icon");
     }
 }

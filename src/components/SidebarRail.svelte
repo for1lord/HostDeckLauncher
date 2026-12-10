@@ -40,7 +40,7 @@
 </script>
 
 <aside class="rail" aria-label="Основная навигация">
-  <div class="brand-badge" title="HostDeck Launcher">HD</div>
+  <div class="brand-badge" data-tip="HostDeck Launcher">HD</div>
 
   {#each primaryItems as item}
     <button
@@ -49,7 +49,6 @@
       class:active={activeView === item.id}
       onclick={() => onSelect(item.id)}
       data-tip={item.tip}
-      title={item.tip}
     >
       {@html item.icon}
       <span>
@@ -70,7 +69,6 @@
       class:active={activeView === item.id}
       onclick={() => onSelect(item.id)}
       data-tip={item.tip}
-      title={item.tip}
     >
       {@html item.icon}
       <span>
@@ -91,7 +89,6 @@
       class:active={activeView === item.id}
       onclick={() => onSelect(item.id)}
       data-tip={item.tip}
-      title={item.tip}
     >
       {@html item.icon}
       <span>{item.label}</span>

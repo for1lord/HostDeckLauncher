@@ -50,7 +50,7 @@
       {#each groups as { group, items } (group)}
         {#if group}<h4>{group}</h4>{/if}
         {#each items as topic (topic.id)}
-          <button type="button" class="topic" title={topic.name} aria-pressed={selected?.id === topic.id}
+          <button type="button" class="topic" data-tip={topic.name} aria-pressed={selected?.id === topic.id}
             onclick={() => onSelect(topic)}>{categoryTitle(topic.name)}</button>
         {/each}
       {/each}

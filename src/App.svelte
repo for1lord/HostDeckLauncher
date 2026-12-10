@@ -750,6 +750,7 @@
           if (activeServer) serverLogs = { ...serverLogs, [activeServer.id]: '' };
         }}
         onRefreshServer={refreshServer}
+        onServerIconChanged={(id, icon) => { servers = servers.map(s => s.id === id ? { ...s, icon } : s); }}
         installingCore={activeServer !== null && installingCoreIds.includes(activeServer.id)}
         onInstallCore={installCore}
         creatingClient={activeServer !== null && creatingClientIds.includes(activeServer.id)}
