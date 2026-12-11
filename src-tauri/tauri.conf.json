@@ -33,11 +33,7 @@
     "resources": [
       "resources/hostdeck-companion.jar"
     ],
-    "windows": {
-      "nsis": {
-        "installerHooks": "nsis/hooks.nsh"
-      }
-    },
+    "windows": {},
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"

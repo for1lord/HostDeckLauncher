@@ -69,7 +69,6 @@ jobs:
           Copy-Item $nsis[0].FullName "release/$base-setup.exe"
           Copy-Item $msi[0].FullName "release/$base.msi"
           Copy-Item src-tauri/target/release/hostdeck-launcher.exe portable/
-          Copy-Item src-tauri/target/release/WebView2Loader.dll portable/
           Copy-Item src-tauri/resources/hostdeck-companion.jar portable/resources/
           Compress-Archive -Path portable/* -DestinationPath "release/$base-portable.zip"
       - name: Upload to the existing draft
