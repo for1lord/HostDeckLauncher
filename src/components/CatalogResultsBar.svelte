@@ -29,7 +29,7 @@
   {/if}
 
   <div class="display-options">
-    <label>На странице <select class="inp" aria-label="Проектов на странице" value={pageSize} onchange={(e) => onSize(Number(e.currentTarget.value))}>
+    <label><select class="inp" aria-label="Проектов на странице" value={pageSize} onchange={(e) => onSize(Number(e.currentTarget.value))}>
       {#each [12, 24, 48] as size}<option value={size}>{size}</option>{/each}
     </select></label>
     <div class="seg" role="group" aria-label="Вид результатов">

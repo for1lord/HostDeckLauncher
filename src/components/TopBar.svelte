@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { ICONS } from '../lib/icons';
   import type { Account, Instance, NavView, ProgressEvent, ServerEntry } from '../lib/types';
 
   interface Props {
@@ -10,7 +9,6 @@
     sidePanelCollapsed: boolean;
     progress: ProgressEvent | null;
     onOpenAccounts: () => void;
-    onHideToTray: () => void;
   }
 
   let {
@@ -21,7 +19,6 @@
     sidePanelCollapsed,
     progress,
     onOpenAccounts,
-    onHideToTray,
   }: Props = $props();
 
   let isServerSection = $derived(activeView === 'servers');
@@ -76,14 +73,4 @@
       <span class="task-pill-pct tnum">{Math.round(progress.pct)}%</span>
     </div>
   {/if}
-
-  <button
-    type="button"
-    class="btn-secondary"
-    onclick={onHideToTray}
-    data-tip="Скрывает окно в трей — запущенные серверы продолжат работать в фоне"
-  >
-    {@html ICONS.tray}
-    <span>В трей</span>
-  </button>
 </header>
