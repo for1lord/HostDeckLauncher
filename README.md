@@ -1,8 +1,9 @@
 # HostDeck Launcher
 
-Открытый Minecraft-лаунчер со встроенным выделенным сервером на **Tauri v2**, **Rust** и **Svelte 5**.
+[![Latest release](https://img.shields.io/github/v/release/for1lord/HostDeckLauncher)](https://github.com/for1lord/HostDeckLauncher/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/for1lord/HostDeckLauncher)](LICENSE)
 
-**Версия:** 0.6.31 · **Лицензия:** [MIT](LICENSE)
+Открытый Minecraft-лаунчер со встроенным выделенным сервером на **Tauri v2**, **Rust** и **Svelte 5**.
 
 ![Меню HostDeck Launcher](docs/menu.png)
 
@@ -16,7 +17,22 @@
 
 ![Почему HostDeck Launcher, а не Prism Launcher или Modrinth App](docs/why-hostdeck.png)
 
+## Скачать (Windows x64)
+
+Готовые сборки — в разделе [**Releases**](https://github.com/for1lord/HostDeckLauncher/releases/latest).
+
+| Формат | Файл | Примечание |
+| --- | --- | --- |
+| Установщик (NSIS) | `HostDeck-Launcher-<версия>-windows-x64-setup.exe` | Рекомендуемый вариант |
+| Установщик (MSI) | `HostDeck-Launcher-<версия>-windows-x64.msi` | Пакет Windows Installer |
+| Портативная сборка | `HostDeck-Launcher-<версия>-windows-x64-portable.zip` | Распаковать и запускать без установки |
+
+> [!NOTE]
+> Ключи и цифровая подпись не используются. SHA-256 проверяет целостность загрузки, но не подтверждает авторство. Ограничения автообновления — в [docs/launcher-updates.md](docs/launcher-updates.md).
+
 ## Сборка из исходников
+
+Нужны Node.js 22, Rust stable и JDK для companion-модуля.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File companion-mod/build.ps1
@@ -31,12 +47,8 @@ npm.cmd run tauri build
 
 Автообновление из GitHub Releases и его ограничения описаны в [docs/launcher-updates.md](docs/launcher-updates.md).
 
-## Скачать (Windows x64)
+## Участие и лицензия
 
-Готовые сборки в разделе [**Releases v0.6.31**](https://github.com/for1lord/HostDeckLauncher/releases/tag/v0.6.31):
+Правила разработки — в [CONTRIBUTING.md](CONTRIBUTING.md). Об уязвимостях — в [SECURITY.md](SECURITY.md), не через публичный issue.
 
-| Формат | Файл | Примечание |
-|---|---|---|
-| Установщик (NSIS) | `HostDeck-Launcher-0.6.31-windows-x64-setup.exe` | Рекомендуемый вариант |
-| Установщик (MSI) | `HostDeck-Launcher-0.6.31-windows-x64.msi` | Пакет Windows Installer |
-| Портативная сборка | `HostDeck-Launcher-0.6.31-windows-x64-portable.zip` | Распаковать и запускать без установки |
+Проект распространяется под лицензией MIT, см. [LICENSE](LICENSE).
