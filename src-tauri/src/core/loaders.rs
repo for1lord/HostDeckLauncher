@@ -1,5 +1,8 @@
 use crate::core::dirs::AppDirs;
-use crate::core::java::{emit_progress, install_temurin_java, pick_best_java, required_java_for_mc};
+use crate::core::java::{
+    emit_progress, install_temurin_java, java_major_from_metadata, pick_best_java,
+    recommended_java_for_paper,
+};
 use crate::core::mc_meta::{download_file_verified, ensure_vanilla_json, fetch_version_manifest};
 use super::server_core::{forge_launch_args, PreparedJar, PreparedServerCore};
 use crate::models::LoaderKind;
@@ -316,6 +319,7 @@ pub async fn resolve_or_install_client_loader(
     mc_ver: &str,
     loader: &LoaderKind,
     loader_ver: Option<&str>,
+    java_bin: &Path,
 ) -> Result<(Value, Vec<PathBuf>, String), String> {
     let ver_str = match loader_ver {
         Some(v) if !v.trim().is_empty() => v.trim().to_owned(),
@@ -382,16 +386,9 @@ pub async fn resolve_or_install_client_loader(
 
             let inst_ver_json = mc_dir.join("versions").join(&id_prefix).join(format!("{id_prefix}.json"));
             if !inst_ver_json.is_file() {
-                let _ = ensure_vanilla_json(dirs, mc_ver).await?;
                 emit_progress(app, "loader", &format!("Скачивание установщика {} {ver_str}...", loader.as_str()), 10, 100, false, None);
                 let installer_path = dirs.cache.join(&jar_name);
                 download_file_verified(&client, &jar_url, &installer_path, None).await?;
-
-                let need_java = required_java_for_mc(mc_ver);
-                let java = match pick_best_java(dirs, need_java) {
-                    Some(j) => j,
-                    None => install_temurin_java(app, dirs, need_java).await?,
-                };
 
                 // Official Forge/NeoForge installer expects launcher_profiles.json in target .minecraft
                 let lp = mc_dir.join("launcher_profiles.json");
@@ -401,7 +398,7 @@ pub async fn resolve_or_install_client_loader(
                 }
 
                 emit_progress(app, "loader", &format!("Установка {} {ver_str} (процессоры)...", loader.as_str()), 55, 100, false, None);
-                let mut cmd = Command::new(&java.path);
+                let mut cmd = Command::new(java_bin);
                 cmd.arg("-jar")
                     .arg(&installer_path)
                     .arg("--installClient")
@@ -462,7 +459,15 @@ pub(super) async fn prepare_server_core(
     }
     fs::create_dir_all(server_dir).map_err(|e| e.to_string())?;
 
-    let need_java = required_java_for_mc(mc_ver);
+    let core_low = core.to_lowercase();
+    let need_java = match core_low.as_str() {
+        "paper" | "purpur" => recommended_java_for_paper(mc_ver),
+        "vanilla" | "fabric" | "neoforge" | "forge" => {
+            let metadata = ensure_vanilla_json(dirs, mc_ver).await?;
+            java_major_from_metadata(&metadata, mc_ver)
+        }
+        _ => return Err(format!("Неизвестное ядро: {core}")),
+    };
     let java = match pick_best_java(dirs, need_java) {
         Some(j) => j,
         None => install_temurin_java(app, dirs, need_java).await?,
@@ -473,7 +478,6 @@ pub(super) async fn prepare_server_core(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let core_low = core.to_lowercase();
     let (url, sha1, sha256, resolved_loader) = match core_low.as_str() {
         "paper" => {
             let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc_ver}/builds/latest");

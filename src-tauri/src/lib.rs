@@ -5,6 +5,7 @@ mod mod_versions;
 mod launcher_release;
 mod update_helper;
 
+use crate::core::account_store::{load_accounts, save_accounts};
 use crate::core::auth::{
     make_offline_account, now_unix, open_live_webview_login, poll_azure_device_code,
     refresh_microsoft_account, run_ms_oauth_helper, start_azure_device_code, upload_skin,
@@ -64,6 +65,7 @@ use uuid::Uuid;
 pub struct AppState {
     pub dirs: AppDirs,
     pub accounts: Arc<Mutex<Vec<Account>>>,
+    account_store_error: Option<String>,
     pub instances: Arc<Mutex<Vec<Instance>>>,
     pub settings: Arc<Mutex<LauncherSettings>>,
     pub ui_health: Arc<Mutex<UiHealthReport>>,
@@ -212,10 +214,22 @@ fn hide_to_tray(app: AppHandle) {
     }
 }
 
+fn stop_servers_for_tray(app: &AppHandle, quit: bool) -> Result<(), String> {
+    let st = app.state::<AppState>();
+    let exclusive = st.update_gate.update()?;
+    st.server_mgr.stop_all(&st.dirs)?;
+    if quit {
+        // Like the updater, leave starts blocked until exit is processed.
+        std::mem::forget(exclusive);
+        app.exit(0);
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn quit_app(app: AppHandle, st: State<AppState>) {
-    st.server_mgr.stop_all(&st.dirs);
-    app.exit(0);
+async fn quit_app(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || stop_servers_for_tray(&app, true))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -276,6 +290,15 @@ fn set_server_icon_cmd(st: State<'_, AppState>, server_id: u32, png_data: Option
 }
 
 // ---------------------------------------------------------------- Accounts & Skins
+
+fn persist_accounts(st: &AppState, accounts: &[Account]) -> Result<(), String> {
+    // Do not overwrite an unreadable accounts file with the empty startup fallback.
+    if let Some(error) = &st.account_store_error {
+        return Err(error.clone());
+    }
+    save_accounts(&st.dirs.accounts_file, accounts)
+}
+
 #[tauri::command]
 fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, String> {
     let acc = make_offline_account(&username)?;
@@ -284,7 +307,7 @@ fn login_offline(st: State<AppState>, username: String) -> Result<Vec<Account>, 
         a.active = false;
     }
     list.push(acc);
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -300,7 +323,7 @@ async fn login_microsoft_webview(st: State<'_, AppState>) -> Result<Vec<Account>
     } else {
         list.push(acc);
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -323,7 +346,7 @@ async fn poll_ms_device_code(st: State<'_, AppState>, device_code: String) -> Re
     } else {
         list.push(acc);
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -343,7 +366,7 @@ async fn refresh_account(st: State<'_, AppState>, id: String) -> Result<Vec<Acco
     if let Some(slot) = list.iter_mut().find(|a| a.id == id) {
         *slot = updated;
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -353,7 +376,7 @@ fn select_account(st: State<AppState>, id: String) -> Result<Vec<Account>, Strin
     for a in list.iter_mut() {
         a.active = a.id == id;
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -366,7 +389,7 @@ fn delete_account(st: State<AppState>, id: String) -> Result<Vec<Account>, Strin
             first.active = true;
         }
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -396,7 +419,7 @@ async fn upload_skin_base64(
     if let Some(slot) = list.iter_mut().find(|a| a.id == account_id) {
         *slot = refreshed;
     }
-    save_json_atomic(&st.dirs.accounts_file, &*list)?;
+    persist_accounts(&st, &list)?;
     Ok(list.clone())
 }
 
@@ -629,15 +652,20 @@ async fn perform_instance_launch(
             .expires_at
             .map(|e| crate::core::auth::now_unix() >= e)
             .unwrap_or(false);
-        if expired {
+        if expired || account.access_token.is_none() {
             if let Ok(refreshed) = refresh_microsoft_account(&account, &settings.custom_ms_client_id).await {
                 account = refreshed.clone();
                 let mut accs = st.accounts.lock().unwrap();
                 if let Some(slot) = accs.iter_mut().find(|a| a.id == account.id) {
                     *slot = refreshed;
                 }
-                let _ = save_json_atomic(&st.dirs.accounts_file, &*accs);
+                if let Err(error) = persist_accounts(st, &accs) {
+                    eprintln!("{error}");
+                }
             }
+        }
+        if account.access_token.is_none() {
+            return Err("Сессия Microsoft недоступна. Войдите в аккаунт заново.".to_owned());
         }
     }
 
@@ -1975,8 +2003,10 @@ fn update_server_cmd(st: State<AppState>, server: ServerResources) -> Result<Ser
 }
 
 #[tauri::command]
-fn delete_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
-    st.server_mgr.delete_server(&st.dirs, server_id)
+async fn delete_server_cmd(st: State<'_, AppState>, server_id: u32) -> Result<(), String> {
+    let (manager, dirs) = (st.server_mgr.clone(), st.dirs.clone());
+    tauri::async_runtime::spawn_blocking(move || manager.delete_server(&dirs, server_id))
+        .await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2066,8 +2096,13 @@ fn start_server_cmd(app: AppHandle, st: State<AppState>, server_id: u32) -> Resu
 }
 
 #[tauri::command]
-fn stop_server_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
-    st.server_mgr.stop_server(&st.dirs, server_id)
+async fn stop_server_cmd(
+    st: State<'_, AppState>, server_id: u32, force: Option<bool>,
+) -> Result<(), String> {
+    let (manager, dirs) = (st.server_mgr.clone(), st.dirs.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.stop_server_with_mode(&dirs, server_id, force.unwrap_or(false))
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2093,9 +2128,12 @@ pub struct BackupResp {
 }
 
 #[tauri::command]
-fn backup_server_cmd(st: State<AppState>, server_id: u32) -> Result<BackupResp, String> {
-    let (item, server) = st.server_mgr.backup_server(&st.dirs, server_id)?;
-    Ok(BackupResp { item, server })
+async fn backup_server_cmd(st: State<'_, AppState>, server_id: u32) -> Result<BackupResp, String> {
+    let (manager, dirs) = (st.server_mgr.clone(), st.dirs.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (item, server) = manager.backup_server(&dirs, server_id)?;
+        Ok(BackupResp { item, server })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2142,7 +2180,13 @@ pub fn run() {
         return;
     }
 
-    let accounts: Vec<Account> = load_json_or(&dirs.accounts_file, Vec::new());
+    let (accounts, account_store_error) = match load_accounts(&dirs.accounts_file) {
+        Ok(accounts) => (accounts, None),
+        Err(error) => {
+            eprintln!("{error}");
+            (Vec::new(), Some(error))
+        }
+    };
     let mut instances: Vec<Instance> = load_json_or(&dirs.instances_file, Vec::new());
     for i in &mut instances {
         i.status = "stopped".to_owned();
@@ -2172,6 +2216,7 @@ pub fn run() {
     let app_state = AppState {
         dirs: dirs.clone(),
         accounts: accounts_arc,
+        account_store_error,
         instances: instances_arc,
         settings: settings_arc,
         ui_health: ui_health_arc,
@@ -2202,7 +2247,6 @@ pub fn run() {
                 .tooltip("HostDeck Launcher")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app_h, ev| {
-                    let st = app_h.state::<AppState>();
                     match ev.id.as_ref() {
                         "show" => {
                             if let Some(w) = app_h.get_webview_window("main") {
@@ -2219,12 +2263,18 @@ pub fn run() {
                                 let _ = w.eval("window.location.reload()");
                             }
                         }
-                        "stop_servers" => {
-                            st.server_mgr.stop_all(&st.dirs);
-                        }
-                        "quit" => {
-                            st.server_mgr.stop_all(&st.dirs);
-                            app_h.exit(0);
+                        "stop_servers" | "quit" => {
+                            let quit = ev.id.as_ref() == "quit";
+                            let app = app_h.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Err(err) = stop_servers_for_tray(&app, quit) {
+                                    if let Some(window) = app.get_webview_window("main") {
+                                        let _ = window.show();
+                                        let _ = window.set_focus();
+                                    }
+                                    let _ = app.emit("server-stop-error", err);
+                                }
+                            });
                         }
                         _ => {}
                     }
@@ -2279,8 +2329,6 @@ pub fn run() {
                     if close_to_tray || has_servers {
                         api.prevent_close();
                         let _ = win.hide();
-                    } else {
-                        st.server_mgr.stop_all(&st.dirs);
                     }
                 }
                 WindowEvent::Resized(_) if win.label() == "main" => {
@@ -2594,10 +2642,10 @@ mod tests {
     }
 
     #[test]
-    fn java_17_is_selected_for_mc_117_plus() {
+    fn java_version_matches_minecraft_release() {
         use crate::core::java::required_java_for_mc;
         assert_eq!(required_java_for_mc("1.16.5"), 8);
-        assert_eq!(required_java_for_mc("1.17.1"), 17);
+        assert_eq!(required_java_for_mc("1.17.1"), 16);
         assert_eq!(required_java_for_mc("1.20.4"), 17);
         assert_eq!(required_java_for_mc("1.20.5"), 21);
         assert_eq!(required_java_for_mc("1.21.4"), 21);

@@ -581,6 +581,7 @@ export const api = {
     call<CompanionSyncResp>('sync_companion_server_cmd', { instanceId }),
   startServer: (serverId: number) => call<void>('start_server_cmd', { serverId }),
   stopServer: (serverId: number) => call<void>('stop_server_cmd', { serverId }),
+  forceStopServer: (serverId: number) => call<void>('stop_server_cmd', { serverId, force: true }),
   setServerQuickCommands: (serverId: number, commands: string[]) =>
     call<ServerEntry>('set_server_quick_commands_cmd', { serverId, commands }),
   sendServerCommand: (serverId: number, command: string) =>
@@ -621,6 +622,7 @@ export async function subscribeEvents(handlers: {
   onClientPackRestored?: (ev: { id: string; count: number }) => void;
   onInstanceLog?: (ev: { id: string; line: string }) => void;
   onInstanceExit?: (ev: { id: string; code: number | null }) => void;
+  onServerStopError?: (error: string) => void;
   onServerLogReset?: (id: number) => void;
   onServerLog?: (ev: { id: number; line: string }) => void;
   onServerNetProbe?: (ev: ServerNetProbeEvent) => void;
@@ -662,6 +664,9 @@ export async function subscribeEvents(handlers: {
         handlers.onInstanceExit?.(e.payload)
       )
     );
+  }
+  if (handlers.onServerStopError) {
+    unsubs.push(await listen<string>('server-stop-error', (e) => handlers.onServerStopError?.(e.payload)));
   }
   if (handlers.onServerLogReset) {
     unsubs.push(await listen<number>('server-log-reset', (e) => handlers.onServerLogReset?.(e.payload)));

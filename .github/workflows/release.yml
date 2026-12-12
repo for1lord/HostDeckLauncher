@@ -55,22 +55,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Svelte check failed' }
           ./companion-mod/build.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
-          npx tauri build --ci
+          npx tauri build --ci -- --locked
           if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
       - name: Package artifacts
         shell: pwsh
         run: |
           $version = $env:RELEASE_TAG.Substring(1)
-          New-Item -ItemType Directory -Force release, portable/resources | Out-Null
+          New-Item -ItemType Directory -Force release | Out-Null
           $base = "HostDeck-Launcher-$version-windows-x64"
           $nsis = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
           $msi = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi)
           if ($nsis.Count -ne 1 -or $msi.Count -ne 1) { throw 'Expected exactly one NSIS and one MSI installer' }
           Copy-Item $nsis[0].FullName "release/$base-setup.exe"
           Copy-Item $msi[0].FullName "release/$base.msi"
-          Copy-Item src-tauri/target/release/hostdeck-launcher.exe portable/
-          Copy-Item src-tauri/resources/hostdeck-companion.jar portable/resources/
-          Compress-Archive -Path portable/* -DestinationPath "release/$base-portable.zip"
+          ./.github/package-portable.ps1 -LauncherExe src-tauri/target/release/hostdeck-launcher.exe -OutputZip "release/$base-portable.zip"
+          $archive = (Resolve-Path "release/$base-portable.zip").Path
+          "HOSTDECK_PORTABLE_ZIP=$archive" >> $env:GITHUB_ENV
+      - name: Verify the release ZIP with the updater
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml portable_archive_contract
       - name: Upload to the existing draft
         shell: pwsh
         run: |

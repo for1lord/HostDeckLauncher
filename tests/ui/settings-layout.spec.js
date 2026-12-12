@@ -23,10 +23,10 @@ test('Java manager is below the settings form in the same scrollable page and re
     expect(Math.abs(layout.javaLeft - layout.formLeft)).toBeLessThan(2);
     expect(layout.scrollable).toBe(true);
     await java.scrollIntoViewIfNeeded();
-    await expect(button(java, 'Скачать JDK 21')).toBeInViewport();
+    await expect(button(java, 'Скачать Java 21')).toBeInViewport();
     expect(await scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   }
-  await button(java, 'Скачать JDK 21').click();
+  await button(java, 'Скачать Java 21').click();
   expect(await calls(page, 'install_java')).toEqual([{ major: 21 }]);
   await expect(java).toContainText('Test JDK 21');
 });
@@ -50,6 +50,6 @@ test('settings stay centered and readable on wide screens and fit narrow screens
     expect(sizes.cards).toHaveLength(3);
     if (width === 640) expect(sizes.cards[0].width).toBeGreaterThan(sizes.clientWidth - 3);
   }
-  await button(page, 'Скачать JDK 21').scrollIntoViewIfNeeded();
-  await expect(button(page, 'Скачать JDK 21')).toBeVisible();
+  await button(page, 'Скачать Java 21').scrollIntoViewIfNeeded();
+  await expect(button(page, 'Скачать Java 21')).toBeVisible();
 });

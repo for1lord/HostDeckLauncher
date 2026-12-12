@@ -312,29 +312,24 @@
     </form>
 
     <div class="card">
-      <h3 data-tip="Java 8 для 1.16 и ниже, Java 17 для 1.17–1.20.4, Java 21 для 1.20.5+. Выбор зависит также от модов и плагинов.">Менеджер Java (Adoptium Temurin)</h3>
+      <h3 data-tip="Minecraft: Java 8 до 1.16.5, Java 16 для 1.17.x, Java 17 для 1.18–1.20.4, Java 21 для 1.20.5–1.21.x, Java 25 с 26.1. Для серверных ядер требования могут отличаться.">Менеджер Java (Adoptium Temurin)</h3>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
-        {#each [8, 17, 21, 25] as mj}
+        {#each [8, 11, 16, 17, 21, 25] as mj}
           <button
             type="button"
             class="btn-secondary"
             disabled={installingMajor !== null}
-            data-tip={mj === 8
-              ? 'Нужна для старых версий Minecraft 1.16 и ниже'
-              : mj === 17
-                ? 'Подходит для Minecraft 1.17 – 1.20.4'
-                : 'Рекомендуется для Minecraft 1.20.5 и новее'}
             onclick={() => downloadJava(mj)}
           >
             {@html ICONS.download}
-            <span>{installingMajor === mj ? `Скачивание Java ${mj}...` : `Скачать JDK ${mj}`}</span>
+            <span>{installingMajor === mj ? `Скачивание Java ${mj}...` : `Скачать Java ${mj}`}</span>
           </button>
         {/each}
       </div>
 
       {#if javas.length === 0}
-        <div class="hint">Установленные Java Runtime не найдены. Нажмите кнопку выше для установки JDK 21.</div>
+        <div class="hint">Java не найдена. Выберите версию выше или запустите профиль для автоматической установки.</div>
       {:else}
         {#each javas as j}
           <div class="inst-item">

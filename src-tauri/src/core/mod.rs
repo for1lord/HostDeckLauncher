@@ -1,3 +1,4 @@
+pub(crate) mod account_store;
 pub mod auth;
 pub mod catalog;
 pub mod catalog_progress;

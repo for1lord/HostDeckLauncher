@@ -35,7 +35,7 @@ test('core overview owns lifecycle and resources, properties owns game settings,
   await button(page, 'Применить*').click();
   const [{ server: resources }] = await calls(page, 'update_server_cmd');
   expect(resources.name).toBe('Edited JVM profile');
-  expect(Object.keys(resources).sort()).toEqual(['cpuLimit', 'id', 'jvmArgs', 'name', 'ramGb']);
+  expect(Object.keys(resources).sort()).toEqual(['cpuLimit', 'id', 'javaPath', 'jvmArgs', 'name', 'ramGb']);
   await expect(page.locator('.stage-sub')).toContainText('порт 25581 • слотов: 37');
   await button(page, 'Перезапустить').click();
   expect(await calls(page, 'stop_server_cmd')).toEqual([{ serverId: 1 }]);

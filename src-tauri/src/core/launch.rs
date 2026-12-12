@@ -1,7 +1,9 @@
 use crate::core::dirs::AppDirs;
-use crate::core::java::{emit_progress, install_temurin_java, pick_best_java};
+use crate::core::java::{
+    emit_progress, install_temurin_java, java_major_from_metadata, pick_best_java, validate_client_java,
+};
 use crate::core::loaders::resolve_or_install_client_loader;
-use crate::core::mc_meta::{eval_rules, merge_dedup_classpath, prepare_client_files};
+use crate::core::mc_meta::{ensure_vanilla_json, eval_rules, merge_dedup_classpath, prepare_client_files};
 use crate::core::sys_win::{win_close_handle, win_cpu_limit};
 use crate::models::{Account, AccountKind, Instance, LauncherSettings, LoaderKind};
 use serde_json::Value;
@@ -263,6 +265,27 @@ pub async fn launch_instance(
         }
     }
 
+    // Resolve Java once so a Forge/NeoForge installer and the game use the same JVM.
+    let metadata = ensure_vanilla_json(&dirs, &inst.mc_version).await?;
+    let java_major = java_major_from_metadata(&metadata, &inst.mc_version);
+    let java_bin = if let Some(ref custom_j) = inst.java_path.as_ref().filter(|s| !s.trim().is_empty()) {
+        let rt = validate_client_java(
+            Path::new(custom_j),
+            java_major,
+            &inst.mc_version,
+            &inst.loader,
+        )?;
+        PathBuf::from(rt.path)
+    } else {
+        match pick_best_java(&dirs, java_major) {
+            Some(rt) => PathBuf::from(rt.path),
+            None => {
+                let rt = install_temurin_java(Some(&app), &dirs, java_major).await?;
+                PathBuf::from(rt.path)
+            }
+        }
+    };
+
     emit_progress(Some(&app), "launch", "Подготовка загрузчика...", 5, 100, false, None);
 
     let (profile_json, extra_libs, _resolved_lver) = resolve_or_install_client_loader(
@@ -272,6 +295,7 @@ pub async fn launch_instance(
         &inst.mc_version,
         &inst.loader,
         inst.loader_version.as_deref(),
+        &java_bin,
     )
     .await?;
 
@@ -284,26 +308,6 @@ pub async fn launch_instance(
         &extra_libs,
     )
     .await?;
-
-    // Ensure suitable Java
-    let java_bin = if let Some(ref custom_j) = inst.java_path.as_ref().filter(|s| !s.trim().is_empty()) {
-        let p = PathBuf::from(custom_j);
-        if !p.is_file() {
-            return Err(format!(
-                "Указанный путь к Java не найден: {}. Выберите «Автовыбор» в параметрах профиля.",
-                p.display()
-            ));
-        }
-        p
-    } else {
-        match pick_best_java(&dirs, prep.java_major) {
-            Some(rt) => PathBuf::from(rt.path),
-            None => {
-                let rt = install_temurin_java(Some(&app), &dirs, prep.java_major).await?;
-                PathBuf::from(rt.path)
-            }
-        }
-    };
 
     // Prepare the optional universal companion: a normal mod on Fabric/Quilt and a JVM agent
     // on Vanilla, Forge and NeoForge.
