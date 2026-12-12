@@ -1,0 +1,133 @@
+name: Publish HostDeck v0.6.32 (one-time)
+# Only for the explicitly requested v0.6.32 release, from its verified main commit.
+on:
+  push:
+    branches: ['release/v0.6.32-build']
+permissions:
+  contents: write
+concurrency:
+  group: publish-hostdeck-0-6-32
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'for1lord/HostDeckLauncher'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      RELEASE_TAG: v0.6.32
+      RELEASE_SHA: 0a8642e949bc8494ef1d8fbbe26fe8ea0fc73ae6
+    steps:
+      - name: Verify source and unused release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $main = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0 -or $main -cne $env:RELEASE_SHA) { throw 'Main does not match the approved release commit' }
+          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" --jq .object.sha 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Tag already exists; refusing to overwrite' }
+      - uses: actions/checkout@v4
+        with:
+          ref: 0a8642e949bc8494ef1d8fbbe26fe8ea0fc73ae6
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check matching versions
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $npm = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($version -ne $npm -or $version -ne $tauri -or $version -ne $cargo) { throw 'Version files must match the release tag' }
+      - name: Build launcher
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          npm run check
+          if ($LASTEXITCODE -ne 0) { throw 'Svelte check failed' }
+          ./companion-mod/build.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Companion build failed' }
+          npx tauri build --ci -- --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri build failed' }
+      - name: Package artifacts
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          New-Item -ItemType Directory -Force release | Out-Null
+          $base = "HostDeck-Launcher-$version-windows-x64"
+          $nsis = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          $msi = @(Get-ChildItem src-tauri/target/release/bundle/msi/*.msi)
+          if ($nsis.Count -ne 1 -or $msi.Count -ne 1) { throw 'Expected exactly one NSIS and one MSI installer' }
+          Copy-Item $nsis[0].FullName "release/$base-setup.exe"
+          Copy-Item $msi[0].FullName "release/$base.msi"
+          ./.github/package-portable.ps1 -LauncherExe src-tauri/target/release/hostdeck-launcher.exe -OutputZip "release/$base-portable.zip"
+          $archive = (Resolve-Path "release/$base-portable.zip").Path
+          "HOSTDECK_PORTABLE_ZIP=$archive" >> $env:GITHUB_ENV
+      - name: Verify the release ZIP with the updater
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml portable_archive_contract
+      - name: Create draft, verify exact uploaded assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $base = "HostDeck-Launcher-$version-windows-x64"
+          $expected = @("$base-setup.exe", "$base.msi", "$base-portable.zip")
+          $files = @(Get-ChildItem release -File)
+          if ($files.Count -ne 3 -or (Compare-Object @($files.Name | Sort-Object) @($expected | Sort-Object))) { throw 'Release files do not match exact expected names' }
+          $hashes = @{}
+          foreach ($file in $files) {
+            if ($file.Length -le 0) { throw "Empty release asset: $($file.Name)" }
+            $hashes[$file.Name] = "sha256:$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
+          }
+          $main = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
+          if ($LASTEXITCODE -ne 0 -or $main -cne $env:RELEASE_SHA) { throw 'Main changed during build; do not publish' }
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" --jq .object.sha 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Tag already exists; refusing to overwrite' }
+          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
+          @'
+          ## Что изменилось в 0.6.32
+          - Исправлено автообновление portable-версии; ZIP содержит необходимые файлы и проверяется обновлятором.
+          - Сессии Microsoft защищены Windows DPAPI с автоматическим переносом старых записей; токены не передаются интерфейсу.
+          - Резервные копии создаются атомарно, полностью проверяются и не перезаписывают предыдущие.
+          - Серверу даётся до 60 секунд по умолчанию для сохранения мира; принудительная остановка требует подтверждения.
+          - Улучшены обнаружение и проверка совместимости Java, включая Forge и установку Temurin.
+          - Добавлены автоматические проверки Rust, Svelte, Playwright и portable-архива.
+
+          Доступны установщики NSIS, MSI и portable ZIP для Windows x64. При переносе папки с данными на другой ПК или в другую учётную запись Windows потребуется повторный вход в Microsoft.
+          '@ | Set-Content -LiteralPath release-notes.txt -Encoding utf8
+          gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --target $env:RELEASE_SHA --draft --title "HostDeck Launcher $version" --notes-file release-notes.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to create release draft' }
+          $paths = @($files.FullName)
+          gh release upload $env:RELEASE_TAG $paths --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed; the release remains a draft' }
+          $all = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=50" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify uploaded release' }
+          $found = @($all | Where-Object { $_.tag_name -ceq $env:RELEASE_TAG })
+          if ($found.Count -ne 1 -or -not $found[0].draft -or $found[0].target_commitish -cne $env:RELEASE_SHA) { throw 'Unexpected release state or target' }
+          $assets = @($found[0].assets)
+          if ($assets.Count -ne 3) { throw 'Unexpected uploaded asset count' }
+          foreach ($asset in $assets) {
+            if (-not $hashes.ContainsKey($asset.name) -or $asset.state -cne 'uploaded' -or $asset.digest -cne $hashes[$asset.name]) { throw "Asset verification failed: $($asset.name); release remains a draft" }
+            $local = $files | Where-Object { $_.Name -ceq $asset.name }
+            if ($asset.size -ne $local.Length) { throw "Asset size mismatch: $($asset.name)" }
+          }
+          # A draft is only made public after every asset has matched.
+          gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Release publish failed' }
+          $published = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft,tagName,url | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $published.isDraft -or $published.tagName -cne $env:RELEASE_TAG) { throw 'Publication could not be verified' }
+          $published.url
