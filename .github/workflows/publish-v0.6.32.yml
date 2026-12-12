@@ -25,10 +25,12 @@ jobs:
         run: |
           $main = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
           if ($LASTEXITCODE -ne 0 -or $main -cne $env:RELEASE_SHA) { throw 'Main does not match the approved release commit' }
-          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
-          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" --jq .object.sha 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Tag already exists; refusing to overwrite' }
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list releases' }
+          if (@($releases | Where-Object { $_.tag_name -ceq $env:RELEASE_TAG }).Count -ne 0) { throw 'Release already exists; refusing to overwrite' }
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list matching tags' }
+          if (@($tags | Where-Object { $_.ref -ceq "refs/tags/$env:RELEASE_TAG" }).Count -ne 0) { throw 'Tag already exists; refusing to overwrite' }
       - uses: actions/checkout@v4
         with:
           ref: 0a8642e949bc8494ef1d8fbbe26fe8ea0fc73ae6
@@ -94,10 +96,12 @@ jobs:
           }
           $main = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha
           if ($LASTEXITCODE -ne 0 -or $main -cne $env:RELEASE_SHA) { throw 'Main changed during build; do not publish' }
-          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" --jq .object.sha 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Tag already exists; refusing to overwrite' }
-          $existing = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'Release already exists; refusing to overwrite' }
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list releases' }
+          if (@($releases | Where-Object { $_.tag_name -ceq $env:RELEASE_TAG }).Count -ne 0) { throw 'Release already exists; refusing to overwrite' }
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list matching tags' }
+          if (@($tags | Where-Object { $_.ref -ceq "refs/tags/$env:RELEASE_TAG" }).Count -ne 0) { throw 'Tag already exists; refusing to overwrite' }
           @'
           ## Что изменилось в 0.6.32
           - Исправлено автообновление portable-версии; ZIP содержит необходимые файлы и проверяется обновлятором.
