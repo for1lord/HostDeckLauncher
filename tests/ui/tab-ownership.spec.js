@@ -43,7 +43,8 @@ test('core overview owns lifecycle and resources, properties owns game settings,
 
   await button(page, 'Консоль и краши').click();
   await expect(button(page, /^(Стоп|Старт|Перезапуск)$/)).toHaveCount(0);
-  await button(page, 'list').click();
+  await page.getByRole('combobox', { name: 'Команда сервера' }).fill('list');
+  await button(page, 'Отправить').click();
   expect(await calls(page, 'send_server_command_cmd')).toEqual([{ serverId: 1, command: 'list' }]);
   await button(page, 'Обзор и ядро').click();
   await button(page, 'резервную копию сервера').click(); // navigation, not an implicit backup
