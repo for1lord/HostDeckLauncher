@@ -71,7 +71,9 @@ test('compact cards count logical maps; a long server badge cannot split or disp
   await expect(page.getByRole('article', { name: 'Arena' })).toBeVisible();
   await button(page, 'Одиночные • Клиенты (1)').click();
   await expect(page.getByRole('article')).toHaveCount(1);
-  await expect(client.getByRole('button')).toHaveCount(1);
+  await expect(client.getByRole('button')).toHaveCount(2);
+  await expect(button(client, 'Выбрать иконку мира New World')).toBeVisible();
+  await expect(button(client, 'На сервер')).toBeVisible();
   await expect(page.getByRole('combobox', { name: /На сервер|Сервер назначения/ })).toHaveCount(0);
   const opener = button(client, 'На сервер'); await opener.click();
   const dialog = page.getByRole('dialog', { name: 'На сервер: New World' });

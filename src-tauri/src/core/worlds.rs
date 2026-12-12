@@ -358,7 +358,7 @@ pub fn backup_world(mc_dir: &Path, world_folder: &str, out_dir: &Path) -> Result
     }
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let stamp = now_stamp();
-    let dst = out_dir.join(format!("world-{clean}-{stamp}.zip"));
+    let dst = out_dir.join(format!("world-{clean}-{stamp}-{}.zip", uuid::Uuid::new_v4().simple()));
     let _ = backup_zip(&src, None, &dst)?;
     Ok(dst.to_string_lossy().into_owned())
 }
@@ -402,18 +402,14 @@ pub fn backup_server_world(
     let (part, _) = selected_part(server_dir, world_folder, dimension_folder)?;
     fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     // Two servers can have identically named folders backed up in the same second.
-    let archive = tempfile::Builder::new()
-        .prefix(&format!("srv-world-{}-{}-", part.save_name(), now_stamp()))
-        .suffix(".zip")
-        .tempfile_in(out_dir)
-        .map_err(|e| e.to_string())?
-        .into_temp_path();
+    let archive = out_dir.join(format!(
+        "srv-world-{}-{}-{}.zip",
+        part.save_name(),
+        now_stamp(),
+        uuid::Uuid::new_v4().simple()
+    ));
     backup_zip_except(&part.path(), &part.exclusions(), &archive)?;
-    Ok(archive
-        .keep()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .into_owned())
+    Ok(archive.to_string_lossy().into_owned())
 }
 
 fn configured_server_level_name(server_dir: &Path) -> String {

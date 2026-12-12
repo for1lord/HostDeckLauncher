@@ -8,21 +8,36 @@ pub enum AccountKind {
     Offline,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
     pub kind: AccountKind,
     pub username: String,
     pub uuid: String,
+    // Accept old accounts.json records for migration. Never serialize live credentials.
+    #[serde(skip_serializing)]
     pub access_token: Option<String>,
+    #[serde(skip_serializing)]
     pub refresh_token: Option<String>,
+    #[serde(skip)]
+    pub(crate) protected_session: Option<String>,
     pub expires_at: Option<i64>,
     pub skin_url: Option<String>,
     pub skin_variant: String, // "classic" | "slim"
     #[serde(default)]
     pub auth_client_id: Option<String>,
     pub active: bool,
+}
+
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("active", &self.active)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

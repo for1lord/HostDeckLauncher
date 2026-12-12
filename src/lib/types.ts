@@ -20,8 +20,6 @@ export interface Account {
   kind: AccountKind;
   username: string;
   uuid: string;
-  accessToken?: string | null;
-  refreshToken?: string | null;
   expiresAt?: number | null;
   skinUrl?: string | null;
   skinVariant: 'classic' | 'slim';

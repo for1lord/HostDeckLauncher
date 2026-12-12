@@ -350,7 +350,6 @@ pub struct PreparedClientFiles {
     pub jvm_args: Vec<Value>,
     pub game_args: Vec<Value>,
     pub legacy_args: Option<String>,
-    pub java_major: u32,
 }
 
 #[derive(Clone)]
@@ -573,12 +572,6 @@ pub async fn prepare_client_files(
         .or_else(|| vanilla.get("minecraftArguments").and_then(|v| v.as_str()))
         .map(|s| s.to_owned());
 
-    let java_major = vanilla
-        .pointer("/javaVersion/majorVersion")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as u32)
-        .unwrap_or_else(|| crate::core::java::required_java_for_mc(mc_ver));
-
     Ok(PreparedClientFiles {
         classpath,
         natives_dir,
@@ -587,7 +580,6 @@ pub async fn prepare_client_files(
         jvm_args,
         game_args,
         legacy_args,
-        java_major,
     })
 }
 

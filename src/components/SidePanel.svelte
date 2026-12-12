@@ -112,7 +112,7 @@
               type="button"
               class="side-item"
               class:active={selectedServerId === srv.id}
-              aria-label={collapsed ? `${srv.name} (S${srv.id})` : undefined}
+              aria-label={`${srv.name} (S${srv.id})`}
               aria-pressed={selectedServerId === srv.id}
               data-tip={`${srv.name} (${srv.core} ${srv.mcVersion} :${srv.port}) · ${serverStatusLabel[srv.status]}`}
               onclick={() => onSelectServer(srv.id)}

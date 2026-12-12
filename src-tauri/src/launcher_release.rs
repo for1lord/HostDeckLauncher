@@ -277,127 +277,126 @@ pub(crate) fn discard_launcher_release(slot: tauri::State<'_, UpdateSlot>) -> Re
 }
 
 #[tauri::command]
-pub(crate) fn install_launcher_release(
+pub(crate) async fn install_launcher_release(
     app: tauri::AppHandle,
-    state: tauri::State<'_, crate::AppState>,
-    slot: tauri::State<'_, UpdateSlot>,
     stop_servers: bool,
 ) -> Result<(), String> {
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
-        let _ = (app, state, slot, stop_servers);
-        return Err("Автообновление доступно только для Windows x64".into());
+        let _ = (app, stop_servers);
+        Err("Автообновление доступно только для Windows x64".into())
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        use std::sync::atomic::Ordering;
-        use std::time::{Duration, Instant};
-        if slot
-            .busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err("Обновление уже выполняется".into());
-        }
-        let _busy = DownloadGuard(&slot.busy);
-        let gate = state.update_gate.update()?;
-        if !state
-            .running_instances
+        tauri::async_runtime::spawn_blocking(move || install_launcher_release_inner(app, stop_servers))
+            .await.map_err(|e| e.to_string())?
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn install_launcher_release_inner(app: tauri::AppHandle, stop_servers: bool) -> Result<(), String> {
+    use tauri::Manager;
+    let state = app.state::<crate::AppState>();
+    let slot = app.state::<UpdateSlot>();
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    if slot
+        .busy
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        return Err("Обновление уже выполняется".into());
+    }
+    let _busy = DownloadGuard(&slot.busy);
+    let gate = state.update_gate.update()?;
+    if !state
+        .running_instances
+        .lock()
+        .map_err(|_| "Ошибка состояния игры")?
+        .is_empty()
+        || state
+            .instances
             .lock()
             .map_err(|_| "Ошибка состояния игры")?
-            .is_empty()
-            || state
-                .instances
-                .lock()
-                .map_err(|_| "Ошибка состояния игры")?
-                .iter()
-                .any(|x| matches!(x.status.as_str(), "running" | "preparing"))
-        {
-            return Err("Закройте Minecraft и дождитесь завершения его подготовки".into());
+            .iter()
+            .any(|x| matches!(x.status.as_str(), "running" | "preparing"))
+    {
+        return Err("Закройте Minecraft и дождитесь завершения его подготовки".into());
+    }
+    let has_servers = !state.server_mgr.running.lock()
+        .map_err(|_| "Ошибка состояния серверов")?.is_empty();
+    if has_servers && !stop_servers {
+        return Err("Для обновления требуется остановить работающие серверы".into());
+    }
+    let kind = current_artifact_kind()?;
+    let prepared_guard = slot
+        .prepared
+        .lock()
+        .map_err(|_| "Ошибка хранилища обновления")?;
+    let prepared = prepared_guard
+        .as_ref()
+        .ok_or("Сначала скачайте и проверьте обновление")?;
+    if crate::core::launcher_release::artifact_name(&prepared.version, kind)?
+        != prepared.file_name
+    {
+        return Err("Формат скачанного обновления не совпадает с установкой".into());
+    }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Не найден исполняемый файл: {e}"))?;
+    let stage = tempfile::Builder::new()
+        .prefix("hostdeck-update-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let helper = stage.path().join("hostdeck-update-helper.exe");
+    std::fs::copy(&exe, &helper)
+        .map_err(|e| format!("Не удалось подготовить обновление: {e}"))?;
+    std::fs::write(stage.path().join("artifact"), &prepared.bytes)
+        .map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(&helper)
+        .arg("--hostdeck-apply-update")
+        .arg(std::process::id().to_string())
+        .arg(&exe)
+        .arg(kind)
+        .arg(&prepared.version)
+        .arg(&prepared.file_name)
+        .arg(&prepared.checksum)
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить помощник обновления: {e}"))?;
+    drop(prepared_guard);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !stage.path().join("ready").is_file() {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("Помощник обновления завершился: {status}"));
         }
-        let servers: Vec<u32> = state
-            .server_mgr
-            .running
-            .lock()
-            .map_err(|_| "Ошибка состояния серверов")?
-            .keys()
-            .copied()
-            .collect();
-        if !servers.is_empty() && !stop_servers {
-            return Err("Для обновления требуется остановить работающие серверы".into());
-        }
-        let kind = current_artifact_kind()?;
-        let prepared_guard = slot
-            .prepared
-            .lock()
-            .map_err(|_| "Ошибка хранилища обновления")?;
-        let prepared = prepared_guard
-            .as_ref()
-            .ok_or("Сначала скачайте и проверьте обновление")?;
-        if crate::core::launcher_release::artifact_name(&prepared.version, kind)?
-            != prepared.file_name
-        {
-            return Err("Формат скачанного обновления не совпадает с установкой".into());
-        }
-        let exe =
-            std::env::current_exe().map_err(|e| format!("Не найден исполняемый файл: {e}"))?;
-        let stage = tempfile::Builder::new()
-            .prefix("hostdeck-update-")
-            .tempdir()
-            .map_err(|e| e.to_string())?;
-        let helper = stage.path().join("hostdeck-update-helper.exe");
-        std::fs::copy(&exe, &helper)
-            .map_err(|e| format!("Не удалось подготовить обновление: {e}"))?;
-        std::fs::write(stage.path().join("artifact"), &prepared.bytes)
-            .map_err(|e| e.to_string())?;
-        let mut child = std::process::Command::new(&helper)
-            .arg("--hostdeck-apply-update")
-            .arg(std::process::id().to_string())
-            .arg(&exe)
-            .arg(kind)
-            .arg(&prepared.version)
-            .arg(&prepared.file_name)
-            .arg(&prepared.checksum)
-            .spawn()
-            .map_err(|e| format!("Не удалось запустить помощник обновления: {e}"))?;
-        drop(prepared_guard);
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !stage.path().join("ready").is_file() {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!("Помощник обновления завершился: {status}"));
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Помощник обновления не ответил".into());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        for id in servers {
-            if let Err(e) = state.server_mgr.stop_server(&state.dirs, id) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Не удалось остановить сервер S{id}: {e}"));
-            }
-        }
-        if !state
-            .server_mgr
-            .running
-            .lock()
-            .map_err(|_| "Ошибка состояния серверов")?
-            .is_empty()
-        {
+        if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Не все серверы остановлены".into());
+            return Err("Помощник обновления не ответил".into());
         }
-        let _preserved_stage = stage.keep();
-        // Keep the launch gate closed until process exit; the helper waits on
-        // this process handle before replacing any file or starting installers.
-        std::mem::forget(gate);
-        app.exit(0);
-        Ok(())
+        std::thread::sleep(Duration::from_millis(100));
     }
+    if let Err(e) = state.server_mgr.stop_all(&state.dirs) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("Не удалось остановить серверы перед обновлением: {e}"));
+    }
+    if !state
+        .server_mgr
+        .running
+        .lock()
+        .map_err(|_| "Ошибка состояния серверов")?
+        .is_empty()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Не все серверы остановлены".into());
+    }
+    let _preserved_stage = stage.keep();
+    // Keep the launch gate closed until process exit; the helper waits on
+    // this process handle before replacing any file or starting installers.
+    std::mem::forget(gate);
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg(test)]

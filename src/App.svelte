@@ -430,6 +430,7 @@
         };
       },
       onServerNetProbe: rememberProbe,
+      onServerStopError: (error) => addToast(error, 'err'),
       onDiagSwitchView: (v) => {
         const valid: NavView[] = [
           'instances',

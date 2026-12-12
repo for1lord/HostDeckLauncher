@@ -645,56 +645,142 @@ impl ServerManager {
     }
 
     pub fn stop_server(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
+        self.stop_server_with_mode(dirs, sid, false)
+    }
+
+    pub fn stop_server_with_mode(&self, dirs: &AppDirs, sid: u32, force: bool) -> Result<(), String> {
         let _op = self.begin_operation(sid)?;
-        self.stop_server_inner(dirs, sid)
+        self.stop_server_inner_with_timeout(dirs, sid, force, server_stop_timeout())
     }
 
     fn stop_server_inner(&self, dirs: &AppDirs, sid: u32) -> Result<(), String> {
-        let rs_opt = {
-            let mut run = self.running.lock().unwrap();
-            run.remove(&sid)
-        };
-        if let Some(mut rs) = rs_opt {
-            release_running_cap(&mut rs);
-            if let Some(ref mut stdin) = rs.child.stdin {
-                let _ = stdin.write_all(b"stop\n");
-                let _ = stdin.flush();
-            }
-            for _ in 0..20 {
-                if let Ok(Some(_)) = rs.child.try_wait() {
-                    break;
+        self.stop_server_inner_with_timeout(dirs, sid, false, server_stop_timeout())
+    }
+
+    fn stop_server_inner_with_timeout(
+        &self, dirs: &AppDirs, sid: u32, force: bool, grace_period: Duration,
+    ) -> Result<(), String> {
+        // Keep the child in the map until the process exits, including on a
+        // timeout. This prevents a second start and allows an explicit retry.
+        let was_running = {
+            let mut running = self.running.lock().unwrap();
+            if let Some(rs) = running.get_mut(&sid) {
+                if rs.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                    if force {
+                        kill_process_tree(rs.pid);
+                        if let Err(e) = rs.child.kill() {
+                            if rs.child.try_wait().map_err(|e| e.to_string())?.is_none() {
+                                return Err(format!("Не удалось завершить сервер: {e}"));
+                            }
+                        }
+                    } else {
+                        let stdin = rs.child.stdin.as_mut().ok_or("Нет доступа к консоли сервера")?;
+                        let sent = stdin.write_all(b"stop\n").and_then(|_| stdin.flush());
+                        if let Err(e) = sent {
+                            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                                return Err(format!("Не удалось отправить команду stop: {e}"));
+                            }
+                            // The JVM may already be shutting down.
+                        }
+                    }
+                    release_running_cap(rs);
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                true
+            } else {
+                false
             }
-            if rs.child.try_wait().ok().flatten().is_none() {
-                kill_process_tree(rs.pid);
-                let _ = rs.child.kill();
-                let _ = rs.child.wait();
+        };
+        if was_running {
+            {
+                let mut servers = self.servers.lock().unwrap();
+                if let Some(item) = servers.iter_mut().find(|x| x.id == sid) {
+                    item.status = "stopping".into();
+                    item.cpu_limit_applied = None;
+                    item.cpu_limit_check = None;
+                }
+            }
+
+            let timeout = if force { Duration::from_secs(10) } else { grace_period };
+            let result = self.wait_for_server_exit(sid, timeout);
+            if !matches!(result, Ok(true)) {
+                let running = self.running.lock().unwrap();
+                if running.contains_key(&sid) {
+                    let mut servers = self.servers.lock().unwrap();
+                    if let Some(item) = servers.iter_mut().find(|x| x.id == sid) {
+                        item.status = "running".into();
+                    }
+                    return Err(match result {
+                        Err(err) => err,
+                        _ if force => "Не удалось дождаться завершения процесса сервера".into(),
+                        _ => format!(
+                            "Сервер не остановился за {} с. Процесс не завершён принудительно. Дождитесь сохранения или выберите «Принудительно остановить».",
+                            timeout.as_secs(),
+                        ),
+                    });
+                }
+                // A background tick may have observed the exit just after timeout.
             }
         }
-        {
-            let mut list = self.servers.lock().unwrap();
-            if let Some(item) = list.iter_mut().find(|x| x.id == sid) {
-                item.status = "stopped".to_owned();
-                item.cpu = 0.0;
-                item.ram_use_gb = 0.0;
-                item.ping_ms = None;
-                item.uptime_sec = 0;
-                item.cpu_limit_applied = None;
-                item.cpu_limit_check = None;
-            }
-            let _ = save_json_atomic(&dirs.servers_file, &*list);
+
+        let mut list = self.servers.lock().unwrap();
+        if let Some(item) = list.iter_mut().find(|x| x.id == sid) {
+            item.status = "stopped".to_owned();
+            item.cpu = 0.0;
+            item.ram_use_gb = 0.0;
+            item.ping_ms = None;
+            item.uptime_sec = 0;
+            item.cpu_limit_applied = None;
+            item.cpu_limit_check = None;
         }
+        let _ = save_json_atomic(&dirs.servers_file, &*list);
         Ok(())
     }
 
-    pub fn stop_all(&self, dirs: &AppDirs) {
-        let sids: Vec<u32> = {
-            let run = self.running.lock().unwrap();
-            run.keys().copied().collect()
-        };
-        for sid in sids {
-            let _ = self.stop_server(dirs, sid);
+    fn wait_for_server_exit(&self, sid: u32, timeout: Duration) -> Result<bool, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let exited = {
+                let mut running = self.running.lock().unwrap();
+                let exited = match running.get_mut(&sid) {
+                    None => true, // A metrics tick already reaped the process.
+                    Some(rs) => rs.child.try_wait().map_err(|e| e.to_string())?.is_some(),
+                };
+                if exited {
+                    if let Some(mut rs) = running.remove(&sid) {
+                        release_running_cap(&mut rs);
+                    }
+                }
+                exited
+            };
+            if exited {
+                return Ok(true);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(false);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(200)));
+        }
+    }
+
+    pub fn stop_all(&self, dirs: &AppDirs) -> Result<(), String> {
+        let sids: Vec<u32> = self.running.lock().unwrap().keys().copied().collect();
+        let failures = std::thread::scope(|scope| {
+            let workers: Vec<_> = sids.into_iter().map(|sid| {
+                (sid, scope.spawn(move || self.stop_server(dirs, sid)))
+            }).collect();
+            workers.into_iter().filter_map(|(sid, worker)| {
+                match worker.join() {
+                    Ok(Ok(())) => None,
+                    Ok(Err(err)) => Some(format!("S{sid}: {err}")),
+                    Err(_) => Some(format!("S{sid}: ошибка остановки")),
+                }
+            }).collect::<Vec<_>>()
+        });
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("\n"))
         }
     }
 
@@ -862,7 +948,7 @@ impl ServerManager {
         let bkp_dir = dirs.server_backup_dir(sid);
         fs::create_dir_all(&bkp_dir).map_err(|e| e.to_string())?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let file = format!("backup-{now}.zip");
+        let file = format!("backup-{now}-{}.zip", uuid::Uuid::new_v4().simple());
         let dst = bkp_dir.join(&file);
         let stats = backup_zip(&srv_dir, Some(&bkp_dir), &dst)?;
         let item = BackupItem {
@@ -1051,6 +1137,15 @@ fn apply_cpu_cap(pid: u32, limit: u32) -> (CpuLimitApplied, usize, Option<Arc<At
         None,
         None,
     )
+}
+
+fn server_stop_timeout() -> Duration {
+    let seconds = std::env::var("HOSTDECK_SERVER_STOP_TIMEOUT_SECS").ok();
+    parse_server_stop_timeout(seconds.as_deref())
+}
+
+fn parse_server_stop_timeout(seconds: Option<&str>) -> Duration {
+    Duration::from_secs(seconds.and_then(|s| s.parse::<u64>().ok()).unwrap_or(60).clamp(30, 120))
 }
 
 fn release_running_cap(rs: &mut RunningServer) {
@@ -2406,5 +2501,76 @@ mod quick_command_tests {
         assert_eq!(mgr.server(one.id).unwrap().quick_commands, vec!["/my:command value"]);
         mgr.set_quick_commands(&dirs, one.id, vec![]).unwrap();
         assert!(ServerManager::load(&dirs).server(one.id).unwrap().quick_commands.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn graceful_stop_timeout_is_sixty_seconds_by_default_and_clamped() {
+        assert_eq!(parse_server_stop_timeout(None), Duration::from_secs(60));
+        assert_eq!(parse_server_stop_timeout(Some("bad")), Duration::from_secs(60));
+        assert_eq!(parse_server_stop_timeout(Some("4")), Duration::from_secs(30));
+        assert_eq!(parse_server_stop_timeout(Some("90")), Duration::from_secs(90));
+        assert_eq!(parse_server_stop_timeout(Some("999")), Duration::from_secs(120));
+    }
+
+    #[test]
+    fn shutdown_fixture_child() {
+        let Some(root) = std::env::var_os("HOSTDECK_SHUTDOWN_TEST_FIXTURE") else {
+            return; // Normal runs of the test suite do not set up a child.
+        };
+        let root = PathBuf::from(root);
+        fs::write(root.join("ready"), b"ready").unwrap();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "stop");
+        fs::write(root.join("received"), b"stop").unwrap();
+        // Keep simulating a JVM that is busy saving; the parent must not kill it.
+        line.clear();
+        let _ = std::io::stdin().read_line(&mut line);
+    }
+
+    #[test]
+    fn graceful_timeout_does_not_kill_or_forget_the_process() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(root.path()));
+        let manager = ServerManager::default();
+        let entry = manager.create_server(&dirs, "test".into(), "vanilla".into(), "1.21".into(), None, 1.0, 100, None);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["shutdown_fixture_child", "--nocapture"])
+            .env("HOSTDECK_SHUTDOWN_TEST_FIXTURE", root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn().unwrap();
+        let pid = child.id();
+        manager.running.lock().unwrap().insert(entry.id, RunningServer {
+            child, pid, started_at: Instant::now(), job_handle: 0,
+            linux_stop: None, linux_join: None, prev_cpu_ticks: None,
+            prev_linux_cpu: None, cpu_peak: 0.0,
+        });
+
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        let ready = root.path().join("ready");
+        while !ready.exists() && Instant::now() < ready_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let result = manager.stop_server_inner_with_timeout(
+            &dirs, entry.id, false, Duration::from_millis(750),
+        );
+        let still_running = manager.running.lock().unwrap().get_mut(&entry.id)
+            .is_some_and(|rs| rs.child.try_wait().unwrap().is_none());
+
+        // Reap the child before assertions, even if a regression changed the result.
+        manager.stop_server_with_mode(&dirs, entry.id, true).unwrap();
+        assert!(ready.exists(), "fixture did not start");
+        assert!(root.path().join("received").exists(), "fixture did not receive stop");
+        let err = result.unwrap_err();
+        assert!(err.contains("Процесс не завершён принудительно"));
+        assert!(still_running);
+        assert!(manager.running.lock().unwrap().is_empty());
     }
 }

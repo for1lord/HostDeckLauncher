@@ -38,6 +38,7 @@ pub fn make_offline_account(username: &str) -> Result<Account, String> {
         uuid: offline_uuid(clean),
         access_token: None,
         refresh_token: None,
+        protected_session: None,
         expires_at: None,
         skin_url: None,
         skin_variant: "classic".to_owned(),
@@ -300,7 +301,7 @@ pub async fn exchange_live_code(code: &str) -> Result<Account, String> {
 
 pub async fn refresh_microsoft_account(acc: &Account, custom_client_id: &str) -> Result<Account, String> {
     let Some(ref rt) = acc.refresh_token else {
-        return Err("Нет refresh_token для обновления сессии".to_owned());
+        return Err("Сессия Microsoft недоступна. Войдите в аккаунт заново.".to_owned());
     };
     let client = reqwest::Client::new();
     let effective_cid = acc
@@ -496,6 +497,7 @@ async fn finish_xbox_mc_chain(
         uuid,
         access_token: Some(mc_token),
         refresh_token,
+        protected_session: None,
         expires_at: Some(now_unix() + expires_in - 120),
         skin_url,
         skin_variant,

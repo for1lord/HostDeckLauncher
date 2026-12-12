@@ -139,6 +139,10 @@
   let saving = $state(false);
   let toggling = $state(false);
   let restarting = $state(false);
+  let stoppingId = $state<number | null>(null);
+  let confirmForceId = $state<number | null>(null);
+  let forceTimer: ReturnType<typeof setTimeout> | null = null;
+  let deleting = $state(false);
   let backingUp = $state(false);
   let confirmDelete = $state(false);
   let deleteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -282,13 +286,15 @@
 
   async function toggleRun() {
     const srv = server;
-    if (!srv || serverBusy || toggling || restarting || !['stopped', 'running'].includes(srv.status)) return;
+    if (!srv || serverBusy || toggling || restarting || deleting || !['stopped', 'running'].includes(srv.status)) return;
     if (srv.status === 'stopped' && !coreAllowsStart()) return;
+    confirmForceId = null;
     toggling = true;
     try {
       if (srv.status === 'running') {
+        stoppingId = srv.id;
         await api.stopServer(srv.id);
-        onToast('Отправлена команда остановки сервера', 'info');
+        onToast('Сервер остановлен', 'ok');
       } else {
         if (draftDirty) {
           const ok = await saveServer(true);
@@ -311,20 +317,45 @@
       onToast(String(e), 'err');
     } finally {
       toggling = false;
+      stoppingId = null;
+    }
+  }
+
+  async function forceStopServer() {
+    const srv = server;
+    if (!srv || srv.status !== 'running' || serverBusy || toggling || restarting || deleting) return;
+    if (confirmForceId !== srv.id) {
+      confirmForceId = srv.id;
+      if (forceTimer) clearTimeout(forceTimer);
+      forceTimer = setTimeout(() => { confirmForceId = null; }, 10_000);
+      return;
+    }
+    confirmForceId = null;
+    toggling = true;
+    try {
+      await api.forceStopServer(srv.id);
+      onToast('Сервер принудительно остановлен', 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      toggling = false;
     }
   }
 
   async function restartServer() {
     const srv = server;
-    if (!srv || serverBusy || restarting || toggling || srv.status !== 'running') return;
+    if (!srv || serverBusy || restarting || toggling || deleting || srv.status !== 'running') return;
     if (!coreAllowsStart()) return;
+    confirmForceId = null;
     restarting = true;
     try {
       if (draftDirty) {
         const ok = await saveServer(true);
         if (!ok) return;
       }
+      stoppingId = srv.id;
       await api.stopServer(srv.id);
+      stoppingId = null;
       if (autoUpdateMods) {
         await autoUpdateModsBeforeLaunch({
           targetKind: 'server',
@@ -341,6 +372,7 @@
       onToast(String(e), 'err');
     } finally {
       restarting = false;
+      stoppingId = null;
     }
   }
 
@@ -425,7 +457,7 @@
   }
 
   async function removeServer() {
-    if (!server) return;
+    if (!server || serverBusy || toggling || restarting || deleting) return;
     if (!confirmDelete) {
       confirmDelete = true;
       if (deleteTimer) clearTimeout(deleteTimer);
@@ -437,12 +469,16 @@
     }
     confirmDelete = false;
     const id = server.id;
+    confirmForceId = null;
+    deleting = true;
     try {
       await api.deleteServer(id);
       onDeleted(id);
       onToast('Сервер удалён', 'ok');
     } catch (e) {
       onToast(String(e), 'err');
+    } finally {
+      deleting = false;
     }
   }
 </script>
@@ -634,17 +670,24 @@
           <button
             type="button"
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
-            disabled={serverBusy || toggling || restarting || !['stopped', 'running'].includes(server.status)}
+            disabled={serverBusy || toggling || restarting || deleting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
           >
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
-            <span>{server.status === 'running' ? 'Остановить сервер' : 'Запустить сервер'}</span>
+            <span>{stoppingId === server.id || server.status === 'stopping' ? 'Остановка и сохранение…' : server.status === 'running' ? 'Остановить сервер' : 'Запустить сервер'}</span>
           </button>
 
           {#if server.status === 'running'}
-            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting} onclick={restartServer}>
+            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={restartServer}>
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
+            </button>
+            {#if confirmForceId === server.id}
+              <span class="hint">Несохранённые изменения могут потеряться.</span>
+              <button type="button" class="btn-secondary" onclick={() => confirmForceId = null}>Отмена</button>
+            {/if}
+            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={forceStopServer}>
+              <span>{confirmForceId === server.id ? 'Подтвердить принудительную остановку' : 'Принудительно остановить'}</span>
             </button>
           {/if}
 
@@ -653,7 +696,7 @@
           <button
             type="button"
             class="btn-danger"
-            disabled={serverBusy}
+            disabled={serverBusy || toggling || restarting || deleting}
             onclick={removeServer}
             data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить сервер и его файлы'}
             aria-label="Удалить сервер"

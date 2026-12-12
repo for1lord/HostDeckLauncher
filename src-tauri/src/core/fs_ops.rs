@@ -1,14 +1,11 @@
-use rayon::prelude::*;
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Cursor, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
-
-const SMALL_FILE_THRESHOLD: u64 = 16 * 1024 * 1024;
 
 // On Windows junctions and other reparse points can redirect traversal too.
 pub(super) fn is_link(meta: &fs::Metadata) -> bool {
@@ -69,6 +66,7 @@ fn tree_entries<'a>(
 ) -> impl Iterator<Item = Result<walkdir::DirEntry, walkdir::Error>> + 'a {
     WalkDir::new(root)
         .follow_links(false)
+        .follow_root_links(false)
         .into_iter()
         .filter_entry(move |entry| {
             !entry.file_type().is_dir() || !exclude.iter().any(|p| p == entry.path())
@@ -90,38 +88,14 @@ pub(super) fn dir_size_except(path: &Path, exclude: &[PathBuf]) -> u64 {
         .sum()
 }
 
-fn path_to_zip_name(rel: &Path) -> String {
-    rel.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-struct FileEntry {
-    abs: PathBuf,
-    rel: String,
-    size: u64,
-}
-
-fn compress_single_entry(abs: &Path, rel: &str, size: u64) -> Option<(String, Vec<u8>, u64)> {
-    let f = File::open(abs).ok()?;
-    let mut reader = BufReader::with_capacity(64 * 1024, f);
-    let mut data = Vec::with_capacity((size as usize).min(SMALL_FILE_THRESHOLD as usize + 1024));
-    reader.read_to_end(&mut data).ok()?;
-    let actual_size = data.len() as u64;
-    let buf = Cursor::new(Vec::with_capacity((data.len() / 2).max(256)));
-    let mut zw = ZipWriter::new(buf);
-    let opts = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(6))
-        .large_file(actual_size >= 0xFFFF_FFFF);
-    zw.start_file(rel, opts).ok()?;
-    zw.write_all(&data).ok()?;
-    let cursor = zw.finish().ok()?;
-    Some((rel.to_owned(), cursor.into_inner(), actual_size))
+fn path_to_zip_name(rel: &Path) -> Result<String, String> {
+    let parts: Option<Vec<_>> = rel.components().map(|component| {
+        let std::path::Component::Normal(name) = component else { return None; };
+        name.to_str().filter(|name| !name.contains('\\'))
+    }).collect();
+    parts.filter(|parts| !parts.is_empty())
+        .map(|parts| parts.join("/"))
+        .ok_or_else(|| format!("Имя файла не подходит для ZIP: {}", rel.display()))
 }
 
 pub struct BackupStats {
@@ -143,83 +117,78 @@ pub(super) fn backup_zip_except(
     exclude: &[PathBuf],
     dst_zip: &Path,
 ) -> Result<BackupStats, String> {
-    if let Some(parent) = dst_zip.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create backup dir failed: {e}"))?;
+    let parent = dst_zip.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("create backup dir failed: {e}"))?;
+    let root = fs::symlink_metadata(src_dir).map_err(|e| format!("read backup source: {e}"))?;
+    if !root.is_dir() || is_link(&root) {
+        return Err("Для резервной копии нужна обычная папка".into());
     }
 
-    let mut small_files = Vec::new();
-    let mut large_files = Vec::new();
-    let mut small_total = 0u64;
-
+    // Snapshot the list before creating the staging file (even if the output
+    // folder is inside the source). Never publish an archive with skipped entries.
+    let mut files = Vec::new();
     for entry in tree_entries(src_dir, exclude) {
         let entry = entry.map_err(|e| format!("read backup source: {e}"))?;
-        if !entry.file_type().is_file() {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if is_link(&meta) || !(meta.is_dir() || meta.is_file()) {
+            return Err(format!("Резервная копия содержит ссылку или специальный файл: {}", path.display()));
+        }
+        if meta.is_dir() || entry.file_name() == "session.lock" {
             continue;
         }
-        if entry.file_name() == "session.lock" {
-            continue;
-        }
-        let Ok(r) = entry.path().strip_prefix(src_dir) else { continue; };
-        let rel = path_to_zip_name(r);
-        if rel.is_empty() {
-            continue;
-        }
-        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        let item = FileEntry { abs: entry.path().to_path_buf(), rel, size };
-        if size <= SMALL_FILE_THRESHOLD {
-            small_total += size;
-            small_files.push(item);
-        } else {
-            large_files.push(item);
-        }
+        let rel = path.strip_prefix(src_dir).map_err(|e| e.to_string())?;
+        files.push((path.to_owned(), path_to_zip_name(rel)?, meta.len(), meta.modified()
+            .map_err(|e| format!("read {}: {e}", path.display()))?));
     }
 
-    let out_file = File::create(dst_zip).map_err(|e| format!("create zip failed: {e}"))?;
-    let writer = BufWriter::with_capacity(256 * 1024, out_file);
-    let mut zw = ZipWriter::new(writer);
+    let mut stage = tempfile::Builder::new().prefix(".hostdeck-backup-").tempfile_in(parent)
+        .map_err(|e| format!("create zip staging file: {e}"))?;
+    let mut zw = ZipWriter::new(BufWriter::with_capacity(256 * 1024, stage.as_file_mut()));
     let mut raw_bytes = 0u64;
-
-    if small_files.len() >= 8 && small_total >= 512 * 1024 {
-        let compressed: Vec<(String, Vec<u8>, u64)> = small_files
-            .par_iter()
-            .filter_map(|e| compress_single_entry(&e.abs, &e.rel, e.size))
-            .collect();
-        for (rel, mini, size) in compressed {
-            if let Ok(mut archive) = ZipArchive::new(Cursor::new(mini)) {
-                if let Ok(entry) = archive.by_index_raw(0) {
-                    if zw.raw_copy_file_rename(entry, &rel).is_ok() {
-                        raw_bytes += size;
-                    }
-                };
-            }
-        }
-    } else {
-        large_files.splice(0..0, small_files);
-    }
-
-    for lf in large_files {
-        let Ok(f) = File::open(&lf.abs) else { continue; };
+    for (abs, rel, size, modified) in &files {
+        let mut reader = BufReader::with_capacity(256 * 1024, File::open(abs)
+            .map_err(|e| format!("open {}: {e}", abs.display()))?);
         let opts = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(6))
-            .large_file(lf.size >= 0xFFFF_FFFF);
-        if zw.start_file(&lf.rel, opts).is_err() {
-            continue;
+            .large_file(*size >= 0xFFFF_FFFF);
+        zw.start_file(rel, opts).map_err(|e| format!("zip entry {rel}: {e}"))?;
+        let copied = std::io::copy(&mut reader.by_ref().take(size.saturating_add(1)), &mut zw)
+            .map_err(|e| format!("zip write {rel}: {e}"))?;
+        let after = fs::symlink_metadata(abs).map_err(|e| format!("read {}: {e}", abs.display()))?;
+        if copied != *size || is_link(&after) || after.len() != *size
+            || after.modified().map_err(|e| format!("read {}: {e}", abs.display()))? != *modified {
+            return Err(format!("Файл изменился во время резервного копирования: {}", abs.display()));
         }
-        let mut reader = BufReader::with_capacity(256 * 1024, f);
-        match std::io::copy(&mut reader, &mut zw) {
-            Ok(n) => raw_bytes += n,
-            Err(e) => {
-                let _ = fs::remove_file(dst_zip);
-                return Err(format!("zip write failed: {e}"));
+        raw_bytes += copied;
+    }
+    let mut writer = zw.finish().map_err(|e| format!("zip finish failed: {e}"))?;
+    writer.flush().map_err(|e| format!("zip flush failed: {e}"))?;
+    drop(writer);
+    stage.as_file().sync_all().map_err(|e| format!("zip sync failed: {e}"))?;
+
+    // Read every entry (zip verifies its CRC at EOF) and verify the inventory.
+    {
+        let mut archive = ZipArchive::new(BufReader::new(stage.reopen().map_err(|e| e.to_string())?))
+            .map_err(|e| format!("zip verify failed: {e}"))?;
+        if archive.len() != files.len() {
+            return Err("Количество файлов в резервной копии не совпадает".into());
+        }
+        for (_, rel, size, _) in &files {
+            let mut item = archive.by_name(rel).map_err(|e| format!("zip verify {rel}: {e}"))?;
+            let actual = std::io::copy(&mut item, &mut std::io::sink())
+                .map_err(|e| format!("zip verify {rel}: {e}"))?;
+            if actual != *size {
+                return Err(format!("Неверный размер файла в резервной копии: {rel}"));
             }
         }
     }
 
-    let mut w = zw.finish().map_err(|e| format!("zip finish failed: {e}"))?;
-    w.flush().map_err(|e| format!("zip flush failed: {e}"))?;
-    drop(w);
-    let zip_bytes = fs::metadata(dst_zip).map(|m| m.len()).unwrap_or(0);
+    let zip_bytes = stage.as_file().metadata().map_err(|e| e.to_string())?.len();
+    stage.persist_noclobber(dst_zip).map_err(|e| format!("publish backup: {e}"))?;
     Ok(BackupStats { raw_bytes, zip_bytes })
 }
 
@@ -261,4 +230,47 @@ fn copy_tree(src: &Path, dst: &Path, exclude: &[PathBuf], reject_special: bool) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn publishes_only_a_complete_archive_and_never_replaces_one() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source");
+        fs::create_dir_all(src.join("region")).unwrap();
+        fs::write(src.join("region/r.0.0.mca"), b"region").unwrap();
+        fs::write(src.join("level.dat"), b"level").unwrap();
+        fs::write(src.join("session.lock"), b"skip").unwrap();
+        let dst = root.path().join("backup.zip");
+        let stats = backup_zip(&src, None, &dst).unwrap();
+        assert_eq!(stats.raw_bytes, 11);
+        let mut archive = ZipArchive::new(File::open(&dst).unwrap()).unwrap();
+        assert_eq!(archive.len(), 2);
+        let mut data = String::new();
+        archive.by_name("region/r.0.0.mca").unwrap().read_to_string(&mut data).unwrap();
+        assert_eq!(data, "region");
+        drop(archive);
+
+        let previous = fs::read(&dst).unwrap();
+        fs::write(src.join("level.dat"), b"changed").unwrap();
+        assert!(backup_zip(&src, None, &dst).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), previous);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fails_instead_of_silently_skipping_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source");
+        fs::create_dir(&src).unwrap();
+        std::os::unix::fs::symlink(src.join("missing"), src.join("level.dat")).unwrap();
+        let dst = root.path().join("backup.zip");
+        assert!(backup_zip(&src, None, &dst).is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 }
