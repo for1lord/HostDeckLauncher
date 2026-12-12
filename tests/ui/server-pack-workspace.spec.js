@@ -13,7 +13,7 @@ async function openPackServer(page) {
       ? { state: 'detected', core: { name: 'paper', mcVersion: '1.20.1', loaderVersion: null } } : { state: 'unknown' };
   }; }, pack);
   await start(page); await nav(page, /^Серверы/);
-  await button(page.locator('.sidebar'), /^S3 Prominence_/).click();
+  await button(page.locator('.sidebar'), `${pack} (S3)`).click();
 }
 
 test('an online Paper pack can show mods on disk even with zero plugins, without changing its core', async ({ page }) => {
