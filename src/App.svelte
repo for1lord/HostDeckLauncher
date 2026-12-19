@@ -14,12 +14,14 @@
   import InstancesView from './components/InstancesView.svelte';
   import ServersView from './components/ServersView.svelte';
   import SettingsView from './components/SettingsView.svelte';
+  import ToastHost from './components/ToastHost.svelte';
   import SidebarRail from './components/SidebarRail.svelte';
   import SidePanel from './components/SidePanel.svelte';
   import TopBar from './components/TopBar.svelte';
   import WorldsView from './components/WorldsView.svelte';
   import { api, isTauriEnv, subscribeEvents } from './lib/api';
   import { CatalogDownloads, packResult, unfinished } from './lib/catalogDownloads.svelte';
+  import { ToastStore } from './lib/toasts.svelte';
   import type {
     Account,
     Instance,
@@ -33,12 +35,6 @@
     ServerTab,
   } from './lib/types';
 
-  interface Toast {
-    id: number;
-    msg: string;
-    kind: 'ok' | 'err' | 'info';
-  }
-
   let loaded = $state(false);
   let activeView = $state<NavView>('instances');
   let installingCoreIds = $state<number[]>([]);
@@ -46,6 +42,8 @@
   let serverSubTab = $state<ServerTab>('overview');
   let configuringCatalogKey = $state(false);
   let catalogProjectType = $state('mod');
+  const toastStore = new ToastStore();
+  const addToast = toastStore.add;
   const catalogDownloads = new CatalogDownloads(addToast);
   let catalogRepair = $state.raw<ModRepair | null>(null);
   const repairActions: RepairActions = {
@@ -175,6 +173,22 @@
     sidePanelCollapsed: false,
   });
 
+  // Very narrow windows (for example 960px at 150% UI scale) collapse the list
+  // for the session. The saved preference is left alone.
+  let narrow = $state(false);
+  let narrowExpanded = $state(false);
+  $effect(() => {
+    const query = window.matchMedia('(max-width: 760px)');
+    const update = () => {
+      narrow = query.matches;
+      if (!narrow) narrowExpanded = false;
+    };
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  });
+  let sideCollapsed = $derived(narrow ? !narrowExpanded : Boolean(settings.sidePanelCollapsed));
+
   let selectedInstanceId = $state<string | null>(null);
   let selectedServerId = $state<number | null>(null);
   let createModalMode = $state<'instance' | 'server' | null>(null);
@@ -183,9 +197,7 @@
   let instanceLogs = $state<Record<string, string>>({});
   let discoveredServerCommands = $state<Record<number, import('./lib/serverCommands').CommandWord[]>>({});
   let serverLogs = $state<Record<number, string>>({});
-  let toasts = $state<Toast[]>([]);
   let lastUiError = $state<string | null>(null);
-  let nextToastId = 1;
   let unsubs: (() => void)[] = [];
   let pendingRefreshTick = $state(0);
   let serverContentRevision = $state<Record<string, number>>({});
@@ -230,19 +242,6 @@
 
   let isServerSection = $derived(activeView === 'servers');
   let showSidePanel = $derived(activeView === 'instances' || isServerSection);
-
-  // Notices must remain readable above native modal dialogs.
-  function showNotice(node: HTMLElement) {
-    node.showPopover?.();
-  }
-
-  function addToast(msg: string, kind: 'ok' | 'err' | 'info' = 'info') {
-    const id = nextToastId++;
-    toasts = [...toasts, { id, msg, kind }];
-    setTimeout(() => {
-      toasts = toasts.filter((t) => t.id !== id);
-    }, 4500);
-  }
 
   async function refreshNetwork(notify = true) {
     if (refreshingNetwork) return;
@@ -639,11 +638,15 @@
   }
 
   function toggleSideCollapse() {
+    if (narrow) {
+      narrowExpanded = !narrowExpanded;
+      return;
+    }
     void saveSettings(s => ({ sidePanelCollapsed: !s.sidePanelCollapsed })).catch(e => addToast(String(e), 'err'));
   }
 </script>
 
-<div class="app" class:no-side={!showSidePanel} class:side-collapsed={showSidePanel && Boolean(settings.sidePanelCollapsed)}>
+<div class="app" class:no-side={!showSidePanel} class:side-collapsed={showSidePanel && sideCollapsed}>
   <SidebarRail
     {activeView}
     {runningInstances}
@@ -655,7 +658,7 @@
   {#if showSidePanel}
     <SidePanel
       mode={isServerSection ? 'servers' : 'instances'}
-      collapsed={Boolean(settings.sidePanelCollapsed)}
+      collapsed={sideCollapsed}
       {instances}
       {servers}
       selectedInstanceId={activeInstance?.id ?? null}
@@ -675,13 +678,20 @@
       {activeInstance}
       {activeServer}
       {activeView}
-      sidePanelCollapsed={Boolean(settings.sidePanelCollapsed)}
+      sidePanelCollapsed={sideCollapsed}
       {progress}
+      downloads={catalogDownloads}
       onOpenAccounts={() => selectNavView('accounts')}
+      onOpenCatalog={() => selectNavView('catalog')}
     />
 
     {#if !loaded}
-      <div class="empty">Загрузка HostDeck Launcher...</div>
+      <div class="loading-state" role="status">
+        <div class="loading-label"><span class="spinner" aria-hidden="true"></span>Загрузка HostDeck Launcher...</div>
+        <span class="skeleton skeleton-stage" aria-hidden="true"></span>
+        <span class="skeleton skeleton-row" aria-hidden="true"></span>
+        <span class="skeleton skeleton-row" aria-hidden="true"></span>
+      </div>
     {:else if activeView === 'instances'}
       <InstancesView
         instance={activeInstance}
@@ -853,13 +863,7 @@
   onToast={addToast}
 />
 
-{#if toasts.length > 0}
-  <div class="toast-wrap" aria-live="polite" popover="manual" use:showNotice>
-    {#each toasts as t (t.id)}
-      <div class="toast {t.kind}">{t.msg}</div>
-    {/each}
-  </div>
-{/if}
+<ToastHost store={toastStore} />
 
 {#if launcherRelease}
   <Modal label="Обновление лаунчера" onClose={closeLauncherRelease}>
@@ -878,16 +882,16 @@
     <div class="modal-actions">
       <button type="button" class="btn-secondary" disabled={downloadingLauncherRelease || installingLauncherRelease} onclick={closeLauncherRelease}>Позже</button>
       {#if !downloadedLauncherRelease}
-        <button type="button" class="btn-primary" disabled={downloadingLauncherRelease} onclick={downloadLauncherRelease}>
+        <button type="button" class="btn-primary" disabled={downloadingLauncherRelease} aria-busy={downloadingLauncherRelease} onclick={downloadLauncherRelease}>
           {downloadingLauncherRelease ? 'Загрузка и проверка SHA-256…' : 'Скачать обновление'}
         </button>
       {:else if confirmingServerStop}
         <button type="button" class="btn-secondary" disabled={installingLauncherRelease} onclick={() => (confirmingServerStop = false)}>Назад</button>
-        <button type="button" class="btn-primary" disabled={installingLauncherRelease} onclick={() => installLauncherRelease(true)}>
+        <button type="button" class="btn-primary" disabled={installingLauncherRelease} aria-busy={installingLauncherRelease} onclick={() => installLauncherRelease(true)}>
           {installingLauncherRelease ? 'Подготовка установки…' : 'Остановить серверы и установить'}
         </button>
       {:else}
-        <button type="button" class="btn-primary" disabled={installingLauncherRelease} onclick={requestLauncherInstall}>
+        <button type="button" class="btn-primary" disabled={installingLauncherRelease} aria-busy={installingLauncherRelease} onclick={requestLauncherInstall}>
           {installingLauncherRelease ? 'Подготовка установки…' : 'Установить обновление'}
         </button>
       {/if}

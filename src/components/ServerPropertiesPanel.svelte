@@ -676,8 +676,8 @@
 
 <div class="props-wrap">
   <div class="card props-toolbar">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1;min-width:220px">
-      <div style="position:relative;flex:1;min-width:200px;max-width:340px">
+    <div class="u-flex u-items-center u-gap-10 u-wrap u-grow" style="min-width:220px">
+      <div class="u-rel u-grow" style="min-width:200px;max-width:340px">
         <input
           class="inp"
           placeholder="Поиск настройки (чанки, view-distance, pvp, мобы, вайтлист...)"
@@ -703,15 +703,15 @@
       </button>
     </div>
 
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={saveAll}>
+    <div class="u-flex u-items-center u-wrap u-gap-s2">
+      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={saveAll} aria-busy={saving}>
         <span>{saving ? 'Сохранение...' : dirty ? 'Сохранить настройки*' : 'Сохранить настройки'}</span>
       </button>
     </div>
   </div>
 
   {#if !rawMode}
-    <div class="seg" style="flex-shrink:0">
+    <div class="seg u-noshrink">
       {#each CATEGORIES as cat}
         <button type="button" class:active={activeCat === cat.id} aria-pressed={activeCat === cat.id} onclick={() => selectCategory(cat.id)}>
           {cat.title}
@@ -725,14 +725,14 @@
   {:else if loadError}
     <div class="empty" role="alert">Не удалось прочитать server.properties: {loadError}. Нажмите «Перечитать», чтобы повторить.</div>
   {:else if rawMode}
-    <div class="card" style="flex:1;display:flex;flex-direction:column;gap:8px;min-height:0">
+    <div class="card u-grow u-flex u-col u-minh0 u-gap-s2">
       <h3>
         <span>Прямое редактирование server.properties</span>
         <span class="hint mono">Формат: ключ=значение</span>
       </h3>
       <textarea
-        class="inp mono"
-        style="flex:1;min-height:0;resize:none;line-height:1.5"
+        class="inp mono u-grow u-minh0"
+        style="resize:none;line-height:1.5"
         bind:value={rawText}
         oninput={() => (dirty = true)}
       ></textarea>
@@ -752,16 +752,16 @@
               {#each items as f (f.key)}
                 <div class="prop-item" data-tip={f.hint}>
                   {#if f.kind === 'bool'}
-                    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
-                      <div style="min-width:0">
+                    <div class="u-flex u-items-start u-between u-gap-s3">
+                      <div class="u-minw0">
                         <div class="prop-label">{f.label}</div>
                       </div>
                       <button
                         type="button"
                         aria-label={f.label}
                         aria-pressed={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
-                        class="switch"
-                        style="margin-top:2px"
+                        class="switch u-mt-2"
+                        
                         class:on={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
                         onclick={() => toggleBool(f.key)}
                       ></button>
@@ -770,7 +770,7 @@
                     {@const numVal = Number(propsMap[f.key] ?? f.min ?? 10)}
                     <div class="prop-head">
                       <div class="prop-label">{f.label}</div>
-                      <div style="display:flex;align-items:center;gap:6px">
+                      <div class="u-flex u-items-center u-gap-6">
                         <input
                           type="number"
                           aria-label={f.label}
@@ -783,11 +783,11 @@
                           oninput={(e) => setProp(f.key, (e.currentTarget as HTMLInputElement).value)}
                         />
                         {#if f.unit}
-                          <span class="val mono" style="color:var(--accent-primary);font-size:11.5px;font-weight:700">{f.unit}</span>
+                          <span class="val mono u-accent u-bold" style="font-size:11.5px">{f.unit}</span>
                         {/if}
                       </div>
                     </div>
-                    <div class="slider-row" style="margin-top:6px">
+                    <div class="slider-row u-mt-6">
                       <input
                         type="range"
                         aria-label={f.label}
@@ -851,7 +851,7 @@
           </h3>
 
           {#if extraKeys.length > 0}
-            <div class="props-grid" style="margin-bottom:12px">
+            <div class="props-grid u-mb-12">
               {#each extraKeys as ek (ek)}
                 <div class="prop-item">
                   <div class="prop-label mono">{ek}</div>
@@ -867,12 +867,12 @@
             </div>
           {/if}
 
-          <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
-            <div class="field" style="margin-bottom:0;flex:1;min-width:180px">
+          <div class="u-flex u-wrap u-gap-s2" style="align-items:end">
+            <div class="field u-mb-0 u-grow" style="min-width:180px">
               <label for="newPropKey">Новый ключ server.properties</label>
               <input id="newPropKey" class="inp mono" placeholder="например, simulation-distance" bind:value={customKey} />
             </div>
-            <div class="field" style="margin-bottom:0;flex:1;min-width:180px">
+            <div class="field u-mb-0 u-grow" style="min-width:180px">
               <label for="newPropVal">Значение</label>
               <input id="newPropVal" class="inp mono" placeholder="значение" bind:value={customVal} />
             </div>

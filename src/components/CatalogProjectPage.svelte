@@ -92,7 +92,7 @@
 
 <style>
   .project-page, .reader { min-width: 0; }
-  .page-bar, .hero, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+  .page-bar, .hero, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) 12px; }
   .page-bar { flex: none; }
   .page-bar span, .identity p, .install span { color: var(--text-secondary); font-size: 12px; }
   .reader { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }

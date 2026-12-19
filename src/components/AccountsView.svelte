@@ -171,14 +171,14 @@
     <div class="card">
       <h3>Добавить профиль игрока</h3>
 
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+      <div class="u-flex u-wrap u-mb-14 u-gap-s2">
         <button
           type="button"
           class="btn-primary"
           disabled={msLoggingIn}
           data-tip="Официальный вход Microsoft в отдельном изолированном окне (нужна лицензия Java Edition)"
           onclick={loginMs}
-        >
+         aria-busy={msLoggingIn}>
           {msLoggingIn ? 'Ожидание входа...' : 'Войти через Microsoft (WebView)'}
         </button>
         {#if customMsClientId.trim()}
@@ -194,16 +194,16 @@
       </div>
 
       {#if devicePrompt}
-        <div class="card" style="background:var(--bg-input);margin-bottom:14px">
+        <div class="card u-mb-14" style="background:var(--bg-input)">
           <div class="kv">
             <span>Страница входа</span>
             <span>{devicePrompt.verificationUri}</span>
           </div>
           <div class="kv">
             <span>Код устройства</span>
-            <span style="color:var(--accent-primary);font-weight:800">{devicePrompt.userCode}</span>
+            <span class="u-accent u-bolder">{devicePrompt.userCode}</span>
           </div>
-          <div style="display:flex;gap:8px;margin-top:10px">
+          <div class="u-flex u-mt-10 u-gap-s2">
             <button type="button" class="btn-primary" style="height:30px;font-size:11.5px" onclick={pollDeviceFlow}>
               Проверить подтверждение
             </button>
@@ -214,25 +214,25 @@
         </div>
       {/if}
 
-      <form onsubmit={addOffline} style="display:flex;gap:8px;align-items:end">
-        <div class="field" style="flex:1;margin-bottom:0" data-tip="Локальный ник с постоянным UUIDv3 для LAN-игры и серверов без online-mode">
+      <form onsubmit={addOffline} class="u-flex u-gap-s2" style="align-items:end">
+        <div class="field u-grow u-mb-0"  data-tip="Локальный ник с постоянным UUIDv3 для LAN-игры и серверов без online-mode">
           <label for="offNick">Оффлайн-профиль (без лицензии / локальный LAN)</label>
           <input id="offNick" class="inp" placeholder="StevePlayer" required maxlength="16" pattern="[A-Za-z0-9_]+" data-tip="1–16 латинских букв, цифр или _" bind:value={offlineNick} />
         </div>
         <button type="submit" class="btn-secondary">Создать</button>
       </form>
 
-      <h3 style="margin-top:18px">Сохранённые аккаунты ({accounts.length})</h3>
+      <h3 class="u-mt-18">Сохранённые аккаунты ({accounts.length})</h3>
       {#if accounts.length === 0}
         <div class="hint">Нет аккаунтов. Добавьте оффлайн-ник или лицензионный Microsoft аккаунт.</div>
       {:else}
         {#each accounts as acc (acc.id)}
           <div class="inst-item">
-            <div style="min-width:0">
+            <div class="u-minw0">
               <div class="nm">
                 {acc.username}
                 {#if acc.active}
-                  <span style="color:var(--accent-primary);font-size:10px;margin-left:6px">АКТИВЕН</span>
+                  <span class="u-accent u-ml-6" style="font-size:11px">АКТИВЕН</span>
                 {/if}
               </div>
               <div class="sz">
@@ -258,7 +258,7 @@
       {#if !activeAcc}
         <div class="hint">Сначала выберите аккаунт.</div>
       {:else}
-        <div style="display:flex;gap:16px;align-items:center;margin-bottom:14px">
+        <div class="u-flex u-items-center u-mb-14 u-gap-s4">
           <canvas
             bind:this={skinCanvas}
             width="128"
@@ -266,8 +266,8 @@
             style="width:112px;height:112px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-input);image-rendering:pixelated"
           ></canvas>
           <div>
-            <div style="font-size:16px;font-weight:800;color:var(--text-primary)">{activeAcc.username}</div>
-            <div class="hint" style="margin-top:3px">Модель рук: {activeAcc.skinVariant}</div>
+            <div class="u-bolder u-text-primary" style="font-size:16px">{activeAcc.username}</div>
+            <div class="hint u-mt-3">Модель рук: {activeAcc.skinVariant}</div>
             <div class="hint">Тип: {activeAcc.kind === 'microsoft' ? 'Лицензия Mojang' : 'Оффлайн (стандартный скин)'}</div>
           </div>
         </div>
@@ -301,7 +301,7 @@
           <span>Загрузить PNG скин (64×64)</span>
         </button>
         {#if activeAcc.kind !== 'microsoft'}
-          <p class="hint" style="margin-top:8px">
+          <p class="hint u-mt-8">
             Оффлайн-профили используют локальный ник и детерминированный UUIDv3; смена скина в облаке Mojang доступна для Microsoft-аккаунтов.
           </p>
         {/if}

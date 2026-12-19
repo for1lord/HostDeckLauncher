@@ -1,44 +1,9 @@
 <script lang="ts">
-  import { unfinished, type CatalogDownload, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
+  import { unfinished, type CatalogDownloads } from '../lib/catalogDownloads.svelte';
+  import { describeDownload } from '../lib/downloadStatus';
   import { ICONS } from '../lib/icons';
 
   let { downloads }: { downloads: CatalogDownloads } = $props();
-
-  const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-  function bytes(n: number) {
-    const units = ['Б', 'КиБ', 'МиБ', 'ГиБ'];
-    let i = 0;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return `${number.format(n)} ${units[i]}`;
-  }
-
-  interface Status { label: string; detail?: string; amount?: string; percent?: number }
-  function describe({ state }: CatalogDownload): Status {
-    if (state.kind === 'queued') return { label: 'В очереди' };
-    if (state.kind !== 'active') {
-      const labels = { installed: 'Установлено', warning: 'С предупреждениями', error: 'Ошибка' };
-      return { label: labels[state.kind], detail: state.detail };
-    }
-    const t = state.transfer;
-    if (!t) return { label: 'Подготовка' };
-    switch (t.kind) {
-      case 'staging': return { label: 'Чтение файла', detail: t.file, amount: `${bytes(t.copied)} из ${bytes(t.total)}`,
-        percent: t.total ? Math.floor(t.copied / t.total * 100) : undefined };
-      case 'dependency': return { label: 'Подбор зависимости', detail: t.project };
-      case 'serverSetup': return { label: 'Укажите версию и загрузчик сервера' };
-      case 'importing': return { label: 'Установка сборки' };
-      case 'packFiles': return { label: 'Установка сборки', detail: `Обработано файлов: ${t.processed} из ${t.total}`,
-        percent: t.total > 0 ? Math.floor(t.processed / t.total * 100) : undefined };
-      case 'file':
-        if (t.stage === 'downloading') {
-          const file = { label: 'Скачивание', detail: t.file };
-          if (!t.total) return { ...file, amount: `Получено: ${bytes(t.received)}` };
-          return { ...file, amount: `${bytes(t.received)} из ${bytes(t.total)}`,
-            percent: Math.min(100, Math.floor(t.received / t.total * 100)) };
-        }
-        return { label: t.stage === 'checking' ? 'Проверка файла' : 'Сохранение файла', detail: t.file };
-    }
-  }
 </script>
 
 <section class="downloads" aria-labelledby="catalog-downloads-title">
@@ -53,7 +18,7 @@
   {:else}
     <ol>
       {#each downloads.entries as entry (entry.id)}
-        {@const status = describe(entry)}
+        {@const status = describeDownload(entry)}
         <li data-state={entry.state.kind}>
           <strong>{entry.title}{entry.version ? ` · ${entry.version}` : ''}</strong>
           <div class="meta">{entry.source === 'local' ? 'Локальный файл' : entry.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} · {entry.destination}</div>
@@ -75,7 +40,7 @@
 </section>
 
 <style>
-  .downloads { display: flex; flex-direction: column; gap: 8px; min-height: 78px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+  .downloads { display: flex; flex-direction: column; gap: var(--space-2); min-height: 78px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
   .heading, .status { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .heading h3 { margin: 0; color: var(--text-secondary); gap: 6px; }
   .heading h3 span { display: inline-flex; }

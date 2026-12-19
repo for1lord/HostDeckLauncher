@@ -102,7 +102,7 @@
       <p class="hint path">Исходная папка: <span class="mono">{world.path || world.folder}</span></p>
       <div class="actions">
         <button type="button" class="btn-secondary mini" disabled={!world.path} onclick={() => world.path && openFolder(world.path)}>{@html ICONS.folder} Открыть папку мира</button>
-        <button type="button" class="btn-secondary mini" disabled={!!busy} onclick={backup}>{@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап мира'}</button>
+        <button type="button" class="btn-secondary mini" disabled={!!busy} onclick={backup} aria-busy={busy === 'backup'}>{@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап мира'}</button>
         {#if world.seed != null}<button type="button" class="btn-secondary mini" onclick={() => onCopySeed(world.seed!)}>Скопировать Seed</button>{/if}
       </div>
 
@@ -168,14 +168,14 @@
   <div class="modal-actions">
     <button type="button" class="btn-secondary" disabled={!!busy} onclick={close}>{done ? 'Готово' : 'Отмена'}</button>
     {#if !done}
-      <button type="button" class="btn-primary" disabled={!canCopy} onclick={copy}>{@html ICONS.upload} {busy === 'copy' ? 'Копирование…' : 'Скопировать на сервер'}</button>
+      <button type="button" class="btn-primary" disabled={!canCopy} onclick={copy} aria-busy={busy === 'copy'}>{@html ICONS.upload} {busy === 'copy' ? 'Копирование…' : 'Скопировать на сервер'}</button>
     {/if}
   </div>
 </Modal>
 
 <style>
   .transfer { overflow-wrap: anywhere; }
-  .eyebrow { color: var(--accent-primary); text-transform: uppercase; font-size: 10px; letter-spacing: .07em; font-weight: 800; }
+  .eyebrow { color: var(--accent-primary); text-transform: uppercase; font-size: 11px; letter-spacing: .07em; font-weight: 800; }
   .path, .section p, .result p { margin: 6px 0; }
   .actions, .target-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .target-row select { flex: 1 1 190px; min-width: 0; }
@@ -183,7 +183,7 @@
   .destination, .result { padding: 10px 12px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 12px; }
   .warning { color: var(--accent-primary); }
   .error { color: var(--semantic-danger); font-size: 12px; }
-  .confirm { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; font-size: 12px; }
+  .confirm { display: flex; align-items: baseline; gap: var(--space-2); margin-top: 10px; font-size: 12px; }
   .confirm input { accent-color: var(--accent-primary); }
   details { margin: 8px 0; font-size: 12px; }
   summary { cursor: pointer; color: var(--text-secondary); }

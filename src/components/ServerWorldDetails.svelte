@@ -88,7 +88,7 @@
       <button type="button" class="btn-secondary mini" disabled={!part?.path} onclick={openFolder}>
         {@html ICONS.folder} Открыть папку
       </button>
-      <button type="button" class="btn-secondary mini" disabled={!!busy || !part} onclick={() => run('backup')}>
+      <button type="button" class="btn-secondary mini" disabled={!!busy || !part} onclick={() => run('backup')} aria-busy={busy === 'backup'}>
         {@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап измерения'}
       </button>
     </div>
@@ -101,7 +101,7 @@
             <select id="world-copy-profile" class="inp" bind:value={targetInstanceId} disabled={!!busy}>
               {#each instances as inst (inst.id)}<option value={inst.id}>{inst.name} ({inst.mcVersion})</option>{/each}
             </select>
-            <button type="button" class="btn-primary" disabled={!!busy || !part || !profile} onclick={() => run('copy')}>
+            <button type="button" class="btn-primary" disabled={!!busy || !part || !profile} onclick={() => run('copy')} aria-busy={busy === 'copy'}>
               {@html ICONS.download} {busy === 'copy' ? 'Копирование…' : 'В одиночную'}
             </button>
           </div>
@@ -129,7 +129,7 @@
 
 <style>
   .world-detail { overflow-wrap: anywhere; }
-  .eyebrow { color: var(--semantic-success); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; font-weight: 800; }
+  .eyebrow { color: var(--semantic-success); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 800; }
   .dimensions { border: 0; padding: 0; min-width: 0; }
   .dimensions legend { font-size: 12px; font-weight: 800; margin-bottom: 4px; }
   .dimension { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; margin: 3px 0; font-size: 12px; cursor: pointer; }
@@ -138,7 +138,7 @@
   .folder { display: block; color: var(--text-secondary); font-size: 11px; }
   .size { white-space: nowrap; font-size: 11px; }
   .location { margin: 8px 0; font-size: 11px; }
-  .actions, .settings, .copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .actions, .settings, .copy-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
   .section { margin-top: 12px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
   .copy-row select { flex: 1 1 180px; min-width: 0; }
   .settings .hint { flex: 1 1 210px; }

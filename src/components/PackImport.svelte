@@ -134,5 +134,5 @@
   .choice { display: grid; gap: 3px; width: 100%; text-align: left; margin-top: 8px; padding: 10px 12px; background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
   .choice:hover, .choice:focus-visible { border-color: var(--accent-primary); }
   .choice strong { color: var(--text-primary); } .choice span, small { font-size: 12px; color: var(--text-secondary); }
-  .field { display: grid; gap: 4px; margin-top: 8px; }
+  .field { display: grid; gap: var(--space-1); margin-top: 8px; }
 </style>

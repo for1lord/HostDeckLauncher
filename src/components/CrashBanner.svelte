@@ -76,14 +76,14 @@
 
 <div class="crash-bar">
   <div class="crash-head">
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="u-flex u-items-center u-wrap u-gap-s2">
       <button
         type="button"
         class="btn-secondary mini"
         disabled={analyzing || !logs.trim()}
         onclick={runAnalyze}
         data-tip="Ищет виновный мод, несовместимую Java, OOM и конфликты в последнем crash-report или логе"
-      >
+       aria-busy={analyzing}>
         {@html ICONS.bug}
         <span>{analyzing ? 'Анализ...' : 'Разобрать ошибку'}</span>
       </button>
@@ -100,10 +100,10 @@
           <span>Загрузить на mclo.gs</span>
         </button>
       {:else}
-        <span class="hint" style="color:var(--accent-primary);font-weight:700">
+        <span class="hint u-accent u-bold">
           Отправить лог на внешний сервис api.mclo.gs?
         </span>
-        <button type="button" class="btn-primary mini" style="height:26px;padding:0 9px;font-size:11px" disabled={uploadingMclogs} onclick={doUploadMclogs}>
+        <button type="button" class="btn-primary mini" style="height:26px;padding:0 9px;font-size:11px" disabled={uploadingMclogs} onclick={doUploadMclogs} aria-busy={uploadingMclogs}>
           {uploadingMclogs ? 'Загрузка...' : 'Подтвердить'}
         </button>
         <button type="button" class="btn-secondary mini" style="height:26px;padding:0 8px;font-size:11px" onclick={() => (confirmMclogs = false)}>
@@ -139,12 +139,12 @@
       class:warn={diagnosis.severity === 'warn'}
       class:ok={diagnosis.severity === 'ok'}
     >
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <strong style="font-size:12.5px;color:var(--text-primary)">{diagnosis.summary}</strong>
-        <span class="mono" style="font-size:10.5px;color:var(--text-muted)">{diagnosis.logSource}</span>
+      <div class="u-flex u-items-center u-between u-wrap u-gap-s2">
+        <strong class="u-text-primary" style="font-size:12.5px">{diagnosis.summary}</strong>
+        <span class="mono u-text-muted" style="font-size:11px">{diagnosis.logSource}</span>
       </div>
       {#if diagnosis.culpritMod}
-        <div class="mono" style="font-size:11.5px;color:var(--accent-primary)">
+        <div class="mono u-accent" style="font-size:11.5px">
           Причина / мод: {diagnosis.culpritMod}
         </div>
       {/if}

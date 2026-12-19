@@ -68,6 +68,6 @@
   .topic:hover { color: var(--text-primary); background: var(--bg-hover); }
   .topic[aria-pressed='true'] { color: var(--accent-primary); border-color: var(--border-strong); background: var(--bg-elevated); font-weight: 700; }
   .all { font-weight: 700; }
-  h4 { padding: 10px 8px 4px; font-size: 10.5px; color: var(--text-muted); }
+  h4 { padding: 10px 8px 4px; font-size: 11px; color: var(--text-muted); }
   .hint { padding: 6px 2px; }
 </style>

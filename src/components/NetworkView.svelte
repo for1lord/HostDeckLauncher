@@ -70,13 +70,13 @@
     <div class="card">
       <header class="card-header">
         <h3 data-tip="LAN подходит для локальной сети; для VPN друзьям понадобится тот же туннель.">Приглашение на «{server.name}»</h3>
-        <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork}>
+        <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork} aria-busy={refreshingNetwork}>
           {refreshingNetwork ? 'Обновление...' : 'Обновить сеть'}
         </button>
       </header>
       {#each invites as item, index (item.address)}
         <div class="inst-item">
-          <div style="min-width:0;flex:1">
+          <div class="u-minw0 u-grow">
             <div class="nm">{item.label}{index === 0 ? ' · рекомендуемый' : ''}</div>
             <div class="sz mono">{item.address}</div>
             {#if item.note}<div class="hint">{item.note}</div>{/if}
@@ -90,18 +90,18 @@
 
     <div class="card">
       <h3>Проверка порта и туннели</h3>
-      <div style="display:flex;gap:8px;align-items:end;margin-bottom:12px">
-        <div class="field" style="flex:1;margin-bottom:0">
+      <div class="u-flex u-mb-12 u-gap-s2" style="align-items:end">
+        <div class="field u-grow u-mb-0">
           <label for="prPort">Порт Minecraft для проверки</label>
           <input id="prPort" class="inp mono" type="number" min="1024" max="65535" bind:value={probePort} />
         </div>
-        <button type="button" class="btn-primary" disabled={probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe}>
+        <button type="button" class="btn-primary" disabled={probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe} aria-busy={probing}>
           {probing ? 'Проверка...' : 'Проверить порт'}
         </button>
       </div>
 
       {#if probeRes && probeRes.port === probePort}
-        <div class="card" style="background:var(--bg-input);margin-bottom:14px">
+        <div class="card u-mb-14" style="background:var(--bg-input)">
           <div class="kv">
             <span>Локальный порт {probeRes.port}</span>
             <span style="color:{probeRes.tcpListening ? 'var(--semantic-success)' : 'var(--accent-primary)'}">
@@ -140,8 +140,8 @@
       {:else}
         {#each network.tunnels ?? [] as t (t.id)}
           <div class="inst-item">
-            <div style="min-width:0">
-              <div class="nm" style="display:flex;align-items:center;gap:6px">
+            <div class="u-minw0">
+              <div class="nm u-flex u-items-center u-gap-6">
                 <span>{t.name}</span>
                 <span class="badge" class:on={t.running} class:warn={t.installed && !t.running} class:off={!t.installed}>
                   {t.running ? 'Запущен' : t.installed ? 'Установлен' : 'Не найден'}

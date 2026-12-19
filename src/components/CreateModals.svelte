@@ -221,9 +221,9 @@
 
       <div class="row2">
         <div class="field">
-          <div style="display:flex;justify-content:space-between;gap:6px">
+          <div class="u-flex u-between u-gap-6">
             <label for="newInstMc">Версия Minecraft</label>
-            <label style="display:inline-flex;gap:4px;font-weight:600;cursor:pointer">
+            <label class="u-iflex u-pointer u-gap-s1" style="font-weight:600">
               <input type="checkbox" bind:checked={showSnapshots}
                 onchange={(e) => {
                   if (!e.currentTarget.checked && !mcVersions.some((v) => v.id === instMc && v.kind === 'release')) {
@@ -243,12 +243,12 @@
             {/if}
           </select>
           <input
-            class="inp mono"
-            style="margin-top:6px"
+            class="inp mono u-mt-6"
+            
             placeholder="Поиск версии (1.20.1, 1.16.5…)"
             bind:value={mcQuery}
           />
-          <div class="hint" style="margin-top:4px">
+          <div class="hint u-mt-4">
             Показано {filteredMc.length} из {releaseList.length} {showSnapshots ? 'версий' : 'релизов'}
           </div>
         </div>
@@ -293,7 +293,7 @@
 
       <div class="modal-actions">
         <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy || loadingMc || loadingLoaders}>
+        <button type="submit" class="btn-primary" disabled={busy || loadingMc || loadingLoaders} aria-busy={busy}>
           {busy ? 'Создание...' : 'Создать профиль'}
         </button>
       </div>
@@ -337,11 +337,11 @@
             {/if}
           </select>
           {#if srvVersionsFailed}
-            <div class="hint" style="margin-top:4px">
+            <div class="hint u-mt-4">
               Не удалось получить список версий для {srvCore} — показан общий список релизов.
             </div>
           {:else if !loadingSrvVersions}
-            <div class="hint" style="margin-top:4px">
+            <div class="hint u-mt-4">
               Версии, для которых есть сборки {srvCore}: {srvVersionOptions.length}
             </div>
           {/if}
@@ -362,7 +362,7 @@
 
       <div class="modal-actions">
         <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy || loadingSrvVersions}>
+        <button type="submit" class="btn-primary" disabled={busy || loadingSrvVersions} aria-busy={busy}>
           {busy ? 'Создание...' : 'Создать сервер'}
         </button>
       </div>

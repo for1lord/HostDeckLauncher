@@ -136,10 +136,10 @@
   .command-line { position: relative; flex: none; }
   .console-input button { height: 30px; margin: 4px 6px; padding: 0 12px; font-size: 11.5px; }
   .suggestions { position: absolute; bottom: calc(100% + 3px); left: 6px; right: 6px; z-index: 2; max-width: 540px; max-height: min(244px, 35vh); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-card2); box-shadow: 0 6px 18px #0006; }
-  .suggestion-head { flex: none; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; padding: 6px 10px; color: var(--text-secondary); font-size: 11px; }
-  .suggestion-head b { color: var(--accent-primary); text-transform: uppercase; letter-spacing: .05em; font-size: 10px; }
+  .suggestion-head { flex: none; display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) 10px; padding: 6px 10px; color: var(--text-secondary); font-size: 11px; }
+  .suggestion-head b { color: var(--accent-primary); text-transform: uppercase; letter-spacing: .05em; font-size: 11px; }
   .suggestion-head code { overflow-wrap: anywhere; }
-  .suggestion-head small { margin-left: auto; font-size: 10.5px; }
+  .suggestion-head small { margin-left: auto; font-size: 11px; }
   .suggestion-list { position: relative; min-height: 0; padding-block: 2px; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--border-subtle); }
   [role='option'] { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: baseline; gap: 10px; width: 100%; padding: 5px 10px; background: none; border: 0; border-left: 2px solid transparent; color: var(--text-primary); text-align: left; }
   [role='option']:hover { background: var(--bg-hover); }

@@ -108,18 +108,18 @@
 </script>
 
 <div class="view-scroll">
-  <div class="card" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
+  <div class="card u-flex u-items-center u-between u-wrap u-gap-s3">
     <div>
       <h3 data-tip="Отображаются сохранения клиентских профилей и миры встроенных серверов (чтение NBT level.dat).">Менеджер миров (одиночные saves и миры серверов)</h3>
     </div>
 
-    <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
+    <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload} aria-busy={loading}>
       {@html ICONS.sync}
       <span>{loading ? 'Поиск...' : 'Обновить'}</span>
     </button>
   </div>
 
-  <div class="seg" style="flex-shrink:0">
+  <div class="seg u-noshrink">
     <button type="button" aria-pressed={sourceFilter === 'all'} class:active={sourceFilter === 'all'} onclick={() => (sourceFilter = 'all')}>
       Все миры ({allWorlds.length})
     </button>
@@ -168,7 +168,7 @@
                 {w.name.slice(0, 1).toUpperCase()}
               {/if}
             </button>
-            <div style="min-width:0">
+            <div class="u-minw0">
               <div class="mod-title">{w.name}</div>
               {#if w.customIcon}<button type="button" class="reset-icon" disabled={iconBusy !== null} onclick={() => changeIcon(w, true)}>Сбросить иконку</button>{/if}
               <div class="mod-meta">
@@ -244,11 +244,11 @@
   .world-icon { padding: 0; overflow: hidden; cursor: pointer; }
   .world-icon:hover { border-color: var(--accent-primary); }
   .world-icon:disabled { cursor: wait; opacity: .6; }
-  .reset-icon { padding: 0; border: 0; background: none; color: var(--text-secondary); cursor: pointer; font-size: 10px; }
+  .reset-icon { padding: 0; border: 0; background: none; color: var(--text-secondary); cursor: pointer; font-size: 11px; }
   .reset-icon:hover { color: var(--accent-primary); }
-  .world-byline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
+  .world-byline { display: flex; align-items: center; gap: var(--space-2); margin-bottom: 6px; min-width: 0; }
   .source-badge { display: block; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
-  .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 10px; }
+  .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 11px; }
   .kv .seed { background: none; border: none; color: var(--accent-primary); padding: 0; font-size: 11px; }
   .world-actions { display: flex; margin-top: 8px; }
   .details-link { flex: 1; height: 32px; justify-content: space-between; }

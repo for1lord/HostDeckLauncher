@@ -579,24 +579,25 @@
     {/if}
     <div class="catalog-grid" class:rows={layout === 'list'} bind:this={gridEl} aria-busy={searching}>
       {#if !desktop}
-        <div class="empty" style="grid-column:1/-1">Поиск и установка из каталога доступны в настольном приложении HostDeck.</div>
+        <div class="empty u-col-all" >Поиск и установка из каталога доступны в настольном приложении HostDeck.</div>
       {:else if needsCfKey}
-        <div class="card" style="grid-column:1/-1;max-width:620px;margin:12px auto;width:100%">
+        <div class="card u-col-all" style="max-width:620px;margin:12px auto;width:100%">
           <h3>Для CurseForge нужен API-ключ</h3>
-          <p class="hint" style="margin-bottom:12px">
+          <p class="hint u-mb-12" >
             Укажите ключ в настройках лаунчера. После сохранения вы вернётесь к этому поиску с выбранной целью и фильтрами.
           </p>
           <button type="button" class="btn-primary" onclick={() => { submitSearch(); onConfigureCurseForge(); }}>Настроить CurseForge</button>
         </div>
       {:else if searching}
-        <div class="empty" role="status" style="grid-column:1/-1">Загрузка каталога...</div>
+        <div class="loading-label u-col-all" role="status"><span class="spinner" aria-hidden="true"></span>Загрузка каталога...</div>
+        {#each Array(6) as _, index (index)}<span class="skeleton skeleton-card" aria-hidden="true"></span>{/each}
       {:else if searchError}
-        <div class="empty" role="alert" style="grid-column:1/-1">
+        <div class="empty u-col-all" role="alert" >
           Не удалось загрузить каталог: {searchError}
           <button type="button" class="btn-secondary mini" onclick={() => searchRevision++}>Повторить</button>
         </div>
       {:else if hits.length === 0}
-        <div class="empty" style="grid-column:1/-1">
+        <div class="empty u-col-all" >
           {repair ? 'Нет результатов для этого сервера. Попробуйте название проекта вместо ID, другой источник или файл .jar.' : 'Ничего не найдено. Попробуйте другой запрос, категорию или версию Minecraft.'}
         </div>
       {:else}
@@ -608,7 +609,7 @@
       {/if}
     </div>
 
-    <aside class="card" style="display:flex;flex-direction:column;gap:10px">
+    <aside class="card u-flex u-col u-gap-10" >
       {#if projectType === 'modpack'}
         <h3 data-tip={source === 'curseforge'
           ? 'Сборка скачивается архивом CurseForge, создаёт новый профиль и докачивает моды из манифеста по API-ключу.'
@@ -676,7 +677,7 @@
       </div>
 
       {#if loadingVersions}
-        <div class="hint" style="padding:16px 0">Загрузка списка версий...</div>
+        <div class="hint loading-label" role="status" style="padding:16px 0"><span class="spinner" aria-hidden="true"></span>Загрузка списка версий...</div>
       {:else if versionsError}
         <p class="hint" role="alert">Не удалось загрузить версии: {versionsError}</p>
       {:else if versions.length === 0}
@@ -685,14 +686,14 @@
         <div style="max-height:360px;overflow-y:auto">
           {#each versions as v (v.id)}
             <div class="inst-item">
-              <div style="min-width:0">
+              <div class="u-minw0">
                 <div class="nm">{v.versionNumber} — {v.name}</div>
                 <div class="sz">{v.gameVersions.slice(0, 4).join(', ')} • {v.loaders.join(', ')}</div>
               </div>
               <button
                 type="button"
-                class="btn-primary"
-                style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
+                class="btn-primary u-ml-auto"
+                style="height:30px;font-size:11px;padding:0 11px"
                 disabled={Boolean(downloads.pending(source, pickedProject.projectId, targetKey, projectType === 'modpack' ? pickedProject.slug : undefined)) || Boolean(installHint)}
                 data-tip={installHint || undefined}
                 onclick={() => pickedProject && quickInstall(pickedProject, v)}
@@ -715,7 +716,7 @@
 {/if}
 
 <style>
-  .repair-context { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-bottom:10px; overflow-wrap:anywhere; }
+  .repair-context { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); flex-wrap:wrap; padding-bottom:10px; overflow-wrap:anywhere; }
   .catalog-view[hidden] { display: none; }
   .project-action { height: 30px; font-size: 11.5px; }
   .project-action.installed { color: var(--semantic-success); }
@@ -723,9 +724,9 @@
   .delete-project:hover, .delete-project.armed { color: #ff7474; border-color: #ff7474; }
   .delete-project.armed { background: #ff747426; }
   .delete-project:disabled { opacity: .45; cursor: not-allowed; }
-  .catalog-menu-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .catalog-menu-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-2); margin-bottom: 8px; }
   .catalog-menu { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
-  .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
+  .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: var(--space-2); cursor: pointer; list-style: none; }
   .menu-summary span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .menu-summary::-webkit-details-marker { display: none; }
   .catalog-menu-content, .search-filters {
@@ -746,7 +747,7 @@
   .filter-menu .search-filters { left: 0; right: auto; }
   .search-filters { display: grid; gap: 6px; }
   .search-filters button { width: 100%; min-width: 0; }
-  .catalog-search, .query-row { display: flex; align-items: center; gap: 8px; }
+  .catalog-search, .query-row { display: flex; align-items: center; gap: var(--space-2); }
   .catalog-search { flex-wrap: wrap; }
   .query-row { flex: 1 1 250px; min-width: 0; }
   .query-row input { flex: 1; min-width: 0; }

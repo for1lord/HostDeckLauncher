@@ -56,13 +56,13 @@
   header { grid-area: head; min-width: 0; align-self: center; }
   header h3 { display: block; margin: 0; }
   .byline { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 12px; margin-top: 3px; font-size: 11px; color: var(--text-secondary); }
-  .downloads { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .downloads { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-muted); font-variant-numeric: tabular-nums; }
   .downloads :global(svg) { width: 12px; height: 12px; }
   .mod-desc { grid-area: desc; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   .tags { grid-area: tags; display: flex; flex-wrap: wrap; gap: 3px 5px; }
-  .tags span { font-size: 10.5px; padding: 1px 6px; color: var(--text-secondary); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 5px; }
+  .tags span { font-size: 11px; padding: 1px 6px; color: var(--text-secondary); background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: 5px; }
   .actions { grid-area: actions; align-self: end; display: flex; flex-wrap: wrap; gap: 5px; }
-  .row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'icon head actions' 'icon desc actions' 'icon tags actions'; grid-template-rows: auto; gap: 4px 12px; }
+  .row { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'icon head actions' 'icon desc actions' 'icon tags actions'; grid-template-rows: auto; gap: var(--space-1) 12px; }
   .row .actions { align-self: center; flex-direction: column; }
   @container (max-width: 425px) {
     .row { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: 'icon head' 'desc desc' 'tags tags' 'actions actions'; }

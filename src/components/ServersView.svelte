@@ -501,7 +501,7 @@
 
 {#if !server || !draft}
   <div class="empty">
-    <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет встроенных серверов</h2>
+    <h2 class="u-text-primary u-mb-8" style="font-size:17px">Нет встроенных серверов</h2>
     <p class="hint" style="max-width:460px;margin:0 auto 16px">
       Поднимите Paper, Purpur, Vanilla, Fabric, NeoForge или Forge сервер прямо в HostDeck Launcher с контролем CPU, RAM и чанков.
     </p>
@@ -509,7 +509,7 @@
   </div>
 {:else}
   <div class="srv-tabs-bar" style:display={currentContent ? 'none' : undefined}>
-    <div class="seg" style="flex:1">
+    <div class="seg u-grow">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => onSelectTab('overview')}>
         Обзор и ядро
       </button>
@@ -561,7 +561,7 @@
         <div class="card">
           <header class="card-header">
             <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
-            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup}>
+            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
               {@html ICONS.download}
               <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
             </button>
@@ -576,13 +576,13 @@
             <span class="tnum">{server.backups.sizeMb.toFixed(1)} MB</span>
           </div>
 
-          <div style="margin-top:12px;max-height:360px;overflow-y:auto">
+          <div class="u-mt-12" style="max-height:360px;overflow-y:auto">
             {#if server.backups.items.length === 0}
               <div class="hint" style="padding:14px 0">Архивов бэкапов пока нет.</div>
             {:else}
               {#each server.backups.items as b (b.file)}
                 <div class="kv" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
+                  <span class="u-clip u-ellipsis u-nowrap">{b.file}</span>
                   <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
                 </div>
               {/each}
@@ -607,7 +607,7 @@
         <div class="stage-head">
           <div class="stage-head-left">
             <div class="stage-emblem" aria-hidden="true">{#if server.icon}<img src={server.icon} alt="" />{:else}{@html ICONS.servers}{/if}</div>
-            <div style="min-width:0">
+            <div class="u-minw0">
               <h2 class="stage-title">Состояние сервера</h2>
               <div class="stage-sub">
                 {#if actualCore}{coreNames[actualCore.name] ?? actualCore.name} {actualCore.mcVersion ?? ''}{coreStatus?.state === 'mismatch' ? ' (не совпадает с настройками)' : ''}{:else}{coreNames[server.core] ?? server.core} {server.mcVersion}{/if} • порт {server.port} • слотов: {server.maxPlayers}
@@ -618,7 +618,7 @@
             </div>
           </div>
 
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="u-flex u-items-center u-wrap u-gap-s2">
             {#if server.cpuLimitCheck}
               <span
                 class="badge"
@@ -640,7 +640,7 @@
           </div>
         </div>
 
-        <div class="stats" style="margin-top:12px">
+        <div class="stats u-mt-12">
           <div class="stat">
             <div class="stat-v tnum">{server.cpu.toFixed(1)}%</div>
             <div class="stat-l">CPU (лимит {server.cpuLimit}%)</div>
@@ -663,22 +663,22 @@
           bind:this={chartEl}
           width="680"
           height="46"
-          style="width:100%;height:46px;margin-top:10px;border-radius:8px;border:1px solid var(--border-subtle)"
+          class="u-mt-10" style="width:100%;height:46px;border-radius:8px;border:1px solid var(--border-subtle)"
         ></canvas>
 
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px">
+        <div class="u-flex u-wrap u-items-center u-mt-12 u-gap-s2">
           <button
             type="button"
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
             disabled={serverBusy || toggling || restarting || deleting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
-          >
+           aria-busy={stoppingId === server.id || server.status === 'stopping'}>
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
             <span>{stoppingId === server.id || server.status === 'stopping' ? 'Остановка и сохранение…' : server.status === 'running' ? 'Остановить сервер' : 'Запустить сервер'}</span>
           </button>
 
           {#if server.status === 'running'}
-            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={restartServer}>
+            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={restartServer} aria-busy={restarting}>
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
             </button>
@@ -691,7 +691,7 @@
             </button>
           {/if}
 
-          <div style="flex:1"></div>
+          <div class="u-grow"></div>
 
           <button
             type="button"
@@ -724,7 +724,7 @@
           {/if}
           <button type="button" class="btn-secondary" disabled={creatingClient || backingUp || catalogBlocked || needsLoaderPin || toggling || restarting}
             data-tip={moddedClient ? 'Отдельный профиль с версиями модов из папки сервера. Остальные моды можно добавить вручную.' : 'Отдельный профиль Vanilla той же версии Minecraft. Серверные плагины клиенту не нужны.'}
-            onclick={() => server && onCreateClient(server.id)}>
+            onclick={() => server && onCreateClient(server.id)} aria-busy={creatingClient}>
             {@html ICONS.sync}
             <span>{creatingClient ? 'Создание клиента…' : 'Создать клиент из сборки'}</span>
           </button>
@@ -737,11 +737,11 @@
             <span>Ресурсы JVM и лимиты ОС</span>
             <button
               type="button"
-              class="btn-secondary mini"
-              style="border-color:var(--accent-primary);color:var(--accent-primary)"
+              class="btn-secondary mini u-accent"
+              style="border-color:var(--accent-primary)"
               disabled={saving}
               onclick={() => saveServer()}
-            >
+             aria-busy={saving}>
               {saving ? '...' : draftDirty ? 'Применить*' : 'Применить'}
             </button>
           </h3>
@@ -752,8 +752,8 @@
           </div>
 
           <div class="field">
-            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px" data-tip="Изображение устанавливается также в Minecraft как server-icon.png (64×64, с обрезкой по центру). Прежний файл сохраняется в папке данных HostDeck/server-icon-backups. Для применения перезапустите сервер. Сброс убирает только иконку HostDeck.">Иконка сервера ⓘ</div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <div class="u-bold u-text-secondary u-mb-5" style="font-size:11px" data-tip="Изображение устанавливается также в Minecraft как server-icon.png (64×64, с обрезкой по центру). Прежний файл сохраняется в папке данных HostDeck/server-icon-backups. Для применения перезапустите сервер. Сброс убирает только иконку HostDeck.">Иконка сервера ⓘ</div>
+            <div class="u-flex u-items-center u-gap-10 u-wrap">
               <div class="stage-emblem" style="width:42px;height:42px" aria-hidden="true">
                 {#if server.icon}<img src={server.icon} alt="" />{:else}S{server.id}{/if}
               </div>
@@ -854,13 +854,13 @@
                 </button>
               {/each}
             </div>
-            <div class="hint" style="margin-top:6px">
+            <div class="hint u-mt-6">
               «Установить ядро» заменяет ядро остановленного сервера. Перед сменой ядра или версии Minecraft сделайте <button type="button" class="text-link" onclick={() => onSelectTab('mods')}>резервную копию сервера</button>.
             </div>
           </div>
 
-          <div class="row2" style="align-items:end;margin-bottom:10px">
-            <div class="field" style="margin-bottom:0">
+          <div class="row2 u-mb-10" style="align-items:end">
+            <div class="field u-mb-0">
               <label for="coreMc">Версия MC</label>
               {#if coreVersions.length > 0}
                 <select id="coreMc" class="inp mono" bind:value={coreMc} disabled={installingCore || loadingCoreVersions}>
@@ -887,12 +887,12 @@
               disabled={serverBusy || backingUp || toggling || restarting || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
               data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Скачивает выбранное ядро и обновляет команду запуска'}
               onclick={installCore}
-            >
+             aria-busy={installingCore}>
               {installingCore ? 'Установка...' : 'Установить ядро'}
             </button>
           </div>
 
-          <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer">
+          <label class="u-flex u-items-center u-gap-6 u-text-secondary u-pointer" style="font-size:11.5px">
             <input type="checkbox" disabled={installingCore} bind:checked={acceptEula} />
             <span>Принять Minecraft EULA (eula=true)</span>
           </label>

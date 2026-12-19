@@ -34,7 +34,7 @@
 </div>
 
 <style>
-  .filter-trigger { width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-surface); color:var(--text-primary); text-align:left; cursor:pointer; }
+  .filter-trigger { width:100%; display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); padding:8px 10px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-surface); color:var(--text-primary); text-align:left; cursor:pointer; }
   .filter-trigger:disabled { opacity:.55; cursor:not-allowed; }
   .filter-options { max-height: min(38vh, 250px); overflow-y:auto; overscroll-behavior:contain; padding:3px; margin-top:4px; border:1px solid var(--border-subtle); border-radius:8px; background:var(--bg-surface); }
   .filter-option { display:block; width:100%; padding:7px 9px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-secondary); text-align:left; font-size:12px; cursor:pointer; }

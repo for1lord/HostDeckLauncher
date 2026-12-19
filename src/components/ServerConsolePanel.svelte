@@ -144,7 +144,7 @@
 
 <div class="console-full-card">
   <div class="console-toolbar">
-    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <div class="u-flex u-items-center u-gap-10 u-wrap">
       <span
         class="badge"
         class:on={server.status === 'running'}
@@ -158,7 +158,7 @@
       </span>
     </div>
 
-    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+    <div class="u-flex u-items-center u-gap-7 u-wrap">
       <input
         class="inp"
         style="width:190px;height:30px;padding:4px 9px;font-size:11.5px"
@@ -178,7 +178,7 @@
         </button>
       </div>
 
-      <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--text-secondary);cursor:pointer">
+      <label class="u-iflex u-items-center u-gap-5 u-text-secondary u-pointer" style="font-size:11px">
         <input type="checkbox" bind:checked={autoScroll} />
         <span>Автоскролл</span>
       </label>
@@ -190,7 +190,7 @@
 
   <div class="console-quick-row">
     <button type="button" class="btn-secondary mini" disabled={helpBusy || server.status !== 'running'} onclick={updateHelp}
-      data-tip="Запрашивает help и страницы справки; список может быть неполным">
+      data-tip="Запрашивает help и страницы справки; список может быть неполным" aria-busy={helpBusy}>
       {helpBusy ? 'Получение команд…' : 'Обновить список команд'}
     </button>
     {#each server.quickCommands ?? [] as command (command)}

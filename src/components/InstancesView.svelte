@@ -629,7 +629,7 @@
 
 {#if !instance || !draft}
   <div class="empty">
-    <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного профиля</h2>
+    <h2 class="u-text-primary u-mb-8" style="font-size:17px">Нет выбранного профиля</h2>
     <p class="hint" style="max-width:440px;margin:0 auto 16px">
       Создайте чистый профиль Vanilla / Fabric / Quilt / NeoForge / Forge или импортируйте сборку в формате .mrpack, CurseForge .zip или Prism.
     </p>
@@ -637,7 +637,7 @@
   </div>
 {:else}
   <div class="srv-tabs-bar" hidden={openedContent !== null}>
-    <div class="seg" style="flex:1">
+    <div class="seg u-grow">
       <button type="button" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
         Обзор
       </button>
@@ -665,8 +665,8 @@
                 {instance.loader.slice(0, 2).toUpperCase()}
               {/if}
             </div>
-            <div style="min-width:0">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="u-minw0">
+              <div class="u-flex u-items-center u-wrap u-gap-s2">
                 <div class="stage-title">{instance.name}</div>
                 <span
                   class="badge"
@@ -738,7 +738,7 @@
           </div>
         </div>
 
-        <div class="stats" style="margin-top:14px">
+        <div class="stats u-mt-14">
           <div class="stat">
             <div class="stat-v tnum">{(instance.ramMb / 1024).toFixed(1)} GB</div>
             <div class="stat-l">Память</div>
@@ -770,14 +770,14 @@
 
         {#if companionServer}
           <div class="companion-strip">
-            <div style="min-width:0">
-              <div style="font-size:13.5px;font-weight:700;color:var(--text-primary)">{companionServer.name}</div>
-              <div class="sz mono" style="color:var(--text-muted);margin-top:2px">
+            <div class="u-minw0">
+              <div class="u-bold u-text-primary" style="font-size:13.5px">{companionServer.name}</div>
+              <div class="sz mono u-text-muted u-mt-2">
                 {companionServer.core} {companionServer.mcVersion} •
                 {friendAddrOptions[0]?.label} {friendAddrOptions[0]?.address}
               </div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div class="u-flex u-wrap u-gap-s2">
               <button
                 type="button"
                 class="btn-primary mini"
@@ -794,7 +794,7 @@
                 disabled={syncing}
                 onclick={syncCompanion}
                 data-tip="Копирует моды на сервер с учётом ручных отметок и автофильтра"
-              >
+               aria-busy={syncing}>
                 {@html ICONS.sync}
                 <span>{syncing ? 'Синхронизация...' : 'Синхронизировать'}</span>
               </button>
@@ -807,7 +807,7 @@
         {:else}
           <div class="companion-strip">
             <div class="hint">У этого профиля пока нет связанного сервера для совместной игры по LAN / Radmin VPN.</div>
-            <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion}>
+            <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion} aria-busy={syncing}>
               {@html ICONS.sync}
               <span>{syncing ? 'Создание...' : 'Создать сервер из сборки'}</span>
             </button>
@@ -820,13 +820,13 @@
       <div class="card">
         <h3>
           <span>Контент профиля ({filteredInstalled.length})</span>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <div class="u-flex u-gap-6 u-wrap">
             {#if contentTab === 'mod'}
-              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
+              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides} aria-busy={sideChecking}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
               <button
                 type="button"
-                class="btn-secondary mini"
-                style="border-color:rgba(255,212,92,0.45);color:var(--accent-primary)"
+                class="btn-secondary mini u-accent"
+                style="border-color:rgba(255,212,92,0.45)"
                 onclick={() => (bisectActive ? void resetBisect(false) : void startBisect())}
               >
                 {@html ICONS.bug}
@@ -844,28 +844,28 @@
           <div
             style={`margin-bottom:10px;padding:10px 12px;border-radius:8px;background:${dragHovering ? 'rgba(255,212,92,0.08)' : 'var(--bg-input)'};border:1px solid ${dragHovering ? 'var(--accent-primary)' : 'rgba(255,212,92,0.45)'}`}
           >
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
-              <div style="font-size:12px;font-weight:700;color:var(--accent-primary)">
+            <div class="u-flex u-items-center u-between u-wrap u-mb-6 u-gap-s2">
+              <div class="u-bold u-accent" style="font-size:12px">
                 Требуется скачать с CurseForge ({pendingCf.length})
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <div class="u-flex u-gap-6 u-wrap">
                 <button type="button" class="btn-secondary mini" onclick={toggleBrowserQueue}>
                   {queueActive ? 'Стоп очередь' : 'Очередь'}
                 </button>
-                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads}>
+                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads} aria-busy={collectingPending}>
                   {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} aria-label="Скрыть" data-tip="Скрыть">×</button>
               </div>
             </div>
             <p class="hint" style="margin:0 0 6px">Откройте страницу файла и нажмите Download. Если сайт не открывается во встроенном окне, используйте браузер и затем «Проверить».</p>
-            <div style="max-height:110px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+            <div class="u-flex u-col u-gap-s1" style="max-height:110px;overflow-y:auto">
               {#each pendingCf as pf (pf.fileId)}
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
-                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    {pf.modName} <span class="mono" style="color:var(--text-muted)">({pf.fileName})</span>
+                <div class="u-flex u-items-center u-between u-gap-s2" style="font-size:11.5px;padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle)">
+                  <span class="u-minw0 u-clip u-ellipsis u-nowrap">
+                    {pf.modName} <span class="mono u-text-muted">({pf.fileName})</span>
                   </span>
-                  <div style="display:flex;gap:4px;flex-shrink:0">
+                  <div class="u-flex u-noshrink u-gap-s1">
                     <button
                       type="button"
                       class="btn-secondary mini"
@@ -883,7 +883,7 @@
           </div>
         {/if}
 
-        <div class="seg" style="margin-bottom:10px">
+        <div class="seg u-mb-10">
           <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>Моды</button>
           <button type="button" class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>Шейдеры</button>
           <button type="button" class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>Ресурсы</button>
@@ -893,35 +893,35 @@
         {#if bisectActive && contentTab === 'mod'}
           <div class="bisect-box">
             {#if bisectCulprit}
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div class="u-flex u-items-center u-between u-wrap u-gap-s2">
                 <div>
-                  <div style="font-weight:800;color:var(--accent-primary)">Найден вероятный виновник вылета:</div>
-                  <div class="mono" style="color:var(--text-primary);margin-top:2px">{bisectCulprit}</div>
+                  <div class="u-bolder u-accent">Найден вероятный виновник вылета:</div>
+                  <div class="mono u-text-primary u-mt-2">{bisectCulprit}</div>
                 </div>
-                <div style="display:flex;gap:6px">
+                <div class="u-flex u-gap-6">
                   <button type="button" class="btn-danger mini" onclick={() => void resetBisect(true)}>Отключить его и вернуть все остальные</button>
                 </div>
               </div>
             {:else}
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                <div style="font-weight:700;color:var(--accent-primary)">
+              <div class="u-flex u-items-center u-between u-wrap u-gap-s2">
+                <div class="u-bold u-accent">
                   Поиск 50/50 · Шаг {bisectStep} · Подозреваемых: {bisectSuspects.length} (включено {bisectTestHalf.length})
                 </div>
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <div class="u-flex u-gap-6 u-wrap">
                   <button type="button" class="btn-danger mini" onclick={() => void stepBisect(true)}>Крашится</button>
                   <button type="button" class="btn-secondary mini" style="color:var(--semantic-success)" onclick={() => void stepBisect(false)}>Работает</button>
                 </div>
               </div>
-              <div class="hint" style="margin-top:4px">
+              <div class="hint u-mt-4">
                 Половина модов временно отключена. На вкладке «Обзор» нажмите «Играть» под названием профиля. Затем вернитесь в «Контент» и отметьте результат.
               </div>
             {/if}
           </div>
         {/if}
 
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <div class="u-flex u-items-center u-wrap u-mb-10 u-gap-s2">
           {#if filteredInstalled.length > 0}
-            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-secondary);cursor:pointer">
+            <label class="u-iflex u-items-center u-gap-5 u-text-secondary u-pointer" style="font-size:11.5px">
               <input
                 type="checkbox"
                 checked={selectedFiles.length > 0 && selectedFiles.length === filteredInstalled.length}
@@ -930,10 +930,10 @@
               <span>Все</span>
             </label>
           {/if}
-          <input class="inp" style="flex:1;min-width:180px;padding:6px 10px" placeholder="Фильтр по названию или .jar..." bind:value={contentSearch} />
+          <input class="inp u-grow" style="min-width:180px;padding:6px 10px" placeholder="Фильтр по названию или .jar..." bind:value={contentSearch} />
           {#if selectedFiles.length > 0}
-            <div style="display:flex;align-items:center;gap:5px">
-              <span class="hint mono" style="color:var(--accent-primary);font-weight:700">Выбрано: {selectedFiles.length}</span>
+            <div class="u-flex u-items-center u-gap-5">
+              <span class="hint mono u-accent u-bold">Выбрано: {selectedFiles.length}</span>
               <button type="button" class="btn-secondary mini" disabled={batchBusy} onclick={() => void runBatch('enable')}>Вкл</button>
               <button type="button" class="btn-secondary mini" disabled={batchBusy} onclick={() => void runBatch('disable')}>Выкл</button>
               <button type="button" class="btn-danger mini" style="height:30px;padding:0 9px;font-size:11px" disabled={batchBusy} onclick={() => void runBatch('delete')}>Удалить</button>
@@ -964,11 +964,11 @@
                   {(item.title || item.file).slice(0, 2).toUpperCase()}
                 {/if}
               </button>
-              <div style="min-width:0;flex:1">
+              <div class="u-minw0 u-grow">
                 <div class="nm">
                   <button type="button" class="project-name" data-tip="ПКМ — скопировать ссылку на проект" oncontextmenu={e => copyLink(e, item)} onclick={(e) => openDescription(item, e.currentTarget)}>{item.title || item.file}</button>
                   {#if item.versionNumber}
-                    <span class="mono" style="color:var(--text-muted);font-weight:500;font-size:11px;margin-left:5px">{item.versionNumber}</span>
+                    <span class="mono u-text-muted u-ml-5" style="font-weight:500;font-size:11px">{item.versionNumber}</span>
                   {/if}
                 </div>
                 <div class="sz">{item.file} • {(item.sizeBytes / 1024).toFixed(0)} KB{item.versionPinned ? ' · Версия закреплена' : ''}</div>
@@ -976,13 +976,13 @@
                   {@const report = sideReports[item.file]}
                   <div class="sz" style="white-space:normal;overflow-wrap:anywhere">
                     Объявлено: {report.side === 'client' ? 'клиент' : report.side === 'server' ? 'сервер' : report.side === 'both' ? 'клиент и сервер' : 'неизвестно'} · {report.reason}
-                    {#each report.warnings as warning}<br /><span style="color:var(--accent-primary)">{warning}</span>{/each}
+                    {#each report.warnings as warning}<br /><span class="u-accent">{warning}</span>{/each}
                   </div>
                 {/if}
               </div>
 
               {#if contentTab === 'mod'}
-                <div class="seg" style="padding:2px;gap:2px" data-tip="Сторона мода при синхронизации на выделенный сервер">
+                <div class="seg u-gap-2" style="padding:2px" data-tip="Сторона мода при синхронизации на выделенный сервер">
                   {#each [
                     ['auto', 'Авто'],
                     ['client', 'Клиент'],
@@ -992,7 +992,7 @@
                     <button
                       type="button"
                       class:active={(item.sideOverride || 'auto') === sv}
-                      style="padding:3px 7px;font-size:10.5px"
+                      style="padding:3px 7px;font-size:11px"
                       onclick={() => void changeModSide(item.file, sv as ModSideOverride)}
                     >
                       {sl}
@@ -1029,7 +1029,7 @@
   {:else if activeTab === 'logs'}
     <div class="console-full-card">
       <div class="console-toolbar">
-        <span style="font-size:12px;font-weight:800;color:var(--text-primary)">Логи запуска и диагностика крашей</span>
+        <span class="u-bolder u-text-primary" style="font-size:12px">Логи запуска и диагностика крашей</span>
         <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
       </div>
       <div style="padding:10px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-card2)">
@@ -1051,7 +1051,7 @@
         <div class="card">
           <h3>
             <span>Профиль и производительность</span>
-            <button type="button" class="btn-primary mini" disabled={saving} onclick={saveSettings}>
+            <button type="button" class="btn-primary mini" disabled={saving} onclick={saveSettings} aria-busy={saving}>
               {saving ? 'Сохранение...' : 'Сохранить'}
             </button>
           </h3>
@@ -1062,8 +1062,8 @@
           </div>
 
           <div class="field">
-            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px">Иконка сборки</div>
-            <div style="display:flex;align-items:center;gap:10px">
+            <div class="u-bold u-text-secondary u-mb-5" style="font-size:11px">Иконка сборки</div>
+            <div class="u-flex u-items-center u-gap-10">
               <div class="stage-emblem" style="width:42px;height:42px">
                 {#if instance.icon}
                   <img src={instance.icon} alt="" />
@@ -1152,22 +1152,22 @@
             {#if otherInstances.length === 0}
               <div class="hint">Создайте ещё один профиль, чтобы копировать управление и список серверов.</div>
             {:else}
-              <div style="display:flex;gap:8px;margin-bottom:8px">
+              <div class="u-flex u-mb-8 u-gap-s2">
                 <select id="tplSrcSel" class="inp" bind:value={tplSourceId}>
                   {#each otherInstances as o}
                     <option value={o.id}>{o.name} ({o.mcVersion})</option>
                   {/each}
                 </select>
-                <button type="button" class="btn-secondary mini" disabled={copyingTpl} onclick={applyTemplateFromOther}>
+                <button type="button" class="btn-secondary mini" disabled={copyingTpl} onclick={applyTemplateFromOther} aria-busy={copyingTpl}>
                   {copyingTpl ? '...' : 'Перенести'}
                 </button>
               </div>
-              <div style="display:flex;gap:14px;font-size:12px;color:var(--text-secondary)">
-                <label style="display:inline-flex;gap:5px;align-items:center;margin:0;cursor:pointer">
+              <div class="u-flex u-gap-14 u-text-secondary" style="font-size:12px">
+                <label class="u-iflex u-gap-5 u-items-center u-m0 u-pointer">
                   <input type="checkbox" bind:checked={tplOptions} />
                   <span>options.txt (бинды, звук)</span>
                 </label>
-                <label style="display:inline-flex;gap:5px;align-items:center;margin:0;cursor:pointer">
+                <label class="u-iflex u-gap-5 u-items-center u-m0 u-pointer">
                   <input type="checkbox" bind:checked={tplServers} />
                   <span>servers.dat</span>
                 </label>
@@ -1175,7 +1175,7 @@
             {/if}
           </div>
 
-          <div class="switch-row" style="margin-top:14px" data-tip={draft.loader === 'fabric' || draft.loader === 'quilt'
+          <div class="switch-row u-mt-14"  data-tip={draft.loader === 'fabric' || draft.loader === 'quilt'
             ? 'Мод Fabric/Quilt: статус локального сервера по 127.0.0.1'
             : 'Java-агент: работает без модов на любом загрузчике'}>
             <div>
@@ -1200,7 +1200,7 @@
       <h2>Экспорт «Пакет для друга» (.mrpack)</h2>
       <div class="sub">Собирает моды, конфиги, ресурспаки и шейдеры профиля «{instance.name}» в архив .mrpack</div>
       {#if inviteServer}
-        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:12.5px;cursor:pointer">
+        <label class="u-flex u-items-center u-mb-10 u-pointer u-gap-s2" style="font-size:12.5px">
           <input type="checkbox" bind:checked={friendEmbedServer} />
           <span>Вшить адрес сервера в список серверов игры (servers.dat)</span>
         </label>
@@ -1219,7 +1219,7 @@
       {/if}
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={() => (friendModalOpen = false)}>Отмена</button>
-        <button type="button" class="btn-primary" disabled={exporting} onclick={submitFriendExport}>
+        <button type="button" class="btn-primary" disabled={exporting} onclick={submitFriendExport} aria-busy={exporting}>
           {exporting ? 'Упаковка...' : 'Сохранить .mrpack'}
         </button>
       </div>
@@ -1231,7 +1231,7 @@
       <h2>Ярлык на рабочий стол (.lnk)</h2>
       <div class="sub">Создаёт ярлык запуска «{instance.name}» одним кликом</div>
       {#if companionServer}
-        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer">
+        <label class="u-flex u-items-center u-pointer u-gap-s2" style="font-size:12.5px">
           <input type="checkbox" bind:checked={shortcutQuickPlay} />
           <span>Автоподключение к серверу :{companionServer.port} (QuickPlay)</span>
         </label>

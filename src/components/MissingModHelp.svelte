@@ -78,7 +78,7 @@
   summary { cursor: pointer; } summary strong { font-size: 13px; } summary span { margin-left: 6px; } summary span, p, .reason span, .hint-target span { font-size: 11px; color: var(--text-secondary); }
   p { margin: 4px 0; } ul { list-style: none; margin: 5px 0; padding: 0; max-height: 18vh; overflow-y: auto; }
   li { border-top: 1px solid var(--border-subtle); padding: 5px; cursor: grab; }
-  .reason { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 9px; min-width: 0; }
+  .reason { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) 9px; min-width: 0; }
   .mod-id { border: 0; background: transparent; color: var(--accent-primary); font: 700 13px var(--mono); cursor: grab; }
   .file { position: relative; font-size: 11px; color: var(--text-primary); cursor: pointer; padding: 3px 8px; border: 1px solid var(--border-strong); border-radius: 5px; }
   .file:focus-within { outline: 2px solid var(--accent-primary); } .file.disabled { opacity: .5; }

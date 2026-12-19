@@ -159,37 +159,37 @@
 </script>
 
 <div class="view-scroll settings-view">
-  <div class="card" style="margin-bottom:12px">
+  <div class="card u-mb-12">
     <h3>Обновление лаунчера</h3>
     <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}</p>
-    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease}>
+    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease} aria-busy={checkingLauncherRelease}>
       {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
     </button>
   </div>
   <div class="settings-stack">
     <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
-      <h3 style="flex-wrap:wrap">
+      <h3 class="u-wrap">
         <span>Настройки лаунчера</span>
-        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())}>
+        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())} aria-busy={saving}>
           {saving ? 'Сохранение...' : onReturnToCatalog ? 'Сохранить и вернуться в каталог' : 'Сохранить'}
         </button>
       </h3>
 
       <div class="field" data-tip="Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <label for="setCfKey" style="margin-bottom:0">
+        <div class="u-flex u-between u-items-center u-mb-5">
+          <label for="setCfKey" class="u-mb-0">
             API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
           </label>
-          <span style="display:inline-flex;align-items:center;gap:6px">
+          <span class="u-iflex u-items-center u-gap-6">
             {#if hasEmbeddedCfKey && !(draft.curseforgeApiKey || '').trim()}
-              <span style="font-size:10.5px;color:var(--semantic-success);font-weight:600">
+              <span style="font-size:11px;color:var(--semantic-success);font-weight:600">
                 Встроен в сборку
               </span>
             {/if}
             <button
               type="button"
               class="btn-secondary mini"
-              style="height:20px;padding:0 7px;font-size:10px"
+              style="height:20px;padding:0 7px;font-size:11px"
               onclick={() => (showCfKey = !showCfKey)}
             >
               {showCfKey ? 'Скрыть' : 'Показать'}
@@ -208,18 +208,18 @@
           required={keyRequired}
           bind:value={draft.curseforgeApiKey}
         />
-        <span id="cfKeyHelp" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</span>
+        <span id="cfKeyHelp" class="u-clip u-nowrap" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;clip:rect(0,0,0,0);border:0">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</span>
       </div>
 
       <div class="field" data-tip="Отпустите ползунок, чтобы применить масштаб. Стрелки меняют его с шагом 5%.">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <label for="setScale" style="margin-bottom:0">Масштаб интерфейса</label>
-          <span style="display:inline-flex;align-items:center;gap:6px">
-            <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:10px"
+        <div class="u-flex u-between u-items-center u-mb-5">
+          <label for="setScale" class="u-mb-0">Масштаб интерфейса</label>
+          <span class="u-iflex u-items-center u-gap-6">
+            <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:11px"
               aria-label="Сбросить масштаб до 100%" disabled={scale === 100} onclick={() => commitUiScale(100)}>
               Сбросить до 100%
             </button>
-            <span class="val tnum" style="min-width:4ch;text-align:right;color:var(--accent-primary);font-family:var(--mono);font-size:11px;font-weight:700">{scale}%</span>
+            <span class="val tnum u-accent u-bold" style="min-width:4ch;text-align:right;font-family:var(--mono);font-size:11px">{scale}%</span>
           </span>
         </div>
         <input id="setScale" type="range" min="80" max="150" step="5" value={scale} aria-valuetext={`${scale}%`}
@@ -298,15 +298,15 @@
         <button type="button" aria-label="Скрывать при запуске игры" class="switch" class:on={draft.hideOnGameLaunch} onclick={() => flip('hideOnGameLaunch')}></button>
       </div>
 
-      <div class="kv" style="margin-top:8px">
+      <div class="kv u-mt-8">
         <span>Логических потоков CPU</span>
         <span class="tnum">{cpuCores}</span>
       </div>
       <div class="kv">
         <span>Директория данных</span>
-        <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
-          <span style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-tip={dataDir}>{dataDir}</span>
-          <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:10.5px" onclick={openDataFolder}>Открыть</button>
+        <span class="u-iflex u-items-center u-gap-6 u-minw0">
+          <span class="u-clip u-ellipsis u-nowrap" style="max-width:190px" data-tip={dataDir}>{dataDir}</span>
+          <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:11px" onclick={openDataFolder}>Открыть</button>
         </span>
       </div>
     </form>
@@ -314,7 +314,7 @@
     <div class="card">
       <h3 data-tip="Minecraft: Java 8 до 1.16.5, Java 16 для 1.17.x, Java 17 для 1.18–1.20.4, Java 21 для 1.20.5–1.21.x, Java 25 с 26.1. Для серверных ядер требования могут отличаться.">Менеджер Java (Adoptium Temurin)</h3>
 
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+      <div class="u-flex u-wrap u-mb-14 u-gap-s2">
         {#each [8, 11, 16, 17, 21, 25] as mj}
           <button
             type="button"
@@ -333,14 +333,14 @@
       {:else}
         {#each javas as j}
           <div class="inst-item">
-            <div style="min-width:0">
+            <div class="u-minw0">
               <div class="nm">
                 {j.label}
-                <span style="color:var(--accent-primary);font-size:10px;margin-left:6px">Java {j.major}</span>
+                <span class="u-accent u-ml-6" style="font-size:11px">Java {j.major}</span>
               </div>
               <div class="sz" data-tip={j.path}>{j.path}</div>
             </div>
-            <span class="badge" class:on={j.managed} class:off={!j.managed} style="margin-left:auto">
+            <span class="badge u-ml-auto" class:on={j.managed} class:off={!j.managed} >
               {j.managed ? 'HostDeck' : 'Система'}
             </span>
           </div>
@@ -356,5 +356,5 @@
     max-width: 600px;
     margin-inline: auto;
   }
-  .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+  .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 </style>
