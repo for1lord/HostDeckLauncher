@@ -704,7 +704,7 @@
     </div>
 
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={saveAll}>
+      <button type="button" class="btn-primary" disabled={saving || loading || Boolean(loadError)} onclick={saveAll} aria-busy={saving}>
         <span>{saving ? 'Сохранение...' : dirty ? 'Сохранить настройки*' : 'Сохранить настройки'}</span>
       </button>
     </div>

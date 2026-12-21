@@ -589,7 +589,8 @@
           <button type="button" class="btn-primary" onclick={() => { submitSearch(); onConfigureCurseForge(); }}>Настроить CurseForge</button>
         </div>
       {:else if searching}
-        <div class="empty" role="status" style="grid-column:1/-1">Загрузка каталога...</div>
+        <div class="loading-label" role="status" style="grid-column:1/-1"><span class="spinner" aria-hidden="true"></span>Загрузка каталога...</div>
+        {#each Array(6) as _, index (index)}<span class="skeleton skeleton-card" aria-hidden="true"></span>{/each}
       {:else if searchError}
         <div class="empty" role="alert" style="grid-column:1/-1">
           Не удалось загрузить каталог: {searchError}
@@ -676,7 +677,7 @@
       </div>
 
       {#if loadingVersions}
-        <div class="hint" style="padding:16px 0">Загрузка списка версий...</div>
+        <div class="hint loading-label" role="status" style="padding:16px 0"><span class="spinner" aria-hidden="true"></span>Загрузка списка версий...</div>
       {:else if versionsError}
         <p class="hint" role="alert">Не удалось загрузить версии: {versionsError}</p>
       {:else if versions.length === 0}
@@ -736,7 +737,6 @@
     animation: menu-open 160ms ease-out;
   }
   @keyframes menu-open { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
-  @media (prefers-reduced-motion: reduce) { .catalog-menu-content, .search-filters { animation: none; } }
   .catalog-menu-content { display: grid; gap: 5px; }
   .category-content { display: block; height: min(65vh, 420px); overflow: hidden; }
   .menu-label { color: var(--text-secondary); font-size: 11px; font-weight: 700; }

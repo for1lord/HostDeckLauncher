@@ -162,7 +162,7 @@
   <div class="card" style="margin-bottom:12px">
     <h3>Обновление лаунчера</h3>
     <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}</p>
-    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease}>
+    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease} aria-busy={checkingLauncherRelease}>
       {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
     </button>
   </div>
@@ -170,7 +170,7 @@
     <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
       <h3 style="flex-wrap:wrap">
         <span>Настройки лаунчера</span>
-        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())}>
+        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())} aria-busy={saving}>
           {saving ? 'Сохранение...' : onReturnToCatalog ? 'Сохранить и вернуться в каталог' : 'Сохранить'}
         </button>
       </h3>

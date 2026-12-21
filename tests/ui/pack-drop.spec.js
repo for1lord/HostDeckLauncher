@@ -214,3 +214,22 @@ test('a known pending CurseForge resource ZIP is still delivered to the selected
   await expect(choice(page)).toHaveCount(0);
   expect((await calls(page, 'install_dropped_file'))[0]).toMatchObject({ token: 'Resource.zip', instanceId: 'fabric-smp-1', pendingOnly: true });
 });
+
+test('long task queue scrolls inside a small window and allows removing the last waiting download', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = f => f.hold('install_catalog_item'); });
+  await start(page); await catalogNav(page);
+  await button(page.locator('.mod-card').first(), 'Установить').click();
+  await drop(page, { files: Array.from({ length: 8 }, (_, i) => [i + '.zip', 2]) });
+  await profile(page);
+  await page.setViewportSize({ width: 640, height: 427 });
+  await page.locator('.task-pill').click();
+  const pop = page.locator('.task-pop');
+  await expect(pop).toBeInViewport({ ratio: 1 });
+  expect(await pop.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const last = button(pop, 'Убрать из очереди: 7.zip');
+  await last.click();
+  await expect(last).toHaveCount(0);
+  await button(pop, 'Открыть каталог').click();
+  await expect(pop).toHaveCount(0);
+  await expect(downloads(page).locator('[data-state="queued"]')).toHaveCount(7);
+});

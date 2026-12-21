@@ -70,7 +70,7 @@
     <div class="card">
       <header class="card-header">
         <h3 data-tip="LAN подходит для локальной сети; для VPN друзьям понадобится тот же туннель.">Приглашение на «{server.name}»</h3>
-        <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork}>
+        <button type="button" class="btn-secondary mini" disabled={refreshingNetwork} onclick={onRefreshNetwork} aria-busy={refreshingNetwork}>
           {refreshingNetwork ? 'Обновление...' : 'Обновить сеть'}
         </button>
       </header>
@@ -95,7 +95,7 @@
           <label for="prPort">Порт Minecraft для проверки</label>
           <input id="prPort" class="inp mono" type="number" min="1024" max="65535" bind:value={probePort} />
         </div>
-        <button type="button" class="btn-primary" disabled={probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe}>
+        <button type="button" class="btn-primary" disabled={probing || !Number.isInteger(probePort) || probePort < 1024 || probePort > 65535} data-tip="Проверяет, отвечает ли сервер по TCP и свободен ли порт UDP" onclick={runProbe} aria-busy={probing}>
           {probing ? 'Проверка...' : 'Проверить порт'}
         </button>
       </div>

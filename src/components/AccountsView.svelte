@@ -178,6 +178,7 @@
           disabled={msLoggingIn}
           data-tip="Официальный вход Microsoft в отдельном изолированном окне (нужна лицензия Java Edition)"
           onclick={loginMs}
+          aria-busy={msLoggingIn}
         >
           {msLoggingIn ? 'Ожидание входа...' : 'Войти через Microsoft (WebView)'}
         </button>

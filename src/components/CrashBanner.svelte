@@ -83,6 +83,7 @@
         disabled={analyzing || !logs.trim()}
         onclick={runAnalyze}
         data-tip="Ищет виновный мод, несовместимую Java, OOM и конфликты в последнем crash-report или логе"
+        aria-busy={analyzing}
       >
         {@html ICONS.bug}
         <span>{analyzing ? 'Анализ...' : 'Разобрать ошибку'}</span>
@@ -103,7 +104,7 @@
         <span class="hint" style="color:var(--accent-primary);font-weight:700">
           Отправить лог на внешний сервис api.mclo.gs?
         </span>
-        <button type="button" class="btn-primary mini" style="height:26px;padding:0 9px;font-size:11px" disabled={uploadingMclogs} onclick={doUploadMclogs}>
+        <button type="button" class="btn-primary mini" style="height:26px;padding:0 9px;font-size:11px" disabled={uploadingMclogs} onclick={doUploadMclogs} aria-busy={uploadingMclogs}>
           {uploadingMclogs ? 'Загрузка...' : 'Подтвердить'}
         </button>
         <button type="button" class="btn-secondary mini" style="height:26px;padding:0 8px;font-size:11px" onclick={() => (confirmMclogs = false)}>

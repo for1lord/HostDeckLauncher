@@ -88,7 +88,7 @@
       <button type="button" class="btn-secondary mini" disabled={!part?.path} onclick={openFolder}>
         {@html ICONS.folder} Открыть папку
       </button>
-      <button type="button" class="btn-secondary mini" disabled={!!busy || !part} onclick={() => run('backup')}>
+      <button type="button" class="btn-secondary mini" disabled={!!busy || !part} onclick={() => run('backup')} aria-busy={busy === 'backup'}>
         {@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап измерения'}
       </button>
     </div>
@@ -101,7 +101,7 @@
             <select id="world-copy-profile" class="inp" bind:value={targetInstanceId} disabled={!!busy}>
               {#each instances as inst (inst.id)}<option value={inst.id}>{inst.name} ({inst.mcVersion})</option>{/each}
             </select>
-            <button type="button" class="btn-primary" disabled={!!busy || !part || !profile} onclick={() => run('copy')}>
+            <button type="button" class="btn-primary" disabled={!!busy || !part || !profile} onclick={() => run('copy')} aria-busy={busy === 'copy'}>
               {@html ICONS.download} {busy === 'copy' ? 'Копирование…' : 'В одиночную'}
             </button>
           </div>

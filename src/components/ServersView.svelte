@@ -561,7 +561,7 @@
         <div class="card">
           <header class="card-header">
             <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
-            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup}>
+            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
               {@html ICONS.download}
               <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
             </button>
@@ -672,13 +672,14 @@
             class={server.status === 'running' ? 'btn-danger' : 'btn-primary'}
             disabled={serverBusy || toggling || restarting || deleting || !['stopped', 'running'].includes(server.status)}
             onclick={toggleRun}
+            aria-busy={stoppingId === server.id || server.status === 'stopping'}
           >
             {@html server.status === 'running' ? ICONS.stop : ICONS.play}
             <span>{stoppingId === server.id || server.status === 'stopping' ? 'Остановка и сохранение…' : server.status === 'running' ? 'Остановить сервер' : 'Запустить сервер'}</span>
           </button>
 
           {#if server.status === 'running'}
-            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={restartServer}>
+            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={restartServer} aria-busy={restarting}>
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
             </button>
@@ -724,7 +725,7 @@
           {/if}
           <button type="button" class="btn-secondary" disabled={creatingClient || backingUp || catalogBlocked || needsLoaderPin || toggling || restarting}
             data-tip={moddedClient ? 'Отдельный профиль с версиями модов из папки сервера. Остальные моды можно добавить вручную.' : 'Отдельный профиль Vanilla той же версии Minecraft. Серверные плагины клиенту не нужны.'}
-            onclick={() => server && onCreateClient(server.id)}>
+            onclick={() => server && onCreateClient(server.id)} aria-busy={creatingClient}>
             {@html ICONS.sync}
             <span>{creatingClient ? 'Создание клиента…' : 'Создать клиент из сборки'}</span>
           </button>
@@ -741,6 +742,7 @@
               style="border-color:var(--accent-primary);color:var(--accent-primary)"
               disabled={saving}
               onclick={() => saveServer()}
+              aria-busy={saving}
             >
               {saving ? '...' : draftDirty ? 'Применить*' : 'Применить'}
             </button>
@@ -887,6 +889,7 @@
               disabled={serverBusy || backingUp || toggling || restarting || loadingCoreVersions || !coreMc.trim() || server.status !== 'stopped'}
               data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Скачивает выбранное ядро и обновляет команду запуска'}
               onclick={installCore}
+              aria-busy={installingCore}
             >
               {installingCore ? 'Установка...' : 'Установить ядро'}
             </button>

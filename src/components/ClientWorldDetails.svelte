@@ -102,7 +102,7 @@
       <p class="hint path">Исходная папка: <span class="mono">{world.path || world.folder}</span></p>
       <div class="actions">
         <button type="button" class="btn-secondary mini" disabled={!world.path} onclick={() => world.path && openFolder(world.path)}>{@html ICONS.folder} Открыть папку мира</button>
-        <button type="button" class="btn-secondary mini" disabled={!!busy} onclick={backup}>{@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап мира'}</button>
+        <button type="button" class="btn-secondary mini" disabled={!!busy} onclick={backup} aria-busy={busy === 'backup'}>{@html ICONS.download} {busy === 'backup' ? 'Архивация…' : 'Бэкап мира'}</button>
         {#if world.seed != null}<button type="button" class="btn-secondary mini" onclick={() => onCopySeed(world.seed!)}>Скопировать Seed</button>{/if}
       </div>
 
@@ -168,7 +168,7 @@
   <div class="modal-actions">
     <button type="button" class="btn-secondary" disabled={!!busy} onclick={close}>{done ? 'Готово' : 'Отмена'}</button>
     {#if !done}
-      <button type="button" class="btn-primary" disabled={!canCopy} onclick={copy}>{@html ICONS.upload} {busy === 'copy' ? 'Копирование…' : 'Скопировать на сервер'}</button>
+      <button type="button" class="btn-primary" disabled={!canCopy} onclick={copy} aria-busy={busy === 'copy'}>{@html ICONS.upload} {busy === 'copy' ? 'Копирование…' : 'Скопировать на сервер'}</button>
     {/if}
   </div>
 </Modal>

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import type { CatalogDownloads } from '../lib/catalogDownloads.svelte';
   import type { Account, Instance, NavView, ProgressEvent, ServerEntry } from '../lib/types';
+  import TaskPill from './TaskPill.svelte';
 
   interface Props {
     activeAccount: Account | null;
@@ -8,7 +10,9 @@
     activeView: NavView;
     sidePanelCollapsed: boolean;
     progress: ProgressEvent | null;
+    downloads: CatalogDownloads;
     onOpenAccounts: () => void;
+    onOpenCatalog: () => void;
   }
 
   let {
@@ -18,7 +22,9 @@
     activeView,
     sidePanelCollapsed,
     progress,
+    downloads,
     onOpenAccounts,
+    onOpenCatalog,
   }: Props = $props();
 
   let isServerSection = $derived(activeView === 'servers');
@@ -29,6 +35,7 @@
     type="button"
     class="profile-pill"
     class:active={activeView === 'accounts'}
+    class:signin={!activeAccount}
     onclick={onOpenAccounts}
     data-tip="Активный профиль игрока (Microsoft или оффлайн). Нажмите для управления аккаунтами и скином"
   >
@@ -67,10 +74,5 @@
 
   <div class="topbar-spacer"></div>
 
-  {#if progress && !progress.done}
-    <div class="task-pill" data-tip={progress.label}>
-      <span class="task-pill-txt">{progress.label}</span>
-      <span class="task-pill-pct tnum">{Math.round(progress.pct)}%</span>
-    </div>
-  {/if}
+  <TaskPill {progress} {downloads} {onOpenCatalog} />
 </header>

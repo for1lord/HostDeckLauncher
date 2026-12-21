@@ -113,7 +113,7 @@
       <h3 data-tip="Отображаются сохранения клиентских профилей и миры встроенных серверов (чтение NBT level.dat).">Менеджер миров (одиночные saves и миры серверов)</h3>
     </div>
 
-    <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload}>
+    <button type="button" class="btn-secondary mini" disabled={loading} onclick={reload} aria-busy={loading}>
       {@html ICONS.sync}
       <span>{loading ? 'Поиск...' : 'Обновить'}</span>
     </button>

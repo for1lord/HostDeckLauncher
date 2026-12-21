@@ -190,7 +190,7 @@
 
   <div class="console-quick-row">
     <button type="button" class="btn-secondary mini" disabled={helpBusy || server.status !== 'running'} onclick={updateHelp}
-      data-tip="Запрашивает help и страницы справки; список может быть неполным">
+      data-tip="Запрашивает help и страницы справки; список может быть неполным" aria-busy={helpBusy}>
       {helpBusy ? 'Получение команд…' : 'Обновить список команд'}
     </button>
     {#each server.quickCommands ?? [] as command (command)}

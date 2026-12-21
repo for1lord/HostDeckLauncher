@@ -293,7 +293,7 @@
 
       <div class="modal-actions">
         <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy || loadingMc || loadingLoaders}>
+        <button type="submit" class="btn-primary" disabled={busy || loadingMc || loadingLoaders} aria-busy={busy}>
           {busy ? 'Создание...' : 'Создать профиль'}
         </button>
       </div>
@@ -362,7 +362,7 @@
 
       <div class="modal-actions">
         <button type="button" class="btn-secondary" disabled={busy} onclick={onClose}>Отмена</button>
-        <button type="submit" class="btn-primary" disabled={busy || loadingSrvVersions}>
+        <button type="submit" class="btn-primary" disabled={busy || loadingSrvVersions} aria-busy={busy}>
           {busy ? 'Создание...' : 'Создать сервер'}
         </button>
       </div>

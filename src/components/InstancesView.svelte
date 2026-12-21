@@ -794,6 +794,7 @@
                 disabled={syncing}
                 onclick={syncCompanion}
                 data-tip="Копирует моды на сервер с учётом ручных отметок и автофильтра"
+                aria-busy={syncing}
               >
                 {@html ICONS.sync}
                 <span>{syncing ? 'Синхронизация...' : 'Синхронизировать'}</span>
@@ -807,7 +808,7 @@
         {:else}
           <div class="companion-strip">
             <div class="hint">У этого профиля пока нет связанного сервера для совместной игры по LAN / Radmin VPN.</div>
-            <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion}>
+            <button type="button" class="btn-secondary" disabled={syncing} onclick={syncCompanion} aria-busy={syncing}>
               {@html ICONS.sync}
               <span>{syncing ? 'Создание...' : 'Создать сервер из сборки'}</span>
             </button>
@@ -822,7 +823,7 @@
           <span>Контент профиля ({filteredInstalled.length})</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             {#if contentTab === 'mod'}
-              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
+              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides} aria-busy={sideChecking}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
               <button
                 type="button"
                 class="btn-secondary mini"
@@ -852,7 +853,7 @@
                 <button type="button" class="btn-secondary mini" onclick={toggleBrowserQueue}>
                   {queueActive ? 'Стоп очередь' : 'Очередь'}
                 </button>
-                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads}>
+                <button type="button" class="btn-secondary mini" disabled={collectingPending} onclick={collectFromDownloads} aria-busy={collectingPending}>
                   {collectingPending ? 'Поиск...' : 'Проверить'}
                 </button>
                 <button type="button" class="btn-secondary mini" onclick={dismissPending} aria-label="Скрыть" data-tip="Скрыть">×</button>
@@ -1051,7 +1052,7 @@
         <div class="card">
           <h3>
             <span>Профиль и производительность</span>
-            <button type="button" class="btn-primary mini" disabled={saving} onclick={saveSettings}>
+            <button type="button" class="btn-primary mini" disabled={saving} onclick={saveSettings} aria-busy={saving}>
               {saving ? 'Сохранение...' : 'Сохранить'}
             </button>
           </h3>
@@ -1158,7 +1159,7 @@
                     <option value={o.id}>{o.name} ({o.mcVersion})</option>
                   {/each}
                 </select>
-                <button type="button" class="btn-secondary mini" disabled={copyingTpl} onclick={applyTemplateFromOther}>
+                <button type="button" class="btn-secondary mini" disabled={copyingTpl} onclick={applyTemplateFromOther} aria-busy={copyingTpl}>
                   {copyingTpl ? '...' : 'Перенести'}
                 </button>
               </div>
@@ -1219,7 +1220,7 @@
       {/if}
       <div class="modal-actions">
         <button type="button" class="btn-secondary" onclick={() => (friendModalOpen = false)}>Отмена</button>
-        <button type="button" class="btn-primary" disabled={exporting} onclick={submitFriendExport}>
+        <button type="button" class="btn-primary" disabled={exporting} onclick={submitFriendExport} aria-busy={exporting}>
           {exporting ? 'Упаковка...' : 'Сохранить .mrpack'}
         </button>
       </div>

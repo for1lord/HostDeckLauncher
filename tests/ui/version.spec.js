@@ -69,5 +69,5 @@ browserTest('application version is consistent across package, Tauri and Cargo m
   expect(lock.packages[''].version).toBe(version);
   expect(JSON.parse(read('src-tauri/tauri.conf.json')).version).toBe(version);
   expect(read('src-tauri/Cargo.toml')).toMatch(new RegExp(`\\[package\\][\\s\\S]*?version = "${version.replaceAll('.', '\\.') }"`));
-  expect(read('src-tauri/Cargo.lock')).toContain(`name = "hostdeck-launcher"\nversion = "${version}"`);
+  expect(read('src-tauri/Cargo.lock').replaceAll('\r\n', '\n')).toContain(`name = "hostdeck-launcher"\nversion = "${version}"`);
 });

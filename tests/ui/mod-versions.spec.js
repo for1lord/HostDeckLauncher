@@ -66,7 +66,7 @@ test('a long version history scrolls inside the dialog, including at the smalles
   }
   await expect(button(d, 'Установить версию')).toBeDisabled();
   await list.press('End'); await expect(list).toHaveValue('release-99');
-  expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   expect(await calls(page, 'change_mod_version')).toHaveLength(0);
   await button(d, 'Установить версию').click();
   expect((await calls(page, 'change_mod_version')).at(-1)).toMatchObject({ selection: { kind: 'catalog', versionId: 'release-99' } });

@@ -85,7 +85,7 @@
     <div class="modal-actions">
       <button type="button" class="btn-secondary mini" disabled={busy || !!reason} onclick={() => apply(v, 'pin')}>{v.item.versionPinned ? 'Снять закрепление' : 'Закрепить текущую'}</button>
       <button type="button" class="btn-secondary" disabled={busy} onclick={close}>Закрыть</button>
-      <button type="button" class="btn-primary" disabled={busy || !!reason || (!local && (!chosen || current(chosen, v.item)))} onclick={() => apply(v, 'install')}>{busy ? 'Сохранение…' : 'Установить версию'}</button>
+      <button type="button" class="btn-primary" disabled={busy || !!reason || (!local && (!chosen || current(chosen, v.item)))} onclick={() => apply(v, 'install')} aria-busy={busy}>{busy ? 'Сохранение…' : 'Установить версию'}</button>
     </div>
   </Modal>
 {/if}
