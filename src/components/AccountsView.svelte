@@ -233,7 +233,7 @@
               <div class="nm">
                 {acc.username}
                 {#if acc.active}
-                  <span style="color:var(--accent-primary);font-size:10px;margin-left:6px">АКТИВЕН</span>
+                  <span style="color:var(--accent-primary);font-size:11px;margin-left:6px">АКТИВЕН</span>
                 {/if}
               </div>
               <div class="sz">

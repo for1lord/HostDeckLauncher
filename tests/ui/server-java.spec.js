@@ -14,11 +14,11 @@ test('Java selection is saved for the chosen server and applies on the next star
       };
     };
   });
-  await start(page); await nav(page, /^Серверы/);
+  await start(page); await nav(page, /^Серверы/); await button(page, 'Свойства').click();
   const choice = page.getByLabel('Java для сервера');
   await expect(choice).toHaveValue('');
   await choice.selectOption('C:\\Java 21\\bin\\java.exe');
-  await button(page, 'Применить*').click();
+  await button(page, 'Применить').click();
   expect(await calls(page, 'update_server_cmd')).toEqual([expect.objectContaining({ server: expect.objectContaining({ id: 1, javaPath: 'C:\\Java 21\\bin\\java.exe' }) })]);
   await expect(choice).toHaveValue('C:\\Java 21\\bin\\java.exe');
   await button(page.locator('.sidebar'), 'Paper QA (S2)').click();
@@ -26,6 +26,6 @@ test('Java selection is saved for the chosen server and applies on the next star
   await button(page.locator('.sidebar'), /S1/).click();
   await expect(choice).toHaveValue('C:\\Java 21\\bin\\java.exe');
   await choice.selectOption('');
-  await button(page, 'Применить*').click();
+  await button(page, 'Применить').click();
   expect((await calls(page, 'update_server_cmd')).at(-1).server.javaPath).toBe('');
 });

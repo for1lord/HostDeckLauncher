@@ -1,7 +1,7 @@
 import { openCatalogControls, openCatalogMenu, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
 const pack = 'Prominence_II_Hasturian_Era_Server_Pack_v3.9.6';
-const filesTab = (page) => button(page, 'Моды, плагины и бэкапы');
+const filesTab = (page) => button(page, 'Моды и плагины');
 const panel = (page) => page.getByRole('region', { name: 'Файлы сервера' });
 const serverReads = async (page) => (await calls(page, 'list_installed_content_cmd')).filter(c => c.targetKind === 'server');
 const target = (targetId, projectType) => ({ targetKind: 'server', targetId, projectType });
@@ -36,10 +36,15 @@ test('an online Paper pack can show mods on disk even with zero plugins, without
   await expect(files.getByRole('listitem').last()).toContainText('other.jar.disabled');
   await expect(files).toContainText('Paper не загружает моды из mods/');
   await expect(catalog).toBeDisabled();
+  await button(page, 'Бэкапы').click();
   await expect(page.getByRole('heading', { name: /^ZIP-бэкапы сервера/ })).toBeVisible();
-  await tickServers(page);
+  await filesTab(page).click();
+  await button(files, 'Моды').click();
   await expect(files.getByRole('listitem').first()).toContainText('pack-mod.jar');
-  expect(await serverReads(page)).toEqual([target('3', 'plugin'), target('3', 'mod')]);
+  const readsBeforeTick = await serverReads(page);
+  await tickServers(page);
+  expect(await serverReads(page)).toEqual(readsBeforeTick);
+  await expect(files.getByRole('listitem').first()).toContainText('pack-mod.jar');
   await page.evaluate(() => window.fixture.modFiles.push({ file: 'added.jar', enabled: true, sizeBytes: 2048 }));
   await button(files, 'Обновить').click();
   await expect(files).toContainText('servers/3/mods/ · Файлов на диске: 3');

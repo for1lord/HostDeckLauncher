@@ -1,16 +1,19 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { ServerEntry } from '../lib/types';
+  import Switch from './Switch.svelte';
 
   interface Props {
     server: ServerEntry;
     onRefreshServer: (srv: ServerEntry) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
+    children?: Snippet;
   }
 
-  let { server, onRefreshServer, onToast }: Props = $props();
+  let { server, onRefreshServer, onToast, children }: Props = $props();
 
   type CatId = 'all' | 'chunks' | 'gameplay' | 'world' | 'network' | 'advanced' | 'custom';
 
@@ -739,6 +742,7 @@
     </div>
   {:else}
     <div class="props-scroll" bind:this={scrollArea}>
+      {@render children?.()}
       {#each sections as sec}
         {@const items = fieldsForSection(sec)}
         {#if items.length > 0}
@@ -756,15 +760,8 @@
                       <div style="min-width:0">
                         <div class="prop-label">{f.label}</div>
                       </div>
-                      <button
-                        type="button"
-                        aria-label={f.label}
-                        aria-pressed={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
-                        class="switch"
-                        style="margin-top:2px"
-                        class:on={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'}
-                        onclick={() => toggleBool(f.key)}
-                      ></button>
+                      <Switch checked={(propsMap[f.key] ?? 'false').toLowerCase() === 'true'} label={f.label}
+                        style="margin-top:2px" onToggle={() => toggleBool(f.key)} />
                     </div>
                   {:else if f.kind === 'range'}
                     {@const numVal = Number(propsMap[f.key] ?? f.min ?? 10)}
@@ -783,7 +780,7 @@
                           oninput={(e) => setProp(f.key, (e.currentTarget as HTMLInputElement).value)}
                         />
                         {#if f.unit}
-                          <span class="val mono" style="color:var(--accent-primary);font-size:11.5px;font-weight:700">{f.unit}</span>
+                          <span class="val mono" style="color:var(--text-primary);font-size:11.5px;font-weight:700">{f.unit}</span>
                         {/if}
                       </div>
                     </div>

@@ -142,7 +142,7 @@
     >
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <strong style="font-size:12.5px;color:var(--text-primary)">{diagnosis.summary}</strong>
-        <span class="mono" style="font-size:10.5px;color:var(--text-muted)">{diagnosis.logSource}</span>
+        <span class="mono" style="font-size:11px;color:var(--text-muted)">{diagnosis.logSource}</span>
       </div>
       {#if diagnosis.culpritMod}
         <div class="mono" style="font-size:11.5px;color:var(--accent-primary)">

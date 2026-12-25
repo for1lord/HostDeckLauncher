@@ -74,7 +74,7 @@ test('a long version history scrolls inside the dialog, including at the smalles
 
 test('stopped server file can be replaced with a local JAR after an exact catalog lookup misses; it stays disabled', async ({ page }) => {
   await fixture(page); await nav(page, /^Серверы/); await page.locator('.sidebar .side-item').filter({ hasText: 'Version QA' }).click();
-  await button(page, 'Моды, плагины и бэкапы').click(); const region = page.getByRole('region', { name: 'Файлы сервера' });
+  await button(page, 'Моды и плагины').click(); const region = page.getByRole('region', { name: 'Файлы сервера' });
   await expect(button(region, 'Версии')).toBeDisabled();
   await page.evaluate(() => { const f = window.fixture; f.boot.servers[1].status = 'stopped'; f.handlers.list_mod_versions = () => { throw new Error('Не найден по SHA-1'); };
     Object.assign(f.defaults, { begin_dropped_file: 'staged-jar', append_dropped_file: null, discard_dropped_file: null }); });

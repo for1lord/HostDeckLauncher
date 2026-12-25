@@ -13,6 +13,7 @@ test('server avatar can be selected and reset without changing another server', 
     };
   });
   await start(page); await nav(page, /^Серверы/);
+  await button(page, 'Свойства').click();
   await button(page, 'Выбрать изображение').click();
   expect(await calls(page, 'read_server_icon_source_cmd')).toEqual([{ imagePath: 'C:\\avatar.png' }]);
   await expect.poll(async () => (await calls(page, 'set_server_icon_cmd')).length).toBe(1);
@@ -20,7 +21,7 @@ test('server avatar can be selected and reset without changing another server', 
   expect(selected[0].serverId).toBe(1);
   expect(selected[0].pngData).toMatch(/^data:image\/png;base64,/);
   await expect(page.locator('.sidebar .side-item.active img')).toHaveAttribute('src', /data:image\/png/);
-  await expect(page.locator('.stage-head .stage-emblem img')).toHaveAttribute('src', /data:image\/png/);
+  await expect(page.locator('.props-scroll .stage-emblem img')).toHaveAttribute('src', /data:image\/png/);
   await button(page.locator('.sidebar'), 'Paper QA (S2)').click();
   await expect(page.locator('.sidebar .side-item.active img')).toHaveCount(0);
   await button(page.locator('.sidebar'), /S1/).click();
@@ -34,6 +35,7 @@ test('a late file picker stays bound to the server on which it was opened', asyn
     window.configureFixture = f => { f.hold('pick_server_icon'); f.hold('set_server_icon_cmd'); f.defaults.read_server_icon_source_cmd = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='; };
   });
   await start(page); await nav(page, /^Серверы/);
+  await button(page, 'Свойства').click();
   await button(page, 'Выбрать изображение').click();
   await button(page.locator('.sidebar'), 'Paper QA (S2)').click();
   await page.evaluate(() => window.fixture.pending.pick_server_icon[0].resolve('avatar.png'));

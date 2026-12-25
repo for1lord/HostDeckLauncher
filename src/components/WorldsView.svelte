@@ -244,11 +244,11 @@
   .world-icon { padding: 0; overflow: hidden; cursor: pointer; }
   .world-icon:hover { border-color: var(--accent-primary); }
   .world-icon:disabled { cursor: wait; opacity: .6; }
-  .reset-icon { padding: 0; border: 0; background: none; color: var(--text-secondary); cursor: pointer; font-size: 10px; }
+  .reset-icon { padding: 0; border: 0; background: none; color: var(--text-secondary); cursor: pointer; font-size: 11px; }
   .reset-icon:hover { color: var(--accent-primary); }
   .world-byline { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; min-width: 0; }
   .source-badge { display: block; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
-  .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 10px; }
+  .world-date { margin-left: auto; flex: none; white-space: nowrap; font-size: 11px; }
   .kv .seed { background: none; border: none; color: var(--accent-primary); padding: 0; font-size: 11px; }
   .world-actions { display: flex; margin-top: 8px; }
   .details-link { flex: 1; height: 32px; justify-content: space-between; }

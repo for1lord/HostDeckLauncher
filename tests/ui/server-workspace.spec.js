@@ -50,9 +50,9 @@ test('All properties presents eight unique essentials first; filters and raw sha
     f.defaults.get_server_properties_cmd = stored;
     f.handlers.save_server_properties_cmd = ({ serverId }) => f.boot.servers.find(s => s.id === serverId);
   }; }, stored);
-  await openServers(page); await button(page, 'Настройки (properties)').click();
+  await openServers(page); await button(page, 'Свойства').click();
   const fields = page.locator('.props-scroll');
-  const builtInGroups = fields.locator('.card').filter({ hasNot: page.getByRole('heading', { name: /^Дополнительные и нестандартные параметры/ }) });
+  const builtInGroups = fields.locator('.card').filter({ hasNot: page.getByRole('heading', { name: /^(Дополнительные и нестандартные параметры|Ресурсы сервера и JVM)/ }) });
   const labels = builtInGroups.locator('.prop-label'), basic = builtInGroups.first();
   await expect(button(page, 'Все разделы')).toHaveAttribute('aria-pressed', 'true');
   await expect(basic.getByRole('heading')).toContainText('Основные');
@@ -71,7 +71,7 @@ test('All properties presents eight unique essentials first; filters and raw sha
   await expect(labels).toContainText(basicLabels.slice(1, 4));
   await button(page, 'Сеть и безопасность').click();
   await expect(page.getByRole('spinbutton', { name: 'Порт сервера (TCP / UDP)' })).toHaveValue('25572');
-  await expect(page.getByRole('button', { name: /^Белый список игроков/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('switch', { name: /^Белый список игроков/ })).toHaveAttribute('aria-checked', 'true');
   await button(page, 'Чанки и нагрузка').click();
   await expect(labels).toContainText(basicLabels.slice(6));
   await expect(page.getByRole('slider', { name: /^Дальность симуляции/ })).toHaveValue('6');

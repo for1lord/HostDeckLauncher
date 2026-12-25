@@ -9,15 +9,16 @@ test('a graceful stop shows saving status and force is a separate confirmed acti
   await nav(page, /^Серверы/);
   await button(page, 'Остановить сервер').click();
   await expect(button(page, 'Остановка и сохранение…')).toBeDisabled();
-  await expect(button(page, 'Принудительно остановить')).toBeDisabled();
+  await expect(button(page, 'Другие действия сервера')).toBeDisabled();
   expect(await calls(page, 'stop_server_cmd')).toEqual([{ serverId: 1 }]);
 
   await page.evaluate(() => window.fixture.pending.stop_server_cmd[0].reject('Сервер не остановился'));
   await expect(page.getByText('Сервер не остановился', { exact: true })).toBeVisible();
+  await button(page, 'Другие действия сервера').click();
   await button(page, 'Принудительно остановить').click();
   expect(await calls(page, 'stop_server_cmd')).toHaveLength(1);
   await expect(page.getByText('Несохранённые изменения могут потеряться.')).toBeVisible();
-  await button(page, 'Подтвердить принудительную остановку').click();
+  await button(page.getByRole('dialog'), 'Остановить принудительно').click();
   expect(await calls(page, 'stop_server_cmd')).toEqual([
     { serverId: 1 },
     { serverId: 1, force: true },

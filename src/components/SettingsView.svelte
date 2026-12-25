@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { ICONS } from '../lib/icons';
   import type { JavaRuntime, LauncherSettings } from '../lib/types';
+  import Switch from './Switch.svelte';
 
   interface Props {
     dataDir: string;
@@ -37,34 +38,111 @@
   let draft = $state<LauncherSettings>(untrack(() => ({ ...settings })));
   let installingMajor = $state<number | null>(null);
   let saving = $state(false);
+  let pendingSaves = $state(0);
+  let saveFlash = $state<'' | 'saved' | 'error'>('');
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
   let keyInput: HTMLInputElement;
   onMount(() => { if (onReturnToCatalog) keyInput.focus(); });
   let showCfKey = $state(false);
   let keyRequired = $derived(Boolean(onReturnToCatalog) && !hasEmbeddedCfKey);
   let portChanged = $derived(draft.companionIpcPort !== settings.companionIpcPort);
+  let saveMessage = $derived(
+    pendingSaves > 0
+      ? 'Сохранение…'
+      : saveFlash === 'saved'
+        ? 'Сохранено'
+        : saveFlash === 'error'
+          ? 'Ошибка сохранения'
+          : 'Изменения сохраняются автоматически'
+  );
 
-  async function save() {
+  function flash(kind: 'saved' | 'error') {
+    saveFlash = kind;
+    if (flashTimer) clearTimeout(flashTimer);
+    if (kind === 'saved') flashTimer = setTimeout(() => { saveFlash = ''; }, 2000);
+  }
+
+  function validPort(value: number) {
+    return Number.isInteger(value) && value >= 1024 && value <= 65535;
+  }
+
+  function revert(keys: (keyof LauncherSettings)[]) {
+    for (const key of keys) {
+      (draft as unknown as Record<string, unknown>)[key] = settings[key];
+    }
+  }
+
+  async function persist(patch: Partial<LauncherSettings>, revertKeys: (keyof LauncherSettings)[]) {
+    if (patch.companionIpcPort !== undefined && !validPort(patch.companionIpcPort)) {
+      onToast('IPC-порт должен быть целым числом от 1024 до 65535', 'err');
+      revert(['companionIpcPort']);
+      return;
+    }
+    pendingSaves++;
+    saveFlash = '';
+    try {
+      await onSaveSettings(patch);
+      flash('saved');
+    } catch (e) {
+      revert(revertKeys);
+      flash('error');
+      onToast(String(e), 'err');
+    } finally {
+      pendingSaves--;
+    }
+  }
+
+  async function commitField<K extends keyof LauncherSettings>(key: K) {
+    if (key === 'curseforgeApiKey' && onReturnToCatalog) return;
+    let value = draft[key];
+    if (key === 'curseforgeApiKey' || key === 'customMsClientId') {
+      value = String(value ?? '').trim() as LauncherSettings[K];
+      (draft as unknown as Record<string, unknown>)[key] = value;
+    }
+    if (key === 'companionIpcPort' && !validPort(Number(value))) {
+      onToast('IPC-порт должен быть целым числом от 1024 до 65535', 'err');
+      revert(['companionIpcPort']);
+      return;
+    }
+    if (value === settings[key]) return;
+    await persist({ [key]: value } as Partial<LauncherSettings>, [key]);
+  }
+
+  async function toggleSetting(key: 'showTooltips' | 'repairClientPackMods' | 'autoUpdateMods' | 'closeToTray' | 'minimizeToTray' | 'hideOnGameLaunch') {
+    const next = !draft[key];
+    draft[key] = next;
+    await persist({ [key]: next }, [key]);
+  }
+
+  function settingsPatch(): Partial<LauncherSettings> {
+    draft.curseforgeApiKey = draft.curseforgeApiKey.trim();
+    return {
+      curseforgeApiKey: draft.curseforgeApiKey,
+      defaultRamMb: draft.defaultRamMb,
+      defaultCpuLimit: draft.defaultCpuLimit,
+      companionIpcPort: draft.companionIpcPort,
+      customMsClientId: draft.customMsClientId.trim(),
+      minimizeToTray: draft.minimizeToTray,
+      closeToTray: draft.closeToTray,
+      hideOnGameLaunch: draft.hideOnGameLaunch,
+      showTooltips: draft.showTooltips,
+      repairClientPackMods: draft.repairClientPackMods,
+      autoUpdateMods: draft.autoUpdateMods,
+    };
+  }
+
+  async function saveAndReturn() {
     if (saving) return;
-    if (!Number.isInteger(draft.companionIpcPort) || draft.companionIpcPort < 1024 || draft.companionIpcPort > 65535) {
+    if (keyRequired && !draft.curseforgeApiKey.trim()) return;
+    if (!validPort(draft.companionIpcPort)) {
       onToast('IPC-порт должен быть целым числом от 1024 до 65535', 'err');
       return;
     }
     saving = true;
     try {
       const prevPort = settings.companionIpcPort;
-      draft.curseforgeApiKey = draft.curseforgeApiKey.trim();
-      // Scale and the immediate switches have their own commits. Don't write
-      // an old copy of them (or the sidebar state) with this form.
-      await onSaveSettings({
-        curseforgeApiKey: draft.curseforgeApiKey,
-        defaultRamMb: draft.defaultRamMb,
-        defaultCpuLimit: draft.defaultCpuLimit,
-        companionIpcPort: draft.companionIpcPort,
-        customMsClientId: draft.customMsClientId,
-        minimizeToTray: draft.minimizeToTray,
-        closeToTray: draft.closeToTray,
-        hideOnGameLaunch: draft.hideOnGameLaunch,
-      });
+      await onSaveSettings(settingsPatch());
+      flash('saved');
       if (draft.companionIpcPort !== prevPort) {
         onToast('Настройки сохранены (новый IPC-порт применится после перезапуска)', 'info');
       } else {
@@ -72,6 +150,7 @@
       }
       onReturnToCatalog?.();
     } catch (e) {
+      flash('error');
       onToast(String(e), 'err');
     } finally {
       saving = false;
@@ -91,11 +170,16 @@
 
   async function commitUiScale(value: number) {
     const edit = stageScale(value);
+    pendingSaves++;
+    saveFlash = '';
     try {
       await onSaveSettings({ uiScale: value });
+      flash('saved');
     } catch (e) {
+      flash('error');
       onToast(String(e), 'err');
     } finally {
+      pendingSaves--;
       // Show the last successful setting unless a newer edit is on screen.
       if (edit === scaleEdit) scaleDraft = null;
     }
@@ -122,74 +206,39 @@
     }
   }
 
-  function flip(key: 'minimizeToTray' | 'closeToTray' | 'hideOnGameLaunch') {
-    draft[key] = !draft[key];
-  }
-
-  async function toggleTooltipsImmediate() {
-    draft.showTooltips = !draft.showTooltips;
-    try {
-      await onSaveSettings({ showTooltips: draft.showTooltips });
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
-
-  let savingRepair = $state(false);
-  async function toggleClientRepair() {
-    if (savingRepair) return;
-    savingRepair = true;
-    try {
-      await onSaveSettings({ repairClientPackMods: !settings.repairClientPackMods });
-    } catch (e) {
-      onToast(String(e), 'err');
-    } finally {
-      savingRepair = false;
-    }
-  }
-
-  async function toggleAutoUpdateModsImmediate() {
-    draft.autoUpdateMods = !draft.autoUpdateMods;
-    try {
-      await onSaveSettings({ autoUpdateMods: draft.autoUpdateMods });
-    } catch (e) {
-      onToast(String(e), 'err');
-    }
-  }
+  onDestroy(() => {
+    if (flashTimer) clearTimeout(flashTimer);
+  });
 </script>
 
 <div class="view-scroll settings-view">
-  <div class="card" style="margin-bottom:12px">
-    <h3>Обновление лаунчера</h3>
-    <p class="hint">Текущая версия: {appVersion ?? 'неизвестна'}</p>
-    <button type="button" class="btn-secondary" data-tip="Новые стабильные релизы проверяются на GitHub при запуске." disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease} aria-busy={checkingLauncherRelease}>
-      {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
-    </button>
-  </div>
   <div class="settings-stack">
-    <form class="card" onsubmit={(e) => { e.preventDefault(); void save(); }}>
+    <form class="card" onsubmit={(e) => { e.preventDefault(); if (onReturnToCatalog) void saveAndReturn(); }}>
       <h3 style="flex-wrap:wrap">
         <span>Настройки лаунчера</span>
-        <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())} aria-busy={saving}>
-          {saving ? 'Сохранение...' : onReturnToCatalog ? 'Сохранить и вернуться в каталог' : 'Сохранить'}
-        </button>
+        {#if onReturnToCatalog}
+          <button type="submit" class="btn-primary" disabled={saving || (keyRequired && !draft.curseforgeApiKey.trim())} aria-busy={saving}>
+            {saving ? 'Сохранение...' : 'Сохранить и вернуться в каталог'}
+          </button>
+        {/if}
       </h3>
+      <p class="hint save-state" aria-live="polite">{saveMessage}</p>
 
-      <div class="field" data-tip="Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.">
+      <div class="field">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
           <label for="setCfKey" style="margin-bottom:0">
             API-ключ CurseForge {hasEmbeddedCfKey ? '(опц. замена)' : '(CurseForge for Studios)'}
           </label>
           <span style="display:inline-flex;align-items:center;gap:6px">
             {#if hasEmbeddedCfKey && !(draft.curseforgeApiKey || '').trim()}
-              <span style="font-size:10.5px;color:var(--semantic-success);font-weight:600">
+              <span style="font-size:11px;color:var(--semantic-success);font-weight:600">
                 Встроен в сборку
               </span>
             {/if}
             <button
               type="button"
               class="btn-secondary mini"
-              style="height:20px;padding:0 7px;font-size:10px"
+              style="height:20px;padding:0 7px;font-size:11px"
               onclick={() => (showCfKey = !showCfKey)}
             >
               {showCfKey ? 'Скрыть' : 'Показать'}
@@ -207,19 +256,20 @@
           aria-describedby="cfKeyHelp"
           required={keyRequired}
           bind:value={draft.curseforgeApiKey}
+          onchange={() => commitField('curseforgeApiKey')}
         />
-        <span id="cfKeyHelp" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Organization API Key из console.curseforge.com. Ключ хранится в настройках на этом компьютере.</span>
+        <p id="cfKeyHelp" class="hint" style="margin-top:4px">Organization API Key с console.curseforge.com. Ключ хранится на этом компьютере.</p>
       </div>
 
       <div class="field" data-tip="Отпустите ползунок, чтобы применить масштаб. Стрелки меняют его с шагом 5%.">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
           <label for="setScale" style="margin-bottom:0">Масштаб интерфейса</label>
           <span style="display:inline-flex;align-items:center;gap:6px">
-            <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:10px"
+            <button type="button" class="btn-secondary mini" style="height:20px;padding:0 6px;font-size:11px"
               aria-label="Сбросить масштаб до 100%" disabled={scale === 100} onclick={() => commitUiScale(100)}>
               Сбросить до 100%
             </button>
-            <span class="val tnum" style="min-width:4ch;text-align:right;color:var(--accent-primary);font-family:var(--mono);font-size:11px;font-weight:700">{scale}%</span>
+            <span class="val tnum" style="min-width:4ch;text-align:right;color:var(--text-primary);font-family:var(--mono);font-size:11px;font-weight:700">{scale}%</span>
           </span>
         </div>
         <input id="setScale" type="range" min="80" max="150" step="5" value={scale} aria-valuetext={`${scale}%`}
@@ -233,7 +283,8 @@
           <span>RAM по умолчанию для новых профилей</span>
           <span class="val tnum">{draft.defaultRamMb} MB</span>
         </label>
-        <input id="setRam" type="range" min="1024" max="16384" step="512" bind:value={draft.defaultRamMb} />
+        <input id="setRam" type="range" min="1024" max="16384" step="512" bind:value={draft.defaultRamMb}
+          onchange={() => commitField('defaultRamMb')} />
       </div>
 
       <div class="field" data-tip="Подставляется по умолчанию при создании новых профилей Minecraft и серверов">
@@ -241,17 +292,20 @@
           <span>Лимит CPU по умолчанию</span>
           <span class="val tnum">{draft.defaultCpuLimit}%</span>
         </label>
-        <input id="setCpu" type="range" min="20" max="100" step="5" bind:value={draft.defaultCpuLimit} />
+        <input id="setCpu" type="range" min="20" max="100" step="5" bind:value={draft.defaultCpuLimit}
+          onchange={() => commitField('defaultCpuLimit')} />
       </div>
 
       <div class="row2">
         <div class="field" data-tip="Локальный порт (127.0.0.1) для диагностики и связи с модом мониторинга (требуется перезапуск)">
           <label for="setIpc">IPC-порт мода {portChanged ? '(нужен рестарт)' : ''}</label>
-          <input id="setIpc" class="inp mono" type="number" min="1024" max="65535" bind:value={draft.companionIpcPort} />
+          <input id="setIpc" class="inp mono" type="number" min="1024" max="65535" bind:value={draft.companionIpcPort}
+            onchange={() => commitField('companionIpcPort')} />
         </div>
         <div class="field" data-tip="Опциональный Azure Client ID для входа по Device Code (пусто = встроенный Microsoft Live ID)">
           <label for="setCid">Custom Azure Client ID (опц.)</label>
-          <input id="setCid" class="inp mono" placeholder="Пусто = встроенный Live ID" bind:value={draft.customMsClientId} />
+          <input id="setCid" class="inp mono" placeholder="Пусто = встроенный Live ID" bind:value={draft.customMsClientId}
+            onchange={() => commitField('customMsClientId')} />
         </div>
       </div>
 
@@ -259,43 +313,42 @@
         <div>
           <div class="sw-label">Показывать подсказки при наведении</div>
         </div>
-        <button type="button" aria-label="Показывать подсказки при наведении" class="switch" class:on={draft.showTooltips} onclick={toggleTooltipsImmediate}></button>
+        <Switch checked={draft.showTooltips} label="Показывать подсказки при наведении" onToggle={() => toggleSetting('showTooltips')} />
       </div>
 
       <div class="switch-row" data-tip="Перед запуском клиента возвращает файлы исходной версии. Не обновляет моды и не включает отключённые.">
         <div>
           <div class="sw-label">Восстанавливать недостающие моды сборки</div>
         </div>
-        <button type="button" aria-label="Восстанавливать недостающие моды сборки" aria-pressed={settings.repairClientPackMods}
-          disabled={savingRepair} class="switch" class:on={settings.repairClientPackMods} onclick={toggleClientRepair}></button>
+        <Switch checked={draft.repairClientPackMods} label="Восстанавливать недостающие моды сборки" onToggle={() => toggleSetting('repairClientPackMods')} />
       </div>
 
       <div class="switch-row" data-tip="Перед запуском клиента или сервера проверяет и обновляет установленные моды с Modrinth/CurseForge">
         <div>
           <div class="sw-label">Автообновление модов перед запуском</div>
         </div>
-        <button type="button" aria-label="Автообновление модов перед запуском" class="switch" class:on={draft.autoUpdateMods} onclick={toggleAutoUpdateModsImmediate}></button>
+        <Switch checked={draft.autoUpdateMods} label="Автообновление модов перед запуском" onToggle={() => toggleSetting('autoUpdateMods')} />
       </div>
 
       <div class="switch-row" data-tip="При закрытии окно прячется в системный трей. Встроенные серверы продолжат работать в фоне.">
         <div>
           <div class="sw-label">Сворачивать в трей при закрытии окна</div>
         </div>
-        <button type="button" aria-label="Сворачивать в трей при закрытии" class="switch" class:on={draft.closeToTray} onclick={() => flip('closeToTray')}></button>
+        <Switch checked={draft.closeToTray} label="Сворачивать в трей при закрытии" onToggle={() => toggleSetting('closeToTray')} />
       </div>
 
       <div class="switch-row" data-tip="При нажатии на стандартную кнопку минимизации окно прячется в трей Windows">
         <div>
           <div class="sw-label">Убирать в трей при сворачивании окна</div>
         </div>
-        <button type="button" aria-label="Убирать в трей при сворачивании" class="switch" class:on={draft.minimizeToTray} onclick={() => flip('minimizeToTray')}></button>
+        <Switch checked={draft.minimizeToTray} label="Убирать в трей при сворачивании" onToggle={() => toggleSetting('minimizeToTray')} />
       </div>
 
       <div class="switch-row" data-tip="Прячет окно на время игры и автоматически восстанавливает после закрытия Minecraft">
         <div>
           <div class="sw-label">Скрывать лаунчер при запуске Minecraft</div>
         </div>
-        <button type="button" aria-label="Скрывать при запуске игры" class="switch" class:on={draft.hideOnGameLaunch} onclick={() => flip('hideOnGameLaunch')}></button>
+        <Switch checked={draft.hideOnGameLaunch} label="Скрывать при запуске игры" onToggle={() => toggleSetting('hideOnGameLaunch')} />
       </div>
 
       <div class="kv" style="margin-top:8px">
@@ -306,13 +359,16 @@
         <span>Директория данных</span>
         <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
           <span style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-tip={dataDir}>{dataDir}</span>
-          <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:10.5px" onclick={openDataFolder}>Открыть</button>
+          <button type="button" class="btn-secondary mini" style="height:22px;padding:0 7px;font-size:11px" onclick={openDataFolder}>Открыть</button>
         </span>
       </div>
     </form>
 
     <div class="card">
-      <h3 data-tip="Minecraft: Java 8 до 1.16.5, Java 16 для 1.17.x, Java 17 для 1.18–1.20.4, Java 21 для 1.20.5–1.21.x, Java 25 с 26.1. Для серверных ядер требования могут отличаться.">Менеджер Java (Adoptium Temurin)</h3>
+      <h3>Менеджер Java (Adoptium Temurin)</h3>
+      <p class="hint" style="margin:-6px 0 12px">
+        Java 8 — до 1.16.5, 17 — для 1.18–1.20.4, 21 — для 1.20.5–1.21.x, 25 — с 26.1. Для серверных ядер требования могут отличаться.
+      </p>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">
         {#each [8, 11, 16, 17, 21, 25] as mj}
@@ -336,7 +392,7 @@
             <div style="min-width:0">
               <div class="nm">
                 {j.label}
-                <span style="color:var(--accent-primary);font-size:10px;margin-left:6px">Java {j.major}</span>
+                <span style="color:var(--text-primary);font-size:11px;margin-left:6px">Java {j.major}</span>
               </div>
               <div class="sz" data-tip={j.path}>{j.path}</div>
             </div>
@@ -347,14 +403,28 @@
         {/each}
       {/if}
     </div>
+
+    <div class="card">
+      <h3>Обновление лаунчера</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <p class="hint" style="flex:1;min-width:180px">Текущая версия: {appVersion ?? 'неизвестна'}. Новые стабильные релизы проверяются на GitHub при запуске.</p>
+        <button type="button" class="btn-secondary mini" disabled={checkingLauncherRelease} onclick={onCheckLauncherRelease} aria-busy={checkingLauncherRelease}>
+          {checkingLauncherRelease ? 'Проверка...' : 'Проверить обновления'}
+        </button>
+      </div>
+    </div>
   </div>
 </div>
 
 <style>
-  .settings-view > .card, .settings-stack {
+  .settings-stack {
     width: 100%;
     max-width: 600px;
     margin-inline: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
   }
-  .settings-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+  .save-state { margin: -6px 0 12px; }
 </style>

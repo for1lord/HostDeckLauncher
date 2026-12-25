@@ -22,6 +22,7 @@
     ServerTab,
   } from '../lib/types';
   import NetworkView from './NetworkView.svelte';
+  import Modal from './Modal.svelte';
   import ServerConsolePanel from './ServerConsolePanel.svelte';
   import ServerFilesPanel from './ServerFilesPanel.svelte';
   import CatalogProjectPage from './CatalogProjectPage.svelte';
@@ -140,12 +141,10 @@
   let toggling = $state(false);
   let restarting = $state(false);
   let stoppingId = $state<number | null>(null);
-  let confirmForceId = $state<number | null>(null);
-  let forceTimer: ReturnType<typeof setTimeout> | null = null;
   let deleting = $state(false);
   let backingUp = $state(false);
-  let confirmDelete = $state(false);
-  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
+  let moreMenuOpen = $state(false);
+  let confirmAction = $state<'delete' | 'force' | null>(null);
   let cpuHistory = $state<number[]>([]);
   let chartEl = $state<HTMLCanvasElement | null>(null);
   let srvJvmPreset = $state('auto');
@@ -179,7 +178,8 @@
         draft = resourceDraft(srv);
         srvJvmPreset = detectJvmPresetId(srv.jvmArgs, SERVER_JVM_PRESETS);
         draftDirty = false;
-        confirmDelete = false;
+        moreMenuOpen = false;
+        confirmAction = null;
         cpuHistory = [];
         coreChoice = savedCore;
         coreMc = srv.mcVersion;
@@ -276,7 +276,7 @@
 
   function coreAllowsStart() {
     if (coreStatus && ['mismatch', 'invalid', 'missing'].includes(coreStatus.state)) {
-      onToast('Запуск отменён: проверьте файл запуска в разделе «Обзор и ядро» и нажмите «Установить ядро».', 'err');
+      onToast('Запуск отменён: проверьте файл запуска в разделе «Обзор» и нажмите «Установить ядро».', 'err');
       onSelectTab('overview');
       inspectRevision++;
       return false;
@@ -288,7 +288,7 @@
     const srv = server;
     if (!srv || serverBusy || toggling || restarting || deleting || !['stopped', 'running'].includes(srv.status)) return;
     if (srv.status === 'stopped' && !coreAllowsStart()) return;
-    confirmForceId = null;
+    moreMenuOpen = false;
     toggling = true;
     try {
       if (srv.status === 'running') {
@@ -321,16 +321,16 @@
     }
   }
 
+  function requestForceStop() {
+    moreMenuOpen = false;
+    if (!server || server.status !== 'running' || serverBusy || toggling || restarting || deleting) return;
+    confirmAction = 'force';
+  }
+
   async function forceStopServer() {
     const srv = server;
     if (!srv || srv.status !== 'running' || serverBusy || toggling || restarting || deleting) return;
-    if (confirmForceId !== srv.id) {
-      confirmForceId = srv.id;
-      if (forceTimer) clearTimeout(forceTimer);
-      forceTimer = setTimeout(() => { confirmForceId = null; }, 10_000);
-      return;
-    }
-    confirmForceId = null;
+    confirmAction = null;
     toggling = true;
     try {
       await api.forceStopServer(srv.id);
@@ -346,7 +346,7 @@
     const srv = server;
     if (!srv || serverBusy || restarting || toggling || deleting || srv.status !== 'running') return;
     if (!coreAllowsStart()) return;
-    confirmForceId = null;
+    moreMenuOpen = false;
     restarting = true;
     try {
       if (draftDirty) {
@@ -456,20 +456,23 @@
     }
   }
 
+  function resetDraft() {
+    if (!server) return;
+    draft = resourceDraft(server);
+    srvJvmPreset = detectJvmPresetId(server.jvmArgs, SERVER_JVM_PRESETS);
+    draftDirty = false;
+  }
+
+  function requestRemoveServer() {
+    moreMenuOpen = false;
+    if (!server || serverBusy || toggling || restarting || deleting) return;
+    confirmAction = 'delete';
+  }
+
   async function removeServer() {
     if (!server || serverBusy || toggling || restarting || deleting) return;
-    if (!confirmDelete) {
-      confirmDelete = true;
-      if (deleteTimer) clearTimeout(deleteTimer);
-      deleteTimer = setTimeout(() => {
-        confirmDelete = false;
-      }, 3000);
-      onToast('Нажмите ещё раз, чтобы подтвердить удаление сервера', 'info');
-      return;
-    }
-    confirmDelete = false;
+    confirmAction = null;
     const id = server.id;
-    confirmForceId = null;
     deleting = true;
     try {
       await api.deleteServer(id);
@@ -483,7 +486,14 @@
   }
 </script>
 
-<svelte:window onfocus={() => inspectRevision++} />
+<svelte:window
+  onfocus={() => inspectRevision++}
+  onpointerdown={(e) => {
+    const target = e.target as HTMLElement | null;
+    if (!target?.closest('.more-menu-wrap')) moreMenuOpen = false;
+  }}
+  onkeydown={(e) => { if (e.key === 'Escape') moreMenuOpen = false; }}
+/>
 
 {#snippet coreDetection()}
   <div class="hint core-detection" class:core-warning={coreStatus?.state === 'mismatch' || coreStatus?.state === 'invalid'} aria-live="polite">
@@ -510,19 +520,22 @@
 {:else}
   <div class="srv-tabs-bar" style:display={currentContent ? 'none' : undefined}>
     <div class="seg" style="flex:1">
-      <button type="button" class:active={activeTab === 'overview'} onclick={() => onSelectTab('overview')}>
-        Обзор и ядро
+      <button type="button" aria-pressed={activeTab === 'overview'} class:active={activeTab === 'overview'} onclick={() => onSelectTab('overview')}>
+        Обзор
       </button>
-      <button type="button" class:active={activeTab === 'console'} onclick={() => onSelectTab('console')}>
+      <button type="button" aria-pressed={activeTab === 'console'} class:active={activeTab === 'console'} onclick={() => onSelectTab('console')}>
         Консоль и краши
       </button>
-      <button type="button" class:active={activeTab === 'properties'} onclick={() => onSelectTab('properties')}>
-        Настройки (properties)
+      <button type="button" aria-pressed={activeTab === 'properties'} class:active={activeTab === 'properties'} onclick={() => onSelectTab('properties')}>
+        Свойства
       </button>
-      <button type="button" class:active={activeTab === 'mods'} onclick={() => onSelectTab('mods')}>
-        Моды, плагины и бэкапы
+      <button type="button" aria-pressed={activeTab === 'mods'} class:active={activeTab === 'mods'} onclick={() => onSelectTab('mods')}>
+        Моды и плагины
       </button>
-      <button type="button" class:active={activeTab === 'network'} onclick={() => onSelectTab('network')}>
+      <button type="button" aria-pressed={activeTab === 'backups'} class:active={activeTab === 'backups'} onclick={() => onSelectTab('backups')}>
+        Бэкапы
+      </button>
+      <button type="button" aria-pressed={activeTab === 'network'} class:active={activeTab === 'network'} onclick={() => onSelectTab('network')}>
         Сеть и туннели
       </button>
     </div>
@@ -540,56 +553,37 @@
       {server}
       {onRefreshServer}
       {onToast}
-    />
-  {:else if activeTab === 'mods'}
-    <div class="inspector" bind:this={inspector} hidden={currentContent !== null}>
-      <div class="grid2">
-        {#key server.id}
-          <ServerFilesPanel
-            serverId={String(server.id)}
-            core={actualCore?.name ?? server.core}
-            mcVersion={server.mcVersion} stopped={server.status === 'stopped' && !serverBusy && !toggling && !restarting}
-            {catalogBlocked}
-            {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} onOpenDescription={openDescription} onCopyLink={copyLink} {onToast}
-          >
-            {#if catalogBlocked || coreStatus?.state === 'missing'}
-              {@render coreDetection()}
-            {/if}
-          </ServerFilesPanel>
-        {/key}
-
-        <div class="card">
-          <header class="card-header">
-            <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
-            <button type="button" class="btn-secondary mini" disabled={backingUp || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
-              {@html ICONS.download}
-              <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
-            </button>
-          </header>
-
-          <div class="kv">
-            <span>Последний бэкап</span>
-            <span>{server.backups.last || '—'}</span>
-          </div>
-          <div class="kv">
-            <span>Общий размер архивов</span>
-            <span class="tnum">{server.backups.sizeMb.toFixed(1)} MB</span>
-          </div>
-
-          <div style="margin-top:12px;max-height:360px;overflow-y:auto">
-            {#if server.backups.items.length === 0}
-              <div class="hint" style="padding:14px 0">Архивов бэкапов пока нет.</div>
-            {:else}
-              {#each server.backups.items as b (b.file)}
-                <div class="kv" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
-                  <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
-                </div>
-              {/each}
-            {/if}
-          </div>
+    >
+      {#snippet children()}
+        {@render resourceCard()}
+      {/snippet}
+    </ServerPropertiesPanel>
+    {#if draftDirty}
+      <div class="apply-bar" role="status">
+        <span class="hint">Есть несохранённые изменения ресурсов сервера</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-secondary mini" disabled={saving} onclick={resetDraft}>Сбросить</button>
+          <button type="button" class="btn-primary mini" disabled={saving} onclick={() => saveServer()} aria-busy={saving}>
+            {saving ? 'Сохранение…' : 'Применить'}
+          </button>
         </div>
       </div>
+    {/if}
+  {:else if activeTab === 'mods'}
+    <div class="inspector" bind:this={inspector} hidden={currentContent !== null}>
+      {#key server.id}
+        <ServerFilesPanel
+          serverId={String(server.id)}
+          core={actualCore?.name ?? server.core}
+          mcVersion={server.mcVersion} stopped={server.status === 'stopped' && !serverBusy && !toggling && !restarting}
+          {catalogBlocked}
+          {contentRevision} {onRefreshFiles} {onOpenCatalogForServer} onOpenDescription={openDescription} onCopyLink={copyLink} {onToast}
+        >
+          {#if catalogBlocked || coreStatus?.state === 'missing'}
+            {@render coreDetection()}
+          {/if}
+        </ServerFilesPanel>
+      {/key}
     </div>
     {#if currentContent}
       {@const content = currentContent}
@@ -601,6 +595,41 @@
         <span class="hint">{content.item.enabled ? 'Включён' : 'Отключён'}{content.item.versionNumber ? ` · ${content.item.versionNumber}` : ''}</span>
       </CatalogProjectPage>
     {/if}
+  {:else if activeTab === 'backups'}
+    <div class="view-scroll">
+      <div class="card">
+        <header class="card-header">
+          <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
+          <button type="button" class="btn-primary mini" disabled={backingUp || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
+            {@html ICONS.download}
+            <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
+          </button>
+        </header>
+        <p class="hint" style="margin-bottom:10px">Для согласованного снимка мира остановите игру и сервер перед копированием.</p>
+
+        <div class="kv">
+          <span>Последний бэкап</span>
+          <span>{server.backups.last || '—'}</span>
+        </div>
+        <div class="kv">
+          <span>Общий размер архивов</span>
+          <span class="tnum">{server.backups.sizeMb.toFixed(1)} MB</span>
+        </div>
+
+        <div style="margin-top:12px;max-height:360px;overflow-y:auto">
+          {#if server.backups.items.length === 0}
+            <div class="hint" style="padding:14px 0">Архивов бэкапов пока нет.</div>
+          {:else}
+            {#each server.backups.items as b (b.file)}
+              <div class="kv" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
+                <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
+              </div>
+            {/each}
+          {/if}
+        </div>
+      </div>
+    </div>
   {:else}
     <div class="view-scroll">
       <div class="card">
@@ -683,30 +712,36 @@
               {@html ICONS.sync}
               <span>{restarting ? 'Перезапуск...' : 'Перезапустить'}</span>
             </button>
-            {#if confirmForceId === server.id}
-              <span class="hint">Несохранённые изменения могут потеряться.</span>
-              <button type="button" class="btn-secondary" onclick={() => confirmForceId = null}>Отмена</button>
-            {/if}
-            <button type="button" class="btn-secondary" disabled={serverBusy || toggling || restarting || deleting} onclick={forceStopServer}>
-              <span>{confirmForceId === server.id ? 'Подтвердить принудительную остановку' : 'Принудительно остановить'}</span>
-            </button>
           {/if}
 
           <div style="flex:1"></div>
 
-          <button
-            type="button"
-            class="btn-danger"
-            disabled={serverBusy || toggling || restarting || deleting}
-            onclick={removeServer}
-            data-tip={confirmDelete ? 'Нажмите снова для подтверждения удаления' : 'Удалить сервер и его файлы'}
-            aria-label="Удалить сервер"
-          >
-            {@html ICONS.trash}
-            {#if confirmDelete}
-              <span>Точно удалить?</span>
+          <div class="more-menu-wrap">
+            <button
+              type="button"
+              class="btn-secondary"
+              style="padding:0 10px"
+              aria-label="Другие действия сервера"
+              aria-expanded={moreMenuOpen}
+              disabled={serverBusy || toggling || restarting || deleting}
+              data-tip="Принудительная остановка и удаление сервера"
+              onclick={() => (moreMenuOpen = !moreMenuOpen)}
+            >
+              {@html ICONS.dots}
+            </button>
+            {#if moreMenuOpen}
+              <div class="more-menu">
+                {#if server.status === 'running'}
+                  <button type="button" disabled={serverBusy || toggling || restarting || deleting} onclick={requestForceStop}>
+                    Принудительно остановить
+                  </button>
+                {/if}
+                <button type="button" class="danger" disabled={serverBusy || toggling || restarting || deleting} onclick={requestRemoveServer}>
+                  Удалить сервер
+                </button>
+              </div>
             {/if}
-          </button>
+          </div>
         </div>
       </div>
 
@@ -732,112 +767,8 @@
         </div>
       </div>
 
-      <div class="grid2">
-        <div class="card" oninput={() => (draftDirty = true)} onchange={() => (draftDirty = true)}>
-          <h3>
-            <span>Ресурсы JVM и лимиты ОС</span>
-            <button
-              type="button"
-              class="btn-secondary mini"
-              style="border-color:var(--accent-primary);color:var(--accent-primary)"
-              disabled={saving}
-              onclick={() => saveServer()}
-              aria-busy={saving}
-            >
-              {saving ? '...' : draftDirty ? 'Применить*' : 'Применить'}
-            </button>
-          </h3>
-
-          <div class="field">
-            <label for="srvName">Название сервера</label>
-            <input id="srvName" class="inp" bind:value={draft.name} />
-          </div>
-
-          <div class="field">
-            <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px" data-tip="Изображение устанавливается также в Minecraft как server-icon.png (64×64, с обрезкой по центру). Прежний файл сохраняется в папке данных HostDeck/server-icon-backups. Для применения перезапустите сервер. Сброс убирает только иконку HostDeck.">Иконка сервера ⓘ</div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-              <div class="stage-emblem" style="width:42px;height:42px" aria-hidden="true">
-                {#if server.icon}<img src={server.icon} alt="" />{:else}S{server.id}{/if}
-              </div>
-              <button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon()}>
-                {@html ICONS.image}<span>Выбрать изображение</span>
-              </button>
-              {#if server.icon}<button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon(true)}>Сбросить иконку</button>{/if}
-            </div>
-          </div>
-
-          <div class="field">
-            <label for="srvRam">
-              <span>Память JVM (Xmx)</span>
-              <span class="val tnum">{draft.ramGb} GB</span>
-            </label>
-            <div class="slider-row">
-              <input id="srvRam" type="range" min="1" max="24" step="0.5" bind:value={draft.ramGb} />
-            </div>
-          </div>
-
-          <div class="field">
-            <label
-              for="srvCpu"
-              data-tip="Ограничение процессорного времени сервера на уровне ОС — не даёт генерации чанков повесить ПК"
-            >
-              <span>Лимит CPU (Windows Job / cgroup)</span>
-              <span class="val tnum">{draft.cpuLimit}%</span>
-            </label>
-            <div class="slider-row">
-              <input id="srvCpu" type="range" min="15" max="100" step="5" bind:value={draft.cpuLimit} />
-            </div>
-          </div>
-
-          <div class="field" data-tip="Применяется при следующем запуске. Java можно скачать в настройках лаунчера. Выбирайте версию, совместимую с ядром и плагинами.">
-            <label for="srvJava">Java для сервера</label>
-            <select id="srvJava" class="inp" bind:value={draft.javaPath}>
-              <option value="">По умолчанию (команда ядра)</option>
-              {#if draft.javaPath && !javas.some(j => j.path === draft?.javaPath)}
-                <option value={draft.javaPath}>Недоступная Java: {draft.javaPath}</option>
-              {/if}
-              {#each javas as java (java.path)}
-                <option value={java.path}>Java {java.major} · {java.managed ? 'HostDeck' : 'Система'} · {java.path}</option>
-              {/each}
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="srvJvmPre">Пресет флагов JVM (GC)</label>
-            <select
-              id="srvJvmPre"
-              class="inp"
-              value={srvJvmPreset}
-              onchange={(e) => {
-                const pid = (e.currentTarget as HTMLSelectElement).value;
-                srvJvmPreset = pid;
-                const found = SERVER_JVM_PRESETS.find((x) => x.id === pid);
-                if (draft && found && pid !== 'custom') {
-                  draft.jvmArgs = found.args;
-                  draftDirty = true;
-                }
-              }}
-            >
-              {#each SERVER_JVM_PRESETS as p}
-                <option value={p.id}>{p.label}</option>
-              {/each}
-            </select>
-          </div>
-
-          <div class="field">
-            <label for="srvJvmArgs">Аргументы JVM сервера</label>
-            <input
-              id="srvJvmArgs"
-              class="inp mono"
-              placeholder="-XX:+UseG1GC ..."
-              bind:value={draft.jvmArgs}
-              oninput={() => (srvJvmPreset = detectJvmPresetId(draft?.jvmArgs, SERVER_JVM_PRESETS))}
-            />
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>Ядро сервера и версия Minecraft</h3>
+      <div class="card">
+        <h3>Ядро сервера и версия Minecraft</h3>
           {@render coreDetection()}
 
           <div class="field">
@@ -857,7 +788,7 @@
               {/each}
             </div>
             <div class="hint" style="margin-top:6px">
-              «Установить ядро» заменяет ядро остановленного сервера. Перед сменой ядра или версии Minecraft сделайте <button type="button" class="text-link" onclick={() => onSelectTab('mods')}>резервную копию сервера</button>.
+              «Установить ядро» заменяет ядро остановленного сервера. Перед сменой ядра или версии Minecraft сделайте <button type="button" class="text-link" onclick={() => onSelectTab('backups')}>резервную копию сервера</button>.
             </div>
           </div>
 
@@ -898,11 +829,125 @@
           <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer">
             <input type="checkbox" disabled={installingCore} bind:checked={acceptEula} />
             <span>Принять Minecraft EULA (eula=true)</span>
-          </label>
-        </div>
+        </label>
       </div>
     </div>
   {/if}
+{/if}
+
+{#snippet resourceCard()}
+  {#if draft && server}
+    <div class="card" oninput={() => (draftDirty = true)} onchange={() => (draftDirty = true)}>
+      <h3>Ресурсы сервера и JVM</h3>
+
+      <div class="field">
+        <label for="srvName">Название сервера</label>
+        <input id="srvName" class="inp" bind:value={draft.name} />
+      </div>
+
+      <div class="field">
+        <div style="font-size:11px;font-weight:700;color:var(--text-secondary);margin-bottom:5px">Иконка сервера</div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div class="stage-emblem" style="width:42px;height:42px" aria-hidden="true">
+            {#if server.icon}<img src={server.icon} alt="" />{:else}S{server.id}{/if}
+          </div>
+          <button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon()}>
+            {@html ICONS.image}<span>Выбрать изображение</span>
+          </button>
+          {#if server.icon}<button type="button" class="btn-secondary mini" disabled={iconBusy} onclick={() => changeServerIcon(true)}>Сбросить иконку</button>{/if}
+        </div>
+        <p class="hint" style="margin-top:6px">Изображение обрезается до 64×64 и сохраняется как server-icon.png. Minecraft подхватит его после перезапуска. Прежний файл — в папке данных HostDeck/server-icon-backups.</p>
+      </div>
+
+      <div class="field">
+        <label for="srvRam">
+          <span>Память JVM (Xmx)</span>
+          <span class="val tnum">{draft.ramGb} GB</span>
+        </label>
+        <div class="slider-row">
+          <input id="srvRam" type="range" min="1" max="24" step="0.5" bind:value={draft.ramGb} />
+        </div>
+      </div>
+
+      <div class="field">
+        <label
+          for="srvCpu"
+          data-tip="Ограничение процессорного времени сервера на уровне ОС — не даёт генерации чанков повесить ПК"
+        >
+          <span>Лимит CPU (Windows Job / cgroup)</span>
+          <span class="val tnum">{draft.cpuLimit}%</span>
+        </label>
+        <div class="slider-row">
+          <input id="srvCpu" type="range" min="15" max="100" step="5" bind:value={draft.cpuLimit} />
+        </div>
+      </div>
+
+      <div class="field" data-tip="Применяется при следующем запуске. Java можно скачать в настройках лаунчера. Выбирайте версию, совместимую с ядром и плагинами.">
+        <label for="srvJava">Java для сервера</label>
+        <select id="srvJava" class="inp" bind:value={draft.javaPath}>
+          <option value="">По умолчанию (команда ядра)</option>
+          {#if draft.javaPath && !javas.some(j => j.path === draft?.javaPath)}
+            <option value={draft.javaPath}>Недоступная Java: {draft.javaPath}</option>
+          {/if}
+          {#each javas as java (java.path)}
+            <option value={java.path}>Java {java.major} · {java.managed ? 'HostDeck' : 'Система'} · {java.path}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="srvJvmPre">Пресет флагов JVM (GC)</label>
+        <select
+          id="srvJvmPre"
+          class="inp"
+          value={srvJvmPreset}
+          onchange={(e) => {
+            const pid = (e.currentTarget as HTMLSelectElement).value;
+            srvJvmPreset = pid;
+            const found = SERVER_JVM_PRESETS.find((x) => x.id === pid);
+            if (draft && found && pid !== 'custom') {
+              draft.jvmArgs = found.args;
+              draftDirty = true;
+            }
+          }}
+        >
+          {#each SERVER_JVM_PRESETS as p}
+            <option value={p.id}>{p.label}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="srvJvmArgs">Аргументы JVM сервера</label>
+        <input
+          id="srvJvmArgs"
+          class="inp mono"
+          placeholder="-XX:+UseG1GC ..."
+          bind:value={draft.jvmArgs}
+          oninput={() => (srvJvmPreset = detectJvmPresetId(draft?.jvmArgs, SERVER_JVM_PRESETS))}
+        />
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#if confirmAction && server}
+  <Modal label={confirmAction === 'delete' ? 'Удалить сервер' : 'Принудительная остановка'} onClose={() => (confirmAction = null)}>
+    {#if confirmAction === 'delete'}
+      <h2>Удалить сервер «{server.name}»?</h2>
+      <p class="hint">Файлы мира, конфиги, моды и бэкапы сервера будут удалены без возможности восстановления.</p>
+    {:else}
+      <h2>Принудительно остановить сервер?</h2>
+      <p class="hint">Процесс будет завершён немедленно. Несохранённые изменения могут потеряться.</p>
+    {/if}
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" onclick={() => (confirmAction = null)}>Отмена</button>
+      <button type="button" class="btn-danger" onclick={confirmAction === 'delete' ? removeServer : forceStopServer}
+        aria-busy={confirmAction === 'delete' ? deleting : toggling}>
+        {confirmAction === 'delete' ? 'Удалить сервер' : 'Остановить принудительно'}
+      </button>
+    </div>
+  </Modal>
 {/if}
 
 <style>

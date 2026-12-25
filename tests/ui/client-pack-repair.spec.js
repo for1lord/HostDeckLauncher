@@ -3,17 +3,17 @@ import { test, expect, button, nav, start, calls } from './helpers.js';
 const label = 'Восстанавливать недостающие моды сборки';
 test('repair defaults on, independently of updates, and the switch survives leaving settings', async ({ page }) => {
   await start(page); await nav(page, 'Настройки');
-  const repair = button(page, label);
-  await expect(repair).toHaveAttribute('aria-pressed', 'true');
+  const repair = page.getByRole('switch', { name: label });
+  await expect(repair).toHaveAttribute('aria-checked', 'true');
   await repair.click();
-  await expect(repair).toHaveAttribute('aria-pressed', 'false');
+  await expect(repair).toHaveAttribute('aria-checked', 'false');
   expect((await calls(page, 'update_settings')).at(-1).settings).toMatchObject({ repairClientPackMods: false, autoUpdateMods: false });
   await nav(page, 'Профили'); await nav(page, 'Настройки');
-  await expect(repair).toHaveAttribute('aria-pressed', 'false');
+  await expect(repair).toHaveAttribute('aria-checked', 'false');
   await page.evaluate(() => { window.fixture.handlers.update_settings = () => { throw Error('Не удалось сохранить'); }; });
   await repair.click();
   await expect(page.getByText(/Не удалось сохранить/)).toBeVisible();
-  await expect(repair).toHaveAttribute('aria-pressed', 'false');
+  await expect(repair).toHaveAttribute('aria-checked', 'false');
 });
 
 test('a partial native repair refreshes only the affected profile and leaves the manual list in its log', async ({ page }) => {

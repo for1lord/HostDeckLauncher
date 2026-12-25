@@ -191,7 +191,7 @@ textarea:focus-visible {
   border: 2px solid var(--bg-canvas);
   box-sizing: content-box;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   line-height: 14px;
   text-align: center;
@@ -218,7 +218,7 @@ textarea:focus-visible {
   max-width: 100%;
   overflow-wrap: anywhere;
   text-align: center;
-  font-size: 10px;
+  font-size: 11px;
   font-family: var(--mono);
   color: var(--text-muted);
 }
@@ -249,7 +249,7 @@ textarea:focus-visible {
   gap: 8px;
 }
 .side-sec-head h4 {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -361,7 +361,7 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 .side-item-sub {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   font-family: var(--mono);
   white-space: nowrap;
@@ -415,7 +415,7 @@ textarea:focus-visible {
   align-items: center;
   gap: 9px;
   height: 36px;
-  padding: 0 11px 0 6px;
+  padding: 0 9px 0 6px;
   border-radius: 99px;
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
@@ -423,7 +423,12 @@ textarea:focus-visible {
   font-size: 12px;
   font-weight: 700;
   transition: border-color 0.15s;
-  max-width: 240px;
+  max-width: 260px;
+}
+.profile-caret {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
 }
 .profile-pill:hover {
   border-color: var(--accent-deep);
@@ -452,7 +457,7 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 .profile-kind {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   text-transform: uppercase;
   padding: 2px 6px;
@@ -766,7 +771,7 @@ textarea:focus-visible {
 }
 
 .badge {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -819,7 +824,7 @@ textarea:focus-visible {
   line-height: 1.15;
 }
 .stat-l {
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -850,7 +855,7 @@ textarea:focus-visible {
   gap: 8px;
 }
 .console-head b {
-  font-size: 10.5px;
+  font-size: 11px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-secondary);
@@ -963,7 +968,7 @@ textarea:focus-visible {
   margin-bottom: 5px;
 }
 .field label .val {
-  color: var(--accent-primary);
+  color: var(--text-primary);
   font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
@@ -1017,7 +1022,7 @@ textarea:focus-visible {
 .seg button.active {
   background: var(--bg-elevated);
   color: var(--text-primary);
-  border-color: var(--accent-primary);
+  border-color: var(--border-strong);
 }
 
 .slider-row {
@@ -1180,7 +1185,7 @@ input[type='range']::-webkit-slider-thumb {
   transition: border-color 0.15s;
 }
 .mod-card:hover {
-  border-color: var(--accent-primary);
+  border-color: var(--border-strong);
 }
 .mod-top {
   display: flex;
@@ -1227,7 +1232,7 @@ input[type='range']::-webkit-slider-thumb {
 .mod-meta {
   display: flex;
   gap: 10px;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--text-muted);
   font-family: var(--mono);
   flex-wrap: wrap;
@@ -1269,7 +1274,7 @@ input[type='range']::-webkit-slider-thumb {
 }
 .inst-item .sz {
   overflow-wrap: anywhere;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-muted);
   font-family: var(--mono);
 }
@@ -1279,7 +1284,8 @@ input[type='range']::-webkit-slider-thumb {
   margin-left: auto;
   flex-shrink: 0;
 }
-.inst-actions > button {
+.inst-actions > button,
+.row-actions-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1287,12 +1293,37 @@ input[type='range']::-webkit-slider-thumb {
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   border-radius: 6px;
-  font-size: 10px;
+  width: 30px;
+  height: 30px;
+  justify-content: center;
+  font-size: 11px;
   font-weight: 700;
   padding: 4px 7px;
 }
-.inst-actions > button:hover {
+.inst-actions > button {
+  width: auto;
+  height: auto;
+}
+.inst-actions > button:hover,
+.row-actions-btn:hover {
   color: var(--text-primary);
+}
+.mod-row-menu .more-menu {
+  top: 34px;
+  width: 180px;
+}
+.apply-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--bg-card2);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.35);
 }
 
 /* Modal + Toast */

@@ -175,7 +175,7 @@
 
 <style>
   .transfer { overflow-wrap: anywhere; }
-  .eyebrow { color: var(--accent-primary); text-transform: uppercase; font-size: 10px; letter-spacing: .07em; font-weight: 800; }
+  .eyebrow { color: var(--accent-primary); text-transform: uppercase; font-size: 11px; letter-spacing: .07em; font-weight: 800; }
   .path, .section p, .result p { margin: 6px 0; }
   .actions, .target-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .target-row select { flex: 1 1 190px; min-width: 0; }

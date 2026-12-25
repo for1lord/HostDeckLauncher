@@ -1,20 +1,19 @@
 import { catalogNav, openCatalogControls, openCatalogMenu, catalogChoice, test, expect, button, nav, start, calls, tickServers } from './helpers.js';
 
-test('only Settings edits the CurseForge key; Save enables the catalog', async ({ page }) => {
+test('only Settings edits the CurseForge key; auto-save enables the catalog', async ({ page }) => {
   await start(page); await nav(page, 'Настройки');
   const key = page.locator('#setCfKey');
   await key.pressSequentially('fixture-draft');
   await button(page, 'Показать').click();
   await expect(key).toHaveValue('fixture-draft');
-  expect(await calls(page, 'update_settings')).toHaveLength(0);
-  await button(page, 'Сохранить').click();
-  expect(await calls(page, 'update_settings')).toHaveLength(1);
+  await expect.poll(async () => (await calls(page, 'update_settings')).length).toBe(1);
   await catalogNav(page); await catalogChoice(page, 'CurseForge');
   await expect(page.locator('.mod-card')).toHaveCount(24);
   expect((await calls(page, 'search_catalog')).at(-1).source).toBe('curseforge');
   await nav(page, 'Настройки');
   await expect(key).toHaveValue('fixture-draft');
-  await key.fill(''); await button(page, 'Сохранить').click();
+  await key.fill(''); await key.press('Tab');
+  await expect.poll(async () => (await calls(page, 'update_settings')).length).toBe(2);
   await catalogNav(page); await catalogChoice(page, 'CurseForge');
   await expect(button(page, 'Настроить CurseForge')).toBeVisible();
   await expect(page.locator('.catalog-grid input')).toHaveCount(0);
@@ -108,10 +107,15 @@ test('worlds are not rescanned on metrics ticks; errors and source filters are d
 
 test('server change drops delete confirmation, pending console commands and stale properties', async ({ page }) => {
   await start(page); await nav(page, 'Серверы');
+  await button(page, 'Другие действия сервера').click();
   await button(page, 'Удалить сервер').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await button(page.getByRole('dialog'), 'Отмена').click();
   await page.locator('.side-item').filter({ hasText: 'Paper QA' }).click();
-  await expect(page.getByText('Точно удалить?')).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await button(page, 'Другие действия сервера').click();
   await button(page, 'Удалить сервер').click();
+  await button(page.getByRole('dialog'), 'Отмена').click();
   expect(await calls(page, 'delete_server_cmd')).toHaveLength(0);
   await button(page, 'Консоль и краши').click();
   await expect(page.locator('.console-input input')).toBeDisabled();
@@ -122,7 +126,7 @@ test('server change drops delete confirmation, pending console commands and stal
   await page.locator('.console-input input').fill('list');
   await page.locator('.side-item').first().click();
   await expect(page.locator('.console-input input')).toHaveValue('');
-  await button(page, 'Настройки (properties)').click();
+  await button(page, 'Свойства').click();
   await button(page, 'Текст файла (raw)').click();
   await expect(page.locator('textarea')).toHaveValue(/motd=SMP Companion/);
   await page.evaluate(() => { window.fixture.handlers.get_server_properties_cmd = () => { throw Error('unreadable'); }; });
@@ -167,11 +171,11 @@ test('detect the Fabric launch jar behind a Paper configuration; repair it witho
   const notice = page.locator('.core-detection');
   await expect(notice).toContainText('На диске: Fabric 1.20.1');
   await expect(notice).toContainText('В настройках: Paper 1.20.1');
-  await button(page, 'Моды, плагины и бэкапы').click();
+  await button(page, 'Моды и плагины').click();
   await expect(notice).toContainText('В настройках: Paper');
   await expect(button(page, 'Моды')).toHaveAttribute('aria-pressed', 'true'); // actual Fabric artifact
   await expect(button(page, 'Из каталога')).toBeDisabled();
-  await button(page, 'Обзор и ядро').click();
+  await button(page, 'Обзор').click();
   await tickServers(page);
   expect(await calls(page, 'inspect_server_core_cmd')).toHaveLength(1);
   await expect(page.getByLabel('Версия MC', { exact: true })).toHaveValue('1.20.1');

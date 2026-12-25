@@ -98,7 +98,9 @@ test('switching profiles while reading drops the old description and keeps row a
   await expect(page.getByText('Obsolete guide')).toHaveCount(0);
   await back(page).click();
   const row = page.locator('.inst-item').filter({ has: button(page, 'New mod') });
-  await button(row, 'Клиент').click(); await button(row, 'Выкл').click(); await button(row, 'Удалить').click();
+  await button(row, 'Клиент').click();
+  await button(row, 'Действия с New mod').click(); await button(row, 'Отключить').click();
+  await button(row, 'Действия с New mod').click(); await button(row, 'Удалить').click();
   for (const cmd of ['set_mod_side_override_cmd', 'toggle_content_cmd', 'delete_content_cmd']) {
     expect(await calls(page, cmd)).toEqual([expect.objectContaining({ targetId: 'forge', file: 'shared.jar' })]);
   }

@@ -129,7 +129,7 @@
 
 <style>
   .world-detail { overflow-wrap: anywhere; }
-  .eyebrow { color: var(--semantic-success); font-size: 10px; text-transform: uppercase; letter-spacing: .07em; font-weight: 800; }
+  .eyebrow { color: var(--semantic-success); font-size: 11px; text-transform: uppercase; letter-spacing: .07em; font-weight: 800; }
   .dimensions { border: 0; padding: 0; min-width: 0; }
   .dimensions legend { font-size: 12px; font-weight: 800; margin-bottom: 4px; }
   .dimension { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; margin: 3px 0; font-size: 12px; cursor: pointer; }

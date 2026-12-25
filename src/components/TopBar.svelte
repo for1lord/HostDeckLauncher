@@ -36,6 +36,7 @@
     class="profile-pill"
     class:active={activeView === 'accounts'}
     class:signin={!activeAccount}
+    aria-label={activeAccount ? `Аккаунт ${activeAccount.username}. Открыть управление аккаунтами` : 'Войти в аккаунт. Открыть управление аккаунтами'}
     onclick={onOpenAccounts}
     data-tip="Активный профиль игрока (Microsoft или оффлайн). Нажмите для управления аккаунтами и скином"
   >
@@ -54,6 +55,7 @@
         {activeAccount.kind === 'microsoft' ? 'MSA' : 'OFF'}
       </span>
     {/if}
+    <span class="profile-caret" aria-hidden="true">▾</span>
   </button>
 
   {#if isServerSection}

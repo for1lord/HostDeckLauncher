@@ -1,6 +1,6 @@
 import { test, expect, button, nav, start, calls } from './helpers.js';
 
-test('core overview owns lifecycle and resources, properties owns game settings, archives own backup', async ({ page }) => {
+test('overview owns lifecycle and core, properties own resources and game settings, backups own archives', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = (f) => {
     const server = f.boot.servers[0];
     server.status = 'running';
@@ -22,20 +22,19 @@ test('core overview owns lifecycle and resources, properties owns game settings,
   await expect(button(page, /Бэкап ZIP|Создать бэкап сервера/)).toHaveCount(0);
   await expect(page.getByLabel('Порт', { exact: true })).toHaveCount(0);
   await expect(page.getByLabel('Слоты игроков')).toHaveCount(0);
-  await page.getByLabel('Название сервера').fill('Edited JVM profile');
 
-  await button(page, 'Настройки (properties)').click();
+  await button(page, 'Свойства').click();
   await expect(button(page, /перезапустить/i)).toHaveCount(0);
+  await page.getByLabel('Название сервера').fill('Edited JVM profile');
   await page.getByLabel('Порт сервера (TCP / UDP)').fill('25581');
   await page.getByLabel('Максимум игроков (слоты)').fill('37');
   await button(page, 'Сохранить настройки*').click();
   expect((await calls(page, 'save_server_properties_cmd')).at(-1)).toMatchObject({ serverId: 1, props: { 'server-port': '25581', 'max-players': '37' } });
-
-  await button(page, 'Обзор и ядро').click();
-  await button(page, 'Применить*').click();
+  await button(page, 'Применить').click();
   const [{ server: resources }] = await calls(page, 'update_server_cmd');
   expect(resources.name).toBe('Edited JVM profile');
   expect(Object.keys(resources).sort()).toEqual(['cpuLimit', 'id', 'javaPath', 'jvmArgs', 'name', 'ramGb']);
+  await button(page, 'Обзор').click();
   await expect(page.locator('.stage-sub')).toContainText('порт 25581 • слотов: 37');
   await button(page, 'Перезапустить').click();
   expect(await calls(page, 'stop_server_cmd')).toEqual([{ serverId: 1 }]);
@@ -46,7 +45,7 @@ test('core overview owns lifecycle and resources, properties owns game settings,
   await page.getByRole('combobox', { name: 'Команда сервера' }).fill('list');
   await button(page, 'Отправить').click();
   expect(await calls(page, 'send_server_command_cmd')).toEqual([{ serverId: 1, command: 'list' }]);
-  await button(page, 'Обзор и ядро').click();
+  await button(page, 'Обзор').click();
   await button(page, 'резервную копию сервера').click(); // navigation, not an implicit backup
   expect(await calls(page, 'backup_server_cmd')).toHaveLength(0);
   await button(page, 'Создать бэкап сервера').click();
@@ -193,7 +192,7 @@ test('one profile launch control serves the overview and 50/50 workflow; QuickPl
   expect(action.x).toBeCloseTo(name.x, 0);
   expect(action.y).toBeGreaterThan(name.y + name.height);
   await button(page, /Зайти на :/).click();
-  await button(page, /Контент \(/).click(); await button(page, 'Поиск вылета 50/50').click();
+  await button(page, /Контент \(/).click(); await button(page, 'Диагностика').click(); await button(page, 'Поиск вылета 50/50').click();
   await expect(button(page, 'Крашится')).toBeVisible();
   await expect(button(page, 'Запустить тест')).toHaveCount(0);
   await expect(page.locator('.bisect-box')).toContainText('На вкладке «Обзор»');

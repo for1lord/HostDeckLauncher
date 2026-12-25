@@ -22,6 +22,7 @@
   import ModVersionPicker from './ModVersionPicker.svelte';
   import CrashBanner from './CrashBanner.svelte';
   import CatalogProjectPage from './CatalogProjectPage.svelte';
+  import Switch from './Switch.svelte';
 
   interface Props {
     instance: Instance | null;
@@ -75,9 +76,10 @@
   let syncing = $state(false);
   let exporting = $state(false);
   let cloning = $state(false);
-  let confirmDelete = $state(false);
-  let deleteTimer: ReturnType<typeof setTimeout> | null = null;
+  let confirmDeleteOpen = $state(false);
   let moreMenuOpen = $state(false);
+  let diagMenuOpen = $state(false);
+  let rowMenuFile = $state<string | null>(null);
 
   // Content & mods
   let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
@@ -169,7 +171,9 @@
       bisectCulprit = null;
       queueActive = false;
       queueCurrentFileId = null;
-      confirmDelete = false;
+      confirmDeleteOpen = false;
+      diagMenuOpen = false;
+      rowMenuFile = null;
       if (!allInstances.some((x) => x.id !== id && x.id === tplSourceId)) {
         tplSourceId = allInstances.find((x) => x.id !== id)?.id ?? '';
       }
@@ -417,17 +421,15 @@
     }
   }
 
+  function requestRemoveInstance() {
+    if (!instance) return;
+    moreMenuOpen = false;
+    confirmDeleteOpen = true;
+  }
+
   async function removeInstance() {
     if (!instance) return;
-    if (!confirmDelete) {
-      confirmDelete = true;
-      if (deleteTimer) clearTimeout(deleteTimer);
-      deleteTimer = setTimeout(() => (confirmDelete = false), 3000);
-      onToast('Нажмите «Удалить» в меню ещё раз для подтверждения', 'info');
-      return;
-    }
-    confirmDelete = false;
-    moreMenuOpen = false;
+    confirmDeleteOpen = false;
     const id = instance.id;
     try {
       await api.deleteInstance(id);
@@ -627,6 +629,23 @@
   }
 </script>
 
+<svelte:window
+  onpointerdown={(e) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.more-menu-wrap')) return;
+    moreMenuOpen = false;
+    diagMenuOpen = false;
+    rowMenuFile = null;
+  }}
+  onkeydown={(e) => {
+    if (e.key === 'Escape') {
+      moreMenuOpen = false;
+      diagMenuOpen = false;
+      rowMenuFile = null;
+    }
+  }}
+/>
+
 {#if !instance || !draft}
   <div class="empty">
     <h2 style="color:var(--text-primary);font-size:17px;margin-bottom:8px">Нет выбранного профиля</h2>
@@ -638,16 +657,16 @@
 {:else}
   <div class="srv-tabs-bar" hidden={openedContent !== null}>
     <div class="seg" style="flex:1">
-      <button type="button" class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
+      <button type="button" aria-pressed={activeTab === 'overview'} class:active={activeTab === 'overview'} onclick={() => (activeTab = 'overview')}>
         Обзор
       </button>
-      <button type="button" class:active={activeTab === 'content'} onclick={() => (activeTab = 'content')}>
+      <button type="button" aria-pressed={activeTab === 'content'} class:active={activeTab === 'content'} onclick={() => (activeTab = 'content')}>
         Контент ({installed.length})
       </button>
-      <button type="button" class:active={activeTab === 'logs'} onclick={() => (activeTab = 'logs')}>
+      <button type="button" aria-pressed={activeTab === 'logs'} class:active={activeTab === 'logs'} onclick={() => (activeTab = 'logs')}>
         Логи и краши
       </button>
-      <button type="button" class:active={activeTab === 'settings'} onclick={() => (activeTab = 'settings')}>
+      <button type="button" aria-pressed={activeTab === 'settings'} class:active={activeTab === 'settings'} onclick={() => (activeTab = 'settings')}>
         Настройки профиля
       </button>
     </div>
@@ -729,9 +748,9 @@
                   type="button"
                   class="danger"
                   disabled={instance.status !== 'stopped'}
-                  onclick={removeInstance}
+                  onclick={requestRemoveInstance}
                 >
-                  {confirmDelete ? 'Точно удалить?' : 'Удалить профиль'}
+                  Удалить профиль
                 </button>
               </div>
             {/if}
@@ -780,7 +799,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button
                 type="button"
-                class="btn-primary mini"
+                class="btn-secondary mini"
                 disabled={launching || instance.status !== 'stopped'}
                 onclick={() => launch(companionServer.id)}
                 data-tip="Запускает игру и сразу подключает к этому серверу (QuickPlay)"
@@ -823,16 +842,21 @@
           <span>Контент профиля ({filteredInstalled.length})</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             {#if contentTab === 'mod'}
-              <button type="button" class="btn-secondary mini" disabled={sideChecking} onclick={checkModSides} aria-busy={sideChecking}>{sideChecking ? 'Проверка...' : 'Проверить сторону модов'}</button>
-              <button
-                type="button"
-                class="btn-secondary mini"
-                style="border-color:rgba(255,212,92,0.45);color:var(--accent-primary)"
-                onclick={() => (bisectActive ? void resetBisect(false) : void startBisect())}
-              >
-                {@html ICONS.bug}
-                <span>{bisectActive ? 'Сбросить 50/50' : 'Поиск вылета 50/50'}</span>
-              </button>
+              <div class="more-menu-wrap">
+                <button type="button" class="btn-secondary mini" aria-expanded={diagMenuOpen} onclick={() => (diagMenuOpen = !diagMenuOpen)}>
+                  Диагностика
+                </button>
+                {#if diagMenuOpen}
+                  <div class="more-menu" style="top:36px">
+                    <button type="button" disabled={sideChecking} onclick={() => { diagMenuOpen = false; void checkModSides(); }}>
+                      {sideChecking ? 'Проверка...' : 'Проверить сторону модов'}
+                    </button>
+                    <button type="button" onclick={() => { diagMenuOpen = false; bisectActive ? void resetBisect(false) : void startBisect(); }}>
+                      {bisectActive ? 'Сбросить 50/50' : 'Поиск вылета 50/50'}
+                    </button>
+                  </div>
+                {/if}
+              </div>
             {/if}
             <button type="button" class="btn-primary mini" onclick={() => onOpenCatalogFor(contentTab)}>
               {@html ICONS.plus}
@@ -885,10 +909,10 @@
         {/if}
 
         <div class="seg" style="margin-bottom:10px">
-          <button type="button" class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>Моды</button>
-          <button type="button" class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>Шейдеры</button>
-          <button type="button" class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>Ресурсы</button>
-          <button type="button" class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>Датапаки</button>
+          <button type="button" aria-pressed={contentTab === 'mod'} class:active={contentTab === 'mod'} onclick={() => (contentTab = 'mod')}>Моды</button>
+          <button type="button" aria-pressed={contentTab === 'shader'} class:active={contentTab === 'shader'} onclick={() => (contentTab = 'shader')}>Шейдеры</button>
+          <button type="button" aria-pressed={contentTab === 'resourcepack'} class:active={contentTab === 'resourcepack'} onclick={() => (contentTab = 'resourcepack')}>Ресурсы</button>
+          <button type="button" aria-pressed={contentTab === 'datapack'} class:active={contentTab === 'datapack'} onclick={() => (contentTab = 'datapack')}>Датапаки</button>
         </div>
 
         {#if bisectActive && contentTab === 'mod'}
@@ -982,7 +1006,7 @@
                 {/if}
               </div>
 
-              {#if contentTab === 'mod'}
+              {#if contentTab === 'mod' && companionServer}
                 <div class="seg" style="padding:2px;gap:2px" data-tip="Сторона мода при синхронизации на выделенный сервер">
                   {#each [
                     ['auto', 'Авто'],
@@ -992,8 +1016,9 @@
                   ] as [sv, sl]}
                     <button
                       type="button"
+                      aria-pressed={(item.sideOverride || 'auto') === sv}
                       class:active={(item.sideOverride || 'auto') === sv}
-                      style="padding:3px 7px;font-size:10.5px"
+                      style="padding:3px 7px;font-size:11px"
                       onclick={() => void changeModSide(item.file, sv as ModSideOverride)}
                     >
                       {sl}
@@ -1008,8 +1033,27 @@
                     destination={`Профиль: ${instance.name}`} blocked={instance.status !== 'stopped' || launching ? 'Сначала закройте Minecraft' : bisectActive ? 'Сначала завершите поиск вылета 50/50' : batchBusy || syncing ? 'Завершите операцию с модами' : ''}
                     onChanged={id => { if (instanceId === id && contentTab === 'mod') void loadContent(id, 'mod'); }} {onToast} />
                 {/if}
-                <button type="button" onclick={() => toggleFile(item.file)}>{item.enabled ? 'Выкл' : 'Вкл'}</button>
-                <button type="button" onclick={() => deleteFile(item.file)}>Удалить</button>
+                <div class="more-menu-wrap mod-row-menu">
+                  <button
+                    type="button"
+                    class="row-actions-btn"
+                    aria-label={`Действия с ${item.title || item.file}`}
+                    aria-expanded={rowMenuFile === item.file}
+                    onclick={() => (rowMenuFile = rowMenuFile === item.file ? null : item.file)}
+                  >
+                    {@html ICONS.dots}
+                  </button>
+                  {#if rowMenuFile === item.file}
+                    <div class="more-menu" style="top:34px">
+                      <button type="button" onclick={() => { rowMenuFile = null; void toggleFile(item.file); }}>
+                        {item.enabled ? 'Отключить' : 'Включить'}
+                      </button>
+                      <button type="button" class="danger" onclick={() => { rowMenuFile = null; void deleteFile(item.file); }}>
+                        Удалить
+                      </button>
+                    </div>
+                  {/if}
+                </div>
               </div>
             </div>
           {/each}
@@ -1182,18 +1226,24 @@
             <div>
               <div class="sw-label">Встроенный мониторинг HostDeck</div>
             </div>
-            <button
-              type="button"
-              aria-label="Встроенный мониторинг HostDeck"
-              class="switch"
-              class:on={draft.companionModEnabled}
-              onclick={() => { if (draft) draft.companionModEnabled = !draft.companionModEnabled; }}
-            ></button>
+            <Switch checked={draft.companionModEnabled} label="Встроенный мониторинг HostDeck"
+              onToggle={() => { if (draft) draft.companionModEnabled = !draft.companionModEnabled; }} />
           </div>
         </div>
       </div>
     </div>
   {/if}
+{/if}
+
+{#if confirmDeleteOpen && instance}
+  <Modal label="Удалить профиль" onClose={() => (confirmDeleteOpen = false)}>
+    <h2>Удалить профиль «{instance.name}»?</h2>
+    <p class="hint">Файлы профиля, включая миры, конфиги и моды, будут удалены без возможности восстановления.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" onclick={() => (confirmDeleteOpen = false)}>Отмена</button>
+      <button type="button" class="btn-danger" onclick={removeInstance}>Удалить профиль</button>
+    </div>
+  </Modal>
 {/if}
 
 {#if friendModalOpen && instance}

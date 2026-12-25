@@ -28,26 +28,27 @@ test('dragging the scale in a resized window previews the number, not the page l
   const at = value => box.x + 8.5 + (box.width - 17) * (value - 80) / 70; // native range with a 17px thumb
   const y = box.y + box.height / 2;
   await page.mouse.move(at(95), y); await page.mouse.down();
+  await expect.poll(async () => (await calls(page, 'update_settings')).length).toBe(1); // key auto-saved on blur
   for (const pct of [100, 130, 80, 150]) {
     await page.mouse.move(at(pct), y, { steps: 3 });
     await expect(range).toHaveValue(String(pct));
     await expect(page.locator('.field').filter({ has: range }).locator('.val')).toHaveText(`${pct}%`);
     expect(await calls(page, 'preview_ui_scale')).toHaveLength(0);
-    expect(await calls(page, 'update_settings')).toHaveLength(0);
+    expect(await calls(page, 'update_settings')).toHaveLength(1);
     expect(await range.boundingBox()).toEqual(box);
   }
   await page.mouse.up();
   await expect.poll(() => page.viewportSize()).toEqual(viewport(150));
+  await expect.poll(async () => (await calls(page, 'update_settings')).length).toBe(2);
   const writes = await calls(page, 'update_settings');
-  expect(writes).toHaveLength(1);
-  expect(writes[0].settings).toMatchObject({ uiScale: 150, curseforgeApiKey: '' });
+  expect(writes[1].settings).toMatchObject({ uiScale: 150, curseforgeApiKey: 'unsaved-draft' });
   await expect(page.getByLabel(/API-ключ CurseForge/)).toHaveValue('unsaved-draft');
   await expect(range).toBeInViewport({ ratio: 1 });
   await nav(page, 'Миры'); await nav(page, 'Настройки');
   await expect(range).toHaveValue('150');
   await reset(page).click();
   await expect.poll(() => page.viewportSize()).toEqual(viewport(100));
-  expect((await calls(page, 'update_settings')).map(c => c.settings.uiScale)).toEqual([150, 100]);
+  expect((await calls(page, 'update_settings')).map(c => c.settings.uiScale)).toEqual([95, 150, 100]);
   expect(await calls(page, 'preview_ui_scale')).toHaveLength(0);
 });
 
@@ -73,14 +74,17 @@ test('keyboard scale changes and reset stay ordered; a failed write restores the
   await expect(page.locator('.toast.err')).toContainText('read-only settings');
   await expect(range).toHaveValue('100');
   await range.press('End');
-  await page.getByLabel(/API-ключ CurseForge/).fill('edited-key');
-  await button(page, 'Сохранить').click(); // queued form save must not undo the 150% commit
   await finish(3);
+  await expect(range).toHaveValue('150');
+  await page.getByLabel(/API-ключ CurseForge/).fill('edited-key');
+  await page.getByLabel(/API-ключ CurseForge/).press('Tab');
+  await expect.poll(async () => (await calls(page, 'update_settings')).length).toBe(5);
+  await finish(4);
   await expect.poll(writes).toEqual([95, 100, 80, 150, 150]);
   expect((await calls(page, 'update_settings'))[4].settings.curseforgeApiKey).toBe('edited-key');
-  await finish(4);
   await nav(page, 'Миры'); await nav(page, 'Настройки');
   await expect(range).toHaveValue('150');
+  await expect(page.getByLabel(/API-ключ CurseForge/)).toHaveValue('edited-key');
 });
 
 // Exercise the real CSS zoom fallback as well as the desktop IPC path above.

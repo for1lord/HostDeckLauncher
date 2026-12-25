@@ -7,7 +7,7 @@ export type NavView =
   | 'settings';
 
 export type InstanceTab = 'overview' | 'content' | 'logs' | 'settings';
-export type ServerTab = 'overview' | 'console' | 'properties' | 'mods' | 'network';
+export type ServerTab = 'overview' | 'console' | 'properties' | 'mods' | 'backups' | 'network';
 export type ModSideOverride = 'auto' | 'client' | 'server' | 'both';
 export type CatalogSource = 'modrinth' | 'curseforge';
 export type CatalogDescriptionRef = { source: CatalogSource; projectId: string } | { source: 'modrinth'; sha1: string };

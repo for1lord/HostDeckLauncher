@@ -13,7 +13,7 @@ test('settings descriptions are tooltips rather than always-visible subtitles', 
 });
 
 test('server property descriptions stay in hover hints', async ({ page }) => {
-  await start(page); await nav(page, /^Серверы/); await button(page, 'Настройки (properties)').click();
+  await start(page); await nav(page, /^Серверы/); await button(page, 'Свойства').click();
   const items = page.locator('.prop-item');
   expect(await items.count()).toBeGreaterThan(0);
   await expect(items.first()).toHaveAttribute('data-tip', /.+/);
