@@ -5,12 +5,21 @@
 
   interface Props {
     accounts: Account[];
+    focusCreateTick?: number;
     customMsClientId: string;
     onUpdateAccounts: (accs: Account[]) => void;
     onToast: (msg: string, kind?: 'ok' | 'err' | 'info') => void;
   }
 
-  let { accounts, customMsClientId, onUpdateAccounts, onToast }: Props = $props();
+  let { accounts, focusCreateTick = 0, customMsClientId, onUpdateAccounts, onToast }: Props = $props();
+
+  let lastFocusRequest = 0;
+  $effect(() => {
+    const request = focusCreateTick;
+    if (request <= lastFocusRequest) return;
+    lastFocusRequest = request;
+    requestAnimationFrame(() => document.getElementById('offNick')?.focus());
+  });
 
   let offlineNick = $state('');
   let msLoggingIn = $state(false);

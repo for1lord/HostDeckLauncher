@@ -192,6 +192,22 @@
   let selectedInstanceId = $state<string | null>(null);
   let selectedServerId = $state<number | null>(null);
   let createModalMode = $state<'instance' | 'server' | null>(null);
+  let accountsCreateTick = $state(0);
+
+  function openAccounts(create = false) {
+    if (create) accountsCreateTick++;
+    if (activeView !== 'accounts') selectNavView('accounts');
+  }
+
+  async function selectAccount(id: string) {
+    try {
+      accounts = await api.selectAccount(id);
+      const name = accounts.find((a) => a.id === id)?.username;
+      if (name) addToast(`Активный профиль игрока: ${name}`, 'ok');
+    } catch (e) {
+      addToast(String(e), 'err');
+    }
+  }
 
   let progress = $state<ProgressEvent | null>(null);
   let instanceLogs = $state<Record<string, string>>({});
@@ -674,6 +690,7 @@
 
   <main class="main" class:full={!showSidePanel}>
     <TopBar
+      {accounts}
       {activeAccount}
       {activeInstance}
       {activeServer}
@@ -681,7 +698,9 @@
       sidePanelCollapsed={sideCollapsed}
       {progress}
       downloads={catalogDownloads}
-      onOpenAccounts={() => selectNavView('accounts')}
+      onOpenAccounts={() => openAccounts()}
+      onSelectAccount={selectAccount}
+      onCreateAccount={() => openAccounts(true)}
       onOpenCatalog={() => selectNavView('catalog')}
     />
 
@@ -815,6 +834,7 @@
     {:else if activeView === 'accounts'}
       <AccountsView
         {accounts}
+        focusCreateTick={accountsCreateTick}
         customMsClientId={settings.customMsClientId}
         onUpdateAccounts={(list) => (accounts = list)}
         onToast={addToast}

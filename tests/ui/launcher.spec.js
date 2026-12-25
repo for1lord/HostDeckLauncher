@@ -152,11 +152,34 @@ test('compact console, server network settings and player accounts are usable', 
   await expect(port).toHaveValue('25565');
   await port.fill(''); await expect(button(page, 'Проверить порт')).toBeDisabled();
   await page.locator('.profile-pill').click();
+  await page.getByRole('menuitem', { name: 'Управление аккаунтами и скином' }).click();
   await expect(page.getByText('Сохранённые аккаунты (1)')).toBeVisible();
   await expect(button(page, /Загрузить PNG скин/)).toBeDisabled();
   await page.locator('#offNick').fill('bad name');
   await button(page, 'Создать').click();
   expect(await calls(page, 'login_offline')).toHaveLength(0);
+});
+
+test('account pill menu switches saved profiles and plus opens profile creation', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ boot, handlers }) => {
+    boot.accounts.push({ id: 'alt', kind: 'offline', username: 'AltPlayer', uuid: '1'.repeat(32), skinVariant: 'classic', active: false });
+    handlers.select_account = ({ id }) => boot.accounts.map(a => ({ ...a, active: a.id === id }));
+  }; });
+  await start(page);
+  const pill = page.locator('.profile-pill');
+  await pill.click();
+  const menu = page.getByRole('menu', { name: 'Профили игрока' });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitemradio')).toHaveCount(2);
+  await menu.getByRole('menuitemradio', { name: /AltPlayer/ }).click();
+  await expect(menu).toHaveCount(0);
+  expect(await calls(page, 'select_account')).toEqual([{ id: 'alt' }]);
+  await expect(pill).toContainText('AltPlayer');
+  await expect(pill).toContainText('OFF');
+  await pill.click();
+  await page.getByRole('button', { name: 'Создать профиль игрока', exact: true }).click();
+  await expect(page.getByText('Добавить профиль игрока')).toBeVisible();
+  await expect(page.locator('#offNick')).toBeFocused();
 });
 
 test('detect the Fabric launch jar behind a Paper configuration; repair it without changing Minecraft or starting the server', async ({ page }) => {
