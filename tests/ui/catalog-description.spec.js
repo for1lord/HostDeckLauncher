@@ -36,7 +36,7 @@ for (const [source, brand] of [['modrinth', 'Modrinth'], ['curseforge', 'CurseFo
       expect((await descriptionCalls(page)).at(-1)).toEqual({ source, projectId: id });
       await expect(back(page)).toBeFocused(); await back(page).press('Enter');
       await expect(opener).toBeFocused();
-      await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
+      await expect(page.locator('.results-bar .found')).toHaveText(/Найдено:\s*1/);
     }
     expect(await calls(page, 'install_catalog_item')).toHaveLength(0);
     expect(await calls(page, 'get_catalog_versions')).toHaveLength(0);

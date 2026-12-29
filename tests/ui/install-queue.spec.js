@@ -45,6 +45,6 @@ test('more than ten live jobs are not evicted by the history limit, and a full r
   await expect(button(panel(page), 'Очистить завершённые загрузки')).toHaveCount(0);
   expect(await calls(page, 'install_catalog_item')).toHaveLength(1);
   await page.reload(); await nav(page, 'Каталог');
-  await expect(panel(page)).toContainText('Загрузок пока нет');
+  await expect(panel(page)).toHaveCount(0);
   expect(await calls(page, 'install_catalog_item')).toHaveLength(0);
 });

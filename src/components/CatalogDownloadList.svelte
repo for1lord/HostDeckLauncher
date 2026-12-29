@@ -6,6 +6,7 @@
   let { downloads }: { downloads: CatalogDownloads } = $props();
 </script>
 
+{#if downloads.entries.length}
 <section class="downloads" aria-labelledby="catalog-downloads-title">
   <div class="heading">
     <h3 id="catalog-downloads-title"><span aria-hidden="true">{@html ICONS.download}</span> Загрузки</h3>
@@ -13,31 +14,28 @@
       <button type="button" class="clear" aria-label="Очистить завершённые загрузки" onclick={() => downloads.clearFinished()}>Очистить</button>
     {/if}
   </div>
-  {#if !downloads.entries.length}
-    <p class="idle">Загрузок пока нет</p>
-  {:else}
-    <ol>
-      {#each downloads.entries as entry (entry.id)}
-        {@const status = describeDownload(entry)}
-        <li data-state={entry.state.kind}>
-          <strong>{entry.title}{entry.version ? ` · ${entry.version}` : ''}</strong>
-          <div class="meta">{entry.source === 'local' ? 'Локальный файл' : entry.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} · {entry.destination}</div>
-          <div class="status"><span aria-live="polite">{status.label}</span>
-            {#if entry.state.kind === 'queued'}
-              <button type="button" class="clear" aria-label={`Убрать из очереди: ${entry.title}`} onclick={() => downloads.cancelWaiting(entry.id)}>Убрать</button>
-            {/if}
-            {#if status.percent !== undefined}<span class="tnum">{status.percent}%</span>{/if}
-          </div>
-          {#if status.percent !== undefined}
-            <progress value={status.percent} max="100" aria-label={`${status.label}: ${status.detail}`}></progress>
+  <ol>
+    {#each downloads.entries as entry (entry.id)}
+      {@const status = describeDownload(entry)}
+      <li data-state={entry.state.kind}>
+        <strong>{entry.title}{entry.version ? ` · ${entry.version}` : ''}</strong>
+        <div class="meta">{entry.source === 'local' ? 'Локальный файл' : entry.source === 'curseforge' ? 'CurseForge' : 'Modrinth'} · {entry.destination}</div>
+        <div class="status"><span aria-live="polite">{status.label}</span>
+          {#if entry.state.kind === 'queued'}
+            <button type="button" class="clear" aria-label={`Убрать из очереди: ${entry.title}`} onclick={() => downloads.cancelWaiting(entry.id)}>Убрать</button>
           {/if}
-          {#if status.amount}<div class="meta">{status.amount}</div>{/if}
-          {#if status.detail}<div class="detail">{status.detail}</div>{/if}
-        </li>
-      {/each}
-    </ol>
-  {/if}
+          {#if status.percent !== undefined}<span class="tnum">{status.percent}%</span>{/if}
+        </div>
+        {#if status.percent !== undefined}
+          <progress value={status.percent} max="100" aria-label={`${status.label}: ${status.detail}`}></progress>
+        {/if}
+        {#if status.amount}<div class="meta">{status.amount}</div>{/if}
+        {#if status.detail}<div class="detail">{status.detail}</div>{/if}
+      </li>
+    {/each}
+  </ol>
 </section>
+{/if}
 
 <style>
   .downloads { display: flex; flex-direction: column; gap: 8px; min-height: 78px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
@@ -46,7 +44,6 @@
   .heading h3 span { display: inline-flex; }
   .clear { background: transparent; border: 0; border-radius: 4px; padding: 3px 4px; font-size: 11px; color: var(--text-secondary); }
   .clear:hover { background: var(--bg-hover); color: var(--text-primary); }
-  .idle { border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 12px; color: var(--text-secondary); font-size: 12px; }
   ol { list-style: none; display: grid; align-content: start; gap: 7px; overflow-y: auto; }
   li { padding: 9px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); min-width: 0; overflow-wrap: anywhere; }
   strong { color: var(--text-primary); }

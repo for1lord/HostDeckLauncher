@@ -35,7 +35,7 @@ for (const [source, provider] of [['modrinth', 'Modrinth'], ['curseforge', 'Curs
   });
 }
 
-test('selecting a theme replaces only that filter; page numbers describe the entire filtered search', async ({ page }) => {
+test('selecting a theme replaces only that filter; count and page numbers describe the entire filtered search', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = ({ defaults, handlers, hit }) => {
     defaults.list_catalog_categories = ['magic', 'adventure'].map(name => ({ id: name, name }));
     handlers.search_catalog = ({ query, category, offset, limit }) => {
@@ -51,7 +51,7 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await size(page).selectOption('12');
   const filters = { source: 'modrinth', projectType: 'mod', query: 'forest', mcVersion: '1.21.4', loader: 'fabric', sort: 'updated', serverOnly: true, limit: 12 };
   await openCategories(page); await button(topics, 'Магия').click();
-  await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
+  await expect(page.locator('.results-bar')).toContainText('Найдено: 55');
   await button(page, 'Страница 5').click();
   await expect(cards(page)).toHaveCount(7);
   await expect(cards(page).first()).toContainText('forest 49');
@@ -59,6 +59,7 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await expect(button(page, 'Страница 5')).toHaveAttribute('aria-current', 'page');
   await openCategories(page); await button(topics, 'Приключения').click();
   await openCategories(page); await expect(button(topics, 'Магия')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.results-bar')).toContainText('Найдено: 37');
   await expect(button(page, 'Страница 4')).toBeVisible();
   await expect(button(page, 'Страница 5')).toHaveCount(0);
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: 'adventure', offset: 0 });
@@ -67,6 +68,7 @@ test('selecting a theme replaces only that filter; page numbers describe the ent
   await categoryTrigger(page).click();
   await button(topics, 'Все категории').click();
   expect(await lastSearch(page)).toMatchObject({ ...filters, category: null, offset: 0 });
+  await expect(page.locator('.results-bar')).toContainText('Найдено: 101');
   await expect(button(page, 'Страница 9')).toBeVisible();
   expect(await calls(page, 'list_catalog_categories')).toHaveLength(1);
 });
@@ -92,13 +94,13 @@ test('typing waits for a pause; Enter flushes once, and clearing the text search
   expect(await lastSearch(page)).toMatchObject({ query: '', offset: 0 });
 });
 
-test('changing page size resets to page one; last CurseForge page is truncated without showing a result count', async ({ page }) => {
+test('changing page size resets to page one; last CurseForge page is truncated at the provider limit and shows the accessible count', async ({ page }) => {
   await page.addInitScript(() => { window.configureFixture = ({ boot, handlers, hit }) => {
     boot.hasEmbeddedCfKey = true;
     handlers.search_catalog = ({ offset, limit }) => ({ totalHits: 12_345, hits: Array.from({ length: limit }, (_, i) => hit(`Project ${offset + i + 1}`)) });
   }; });
   await open(page); await catalogChoice(page, 'CurseForge');
-  await expect(page.getByText(/Найдено проектов/)).toHaveCount(0);
+  await expect(page.locator('.results-bar .found')).toHaveText(/Найдено:\s*10\s?000/);
   await expect(size(page)).toHaveValue('24');
   await button(page, 'Страница 417').click();
   await expect(cards(page)).toHaveCount(16);
@@ -117,6 +119,7 @@ test('changing page size resets to page one; last CurseForge page is truncated w
   await page.evaluate(() => { window.fixture.handlers.search_catalog = ({ offset }) => ({ totalHits: 13, hits: offset === 12 ? [window.fixture.hit('Remaining project')] : [] }); });
   await button(page, 'Страница 834').click();
   await expect(cards(page)).toHaveText(/Remaining project/);
+  await expect(page.locator('.results-bar .found')).toHaveText(/Найдено:\s*13/);
   await expect(button(page, 'Страница 2')).toHaveAttribute('aria-current', 'page');
   await expect(button(page, 'Вперёд')).toBeDisabled();
 });
@@ -210,18 +213,54 @@ test('catalog starts compact: one source/type menu, filters on demand, and live 
   await expect(page.getByText('Куда устанавливать')).toHaveCount(0);
   await expect(page.getByText('Выбранная цель')).toHaveCount(0);
   await expect(page.getByLabel('Профиль или сервер для установки')).toBeVisible();
+  await expect(page.locator('.results-bar')).toContainText('Найдено: 26');
+  await expect(page.locator('.results-bar')).toContainText('Установка: Профиль «Fabric SMP 1.21.4»');
+  await expect(page.locator('.results-bar .filter-chip')).toHaveText(['Fabric', 'Minecraft 1.21.4', 'По загрузкам']);
   await choice.locator('summary').click();
   await button(choice, 'CurseForge').click();
   await choice.locator('summary').click();
   await button(choice, 'Сборки').click();
   await expect(choice.locator('summary')).toContainText('CurseForge · Сборки');
+  await expect(page.locator('.results-bar')).toContainText('Установка: Новый профиль');
   await filters.locator('summary').click();
   await selectCatalogFilter(filters.getByLabel('Сортировка'), 'newest');
   await selectCatalogFilter(filters.getByLabel('Версия Minecraft'), '1.20.1');
   await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', sort: 'newest', mcVersion: '1.20.1' });
+  await expect(page.locator('.results-bar .filter-chip')).toHaveText(['Minecraft 1.20.1', 'Новые']);
   await filters.locator('summary').click();
   await page.getByLabel('Поиск в каталоге').fill('Sodium');
   await expect.poll(() => lastSearch(page)).toMatchObject({ source: 'curseforge', projectType: 'modpack', query: 'Sodium', sort: 'newest', mcVersion: '1.20.1' });
+});
+
+test('results bar shows target and active filters from state; reset restores defaults and hides empty downloads', async ({ page }) => {
+  await page.addInitScript(() => { window.configureFixture = ({ defaults }) => {
+    defaults.list_catalog_categories = [{ id: 'magic', name: 'magic' }];
+  }; });
+  await open(page);
+  const bar = page.locator('.results-bar');
+  const downloads = page.getByRole('region', { name: 'Загрузки' });
+  const filterCount = page.locator('.filter-menu .filter-count');
+  await expect(downloads).toHaveCount(0);
+  await expect(bar).toContainText('Установка: Профиль «Fabric SMP 1.21.4»');
+  await expect(bar.locator('.filter-chip')).toHaveText(['Fabric', 'Minecraft 1.21.4', 'По загрузкам']);
+  await expect(filterCount).toHaveText('3');
+  await expect(button(bar, 'Сбросить фильтры')).toHaveCount(0);
+
+  await page.getByLabel('Профиль или сервер для установки').selectOption('forge');
+  await expect(bar).toContainText('Установка: Профиль «Forge QA»');
+  await expect(bar.locator('.filter-chip')).toHaveText(['Forge', 'Minecraft 1.20.1', 'По загрузкам']);
+
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Загрузчик', { exact: true }), '');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Версия Minecraft'), '');
+  await openCatalogControls(page); await selectCatalogFilter(page.getByLabel('Сортировка'), 'updated');
+  await openCategories(page); await button(picker(page), 'Магия').click();
+  await expect(bar.locator('.filter-chip')).toHaveText(['Магия', 'Недавно обновлены']);
+  await expect(filterCount).toHaveText('2');
+  await button(bar, 'Сбросить фильтры').click();
+  await expect.poll(() => lastSearch(page)).toMatchObject({ loader: 'forge', mcVersion: '1.20.1', sort: 'downloads', category: null, offset: 0 });
+  await expect(bar.locator('.filter-chip')).toHaveText(['Forge', 'Minecraft 1.20.1', 'По загрузкам']);
+  await expect(categoryTrigger(page)).toContainText('Категории');
+  await expect(button(bar, 'Сбросить фильтры')).toHaveCount(0);
 });
 
 for (const width of [960, 640]) {

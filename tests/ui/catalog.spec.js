@@ -219,7 +219,7 @@ test('results and target remain reachable at minimum desktop size and at 150% ef
 test('file progress and the per-project install lock follow the original mod across target changes and catalog remounts', async ({ page }) => {
   await open(page);
   const panel = downloads(page);
-  await expect(panel).toHaveText(/Загрузок пока нет/);
+  await expect(panel).toHaveCount(0);
   await expect(page.locator('.catalog-layout aside')).not.toContainText(/Найдено в|Автоустановка|обязательные зависимости/);
   await page.evaluate(() => window.fixture.hold('install_catalog_item'));
   await button(cards(page).first(), 'Установить').click();
@@ -295,7 +295,7 @@ test('versioned CurseForge install: error, retry, late progress isolation and cl
   await expect(panel).toContainText('С предупреждениями');
   await expect(panel).toContainText('Зависимость lib: нет совместимой версии');
   await button(panel, 'Очистить завершённые загрузки').click();
-  await expect(panel).toContainText('Загрузок пока нет');
+  await expect(panel).toHaveCount(0);
 });
 
 test('download history is bounded and scrolls without displacing the target or overflowing a narrow catalog', async ({ page }) => {

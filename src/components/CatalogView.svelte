@@ -71,6 +71,20 @@
     ['resourcepack', 'Ресурспаки'],
     ['datapack', 'Датапаки'],
   ];
+  const LOADER_OPTIONS = [
+    { value: 'fabric', label: 'Fabric' },
+    { value: 'neoforge', label: 'NeoForge' },
+    { value: 'forge', label: 'Forge' },
+    { value: 'quilt', label: 'Quilt' },
+    { value: '', label: 'Любой загрузчик' },
+  ];
+  const PLUGIN_LOADER_OPTIONS = [
+    { value: 'paper', label: 'Paper' },
+    { value: 'purpur', label: 'Purpur' },
+    { value: 'folia', label: 'Folia' },
+    { value: 'spigot', label: 'Spigot' },
+    { value: '', label: 'Любой загрузчик' },
+  ];
 
   const desktop = isTauriEnv();
   let sourceMenu = $state<HTMLDetailsElement | null>(null);
@@ -112,6 +126,13 @@
   let targetMc = $derived(target?.mcVersion ?? '');
   let hasLoaderFilter = $derived(projectType === 'mod' || projectType === 'modpack' ||
     (projectType === 'plugin' && source === 'modrinth'));
+  let loaderOptions = $derived(projectType === 'plugin' ? PLUGIN_LOADER_OPTIONS : LOADER_OPTIONS);
+  let sortOptions = $derived([
+    { value: 'downloads', label: 'По загрузкам' },
+    { value: 'relevance', label: source === 'curseforge' ? 'По популярности' : 'По релевантности' },
+    { value: 'updated', label: 'Недавно обновлены' },
+    { value: 'newest', label: 'Новые' },
+  ]);
   let loader = $derived(
     projectType === 'datapack' && source === 'modrinth' ? 'datapack' : hasLoaderFilter ? loaderFilter || null : null
   );
@@ -139,6 +160,7 @@
   // count from a different set of filters.
   let resultCount = $state<{ revision: number; count: number } | null>(null);
   let totalHits = $derived(resultCount?.revision === searchRevision ? resultCount.count : null);
+  let displayedTotal = $derived(totalHits === null ? null : source === 'curseforge' ? Math.min(totalHits, CF_RESULT_LIMIT) : totalHits);
   let searchError = $state('');
   function pagesFor(count: number) {
     const accessible = source === 'curseforge' ? Math.min(count, CF_RESULT_LIMIT) : count;
@@ -312,6 +334,39 @@
     if (pt === 'plugin') return isPluginCore(core) ? core : '';
     return pt === 'mod' && isModLoader(core) ? core : '';
   }
+  let defaultLoaderFilter = $derived(defaultLoader(projectType, repair?.target.loader ?? (projectType === 'modpack' ? '' : targetLoader)));
+  let defaultMcFilter = $derived(repair?.target.mcVersion ?? (projectType === 'modpack' ? '' : targetMc));
+  let defaultSort = $derived(repair ? 'relevance' : 'downloads');
+  let defaultServerOnly = $derived(Boolean(repair));
+  let activeFilters = $derived.by(() => {
+    const list: string[] = [];
+    if (hasLoaderFilter && loaderFilter) {
+      list.push(loaderOptions.find(option => option.value === loaderFilter)?.label ?? loaderFilter);
+    }
+    if (mcFilter) list.push(`Minecraft ${mcFilter}`);
+    if (selectedCategory) list.push(categoryTitle(selectedCategory.name));
+    if (serverOnly) list.push('Только серверные');
+    list.push(sortOptions.find(option => option.value === sort)?.label ?? sort);
+    return list;
+  });
+  let canResetFilters = $derived(
+    loaderFilter !== defaultLoaderFilter || mcFilter !== defaultMcFilter ||
+    sort !== defaultSort || serverOnly !== defaultServerOnly || selectedCategory !== null
+  );
+  let installDestination = $derived.by(() => {
+    if (repair) return '';
+    if (projectType === 'modpack') return 'Новый профиль';
+    if (!target) return 'Цель не выбрана';
+    return `${targetKind === 'server' ? 'Сервер' : 'Профиль'} «${target.name}»`;
+  });
+  function resetFilters() {
+    loaderFilter = defaultLoaderFilter;
+    mcFilter = defaultMcFilter;
+    sort = defaultSort;
+    serverOnly = defaultServerOnly;
+    selectedCategory = null;
+    submitSearch();
+  }
 
   function submitSearch() {
     submittedQuery = query.trim();
@@ -331,10 +386,10 @@
     // Packs create a new profile. Neither the selected target nor its ticks
     // should narrow a pack search or overwrite manual pack filters.
     if (!isPack) { void targetKind; void targetId; }
-    const core = repair?.target.loader ?? (isPack ? '' : targetLoader), mc = repair?.target.mcVersion ?? (isPack ? '' : targetMc);
+    const loaderValue = defaultLoaderFilter, mcValue = defaultMcFilter;
     untrack(() => {
-      loaderFilter = defaultLoader(type, core);
-      mcFilter = mc;
+      loaderFilter = loaderValue;
+      mcFilter = mcValue;
       pickedProject = null;
       openedProject = null;
       returnPoint = null;
@@ -468,7 +523,8 @@
   {@const installed = isHitInstalled(hit)}
   {@const pending = downloads.pending(source, hit.projectId, targetKey, projectType === 'modpack' ? hit.slug : undefined)}
   <button type="button" class="project-action {installed ? 'btn-secondary installed' : 'btn-primary'}"
-    disabled={Boolean(pending) || loadingInstalled || installed || Boolean(installHint)} data-tip={installHint || undefined} onclick={() => quickInstall(hit)}>
+    disabled={Boolean(pending) || loadingInstalled || installed || Boolean(installHint)}
+    data-tip={installHint || (installDestination ? `Установка: ${installDestination}` : undefined)} onclick={() => quickInstall(hit)}>
     {@html ICONS.download}
     {pending?.state.kind === 'active' ? 'Загрузка...' : pending ? 'В очереди' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
   </button>
@@ -517,27 +573,26 @@
     </details>
 
       <details class="catalog-menu filter-menu" bind:this={filtersMenu} aria-label="Фильтры каталога">
-        <summary class="btn-secondary menu-summary">Фильтры и сортировка <span aria-hidden="true">▾</span></summary>
+        <summary class="btn-secondary menu-summary">
+          <span>Фильтры и сортировка</span>
+          <span class="menu-summary-side">
+            {#if activeFilters.length}<b class="filter-count tnum">{activeFilters.length}</b>{/if}
+            <span aria-hidden="true">▾</span>
+          </span>
+        </summary>
         <div class="search-filters">
         {#if projectType === 'mod' || projectType === 'modpack'}
-          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} disabled={Boolean(repair)} options={[
-            { value: 'fabric', label: 'Fabric' }, { value: 'neoforge', label: 'NeoForge' },
-            { value: 'forge', label: 'Forge' }, { value: 'quilt', label: 'Quilt' }, { value: '', label: 'Любой загрузчик' }
-          ]} onChange={(value) => { loaderFilter = value; submitSearch(); }} />
+          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} disabled={Boolean(repair)} options={loaderOptions}
+            onChange={(value) => { loaderFilter = value; submitSearch(); }} />
         {:else if projectType === 'plugin' && hasLoaderFilter}
-          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} options={[
-            { value: 'paper', label: 'Paper' }, { value: 'purpur', label: 'Purpur' },
-            { value: 'folia', label: 'Folia' }, { value: 'spigot', label: 'Spigot' }, { value: '', label: 'Любой загрузчик' }
-          ]} onChange={(value) => { loaderFilter = value; submitSearch(); }} />
+          <CatalogFilterSelect label="Загрузчик" value={loaderFilter} options={loaderOptions}
+            onChange={(value) => { loaderFilter = value; submitSearch(); }} />
         {/if}
         <CatalogFilterSelect label="Версия Minecraft" value={mcFilter} disabled={Boolean(repair)}
           options={[{ value: '', label: 'Любая версия' }, ...mcVersionOptions.map(ver => ({ value: ver, label: ver }))]}
           onChange={(value) => { mcFilter = value; submitSearch(); }} />
-        <CatalogFilterSelect label="Сортировка" value={sort} options={[
-          { value: 'downloads', label: 'По загрузкам' },
-          { value: 'relevance', label: source === 'curseforge' ? 'По популярности' : 'По релевантности' },
-          { value: 'updated', label: 'Недавно обновлены' }, { value: 'newest', label: 'Новые' }
-        ]} onChange={(value) => { sort = value; submitSearch(); }} />
+        <CatalogFilterSelect label="Сортировка" value={sort} options={sortOptions}
+          onChange={(value) => { sort = value; submitSearch(); }} />
 
         {#if source === 'modrinth' && projectType === 'mod'}
           <button
@@ -574,6 +629,8 @@
   <div class="catalog-layout" class:with-toolbar={desktop && !needsCfKey}>
     {#if desktop && !needsCfKey}
       <CatalogResultsBar limited={source === 'curseforge' && (totalHits ?? 0) > CF_RESULT_LIMIT}
+        total={displayedTotal} searching={searching} destination={installDestination}
+        filters={activeFilters} canReset={canResetFilters} onReset={resetFilters}
         {page} pages={totalPages} {pageSize} {layout} onPage={goToPage}
         onSize={(size) => { pageSize = size; submitSearch(); }} onLayout={(next) => { layout = next; saveCatalogLayout(next); }} />
     {/if}
@@ -728,6 +785,8 @@
   .catalog-menu { position: relative; display: inline-block; vertical-align: top; max-width: 100%; }
   .menu-summary { display: inline-flex; width: 194px; max-width: 100%; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; list-style: none; }
   .menu-summary span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .menu-summary-side { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+  .filter-count { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 99px; background: var(--bg-elevated); color: var(--accent-primary); font-family: var(--font-sans); font-size: 10px; font-weight: 800; line-height: 1; }
   .menu-summary::-webkit-details-marker { display: none; }
   .catalog-menu-content, .search-filters {
     position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 194px;
@@ -743,7 +802,8 @@
   .type-choices { display: grid; gap: 2px; }
   .type-choices button { text-align: left; }
   .filter-menu { margin: 0; }
-  .filter-menu .search-filters { left: 0; right: auto; }
+  .filter-menu .menu-summary { width: auto; min-width: 194px; }
+  .filter-menu .search-filters { left: 0; right: auto; width: 100%; min-width: 194px; }
   .search-filters { display: grid; gap: 6px; }
   .search-filters button { width: 100%; min-width: 0; }
   .catalog-search, .query-row { display: flex; align-items: center; gap: 8px; }
