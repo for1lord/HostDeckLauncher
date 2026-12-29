@@ -1,6 +1,6 @@
 use crate::core::catalog::{is_client_only_mod, load_content_meta, save_content_meta};
 use crate::core::dirs::{save_json_atomic, AppDirs};
-use crate::core::fs_ops::{backup_zip, dir_size_bytes};
+use crate::core::fs_ops::{backup_zip, dir_size_bytes, extract_backup_zip, is_link};
 use crate::core::loaders::prepare_server_core;
 use crate::core::server_core::{inspect, CoreStatus};
 use crate::core::sys_linux::{proc_rss_gb, proc_tree_cpu, throttle_loop};
@@ -968,6 +968,109 @@ impl ServerManager {
             snap
         };
         Ok((item, updated))
+    }
+
+    fn backup_archive_path(bdir: &Path, file: &str) -> Result<PathBuf, String> {
+        let bad = file.is_empty()
+            || file.trim() != file
+            || !file.starts_with("backup-")
+            || !file.ends_with(".zip")
+            || file.contains('/')
+            || file.contains('\\')
+            || file.contains(':')
+            || file.contains('\0')
+            || file.contains("..");
+        if bad {
+            return Err("Некорректное имя резервной копии".into());
+        }
+        let path = bdir.join(file);
+        let meta = fs::symlink_metadata(&path).map_err(|_| "Резервная копия не найдена".to_owned())?;
+        if !meta.is_file() || is_link(&meta) {
+            return Err("Некорректный файл резервной копии".into());
+        }
+        Ok(path)
+    }
+
+    pub fn restore_server_backup(
+        &self,
+        dirs: &AppDirs,
+        sid: u32,
+        file: &str,
+    ) -> Result<ServerEntry, String> {
+        let _op = self.reserve_stopped(sid)?;
+        self.server(sid)?;
+        let bdir = dirs.server_backup_dir(sid);
+        let archive = Self::backup_archive_path(&bdir, file)?;
+        fs::create_dir_all(&dirs.servers).map_err(|e| e.to_string())?;
+        let stage = dirs.servers.join(format!(".hostdeck-restore-{sid}-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir(&stage).map_err(|e| format!("Не создать папку восстановления: {e}"))?;
+        let restore = (|| -> Result<(), String> {
+            extract_backup_zip(&archive, &stage)?;
+            let srv_dir = dirs.server_dir(sid);
+            let had_server = srv_dir.exists();
+            if had_server {
+                // Keep the previous state as a regular backup before replacing files.
+                fs::create_dir_all(&bdir).map_err(|e| e.to_string())?;
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                let safety = bdir.join(format!("backup-{now}-{}.zip", uuid::Uuid::new_v4().simple()));
+                backup_zip(&srv_dir, Some(&bdir), &safety)?;
+            }
+            let old = dirs.servers.join(format!(".hostdeck-old-{sid}-{}", uuid::Uuid::new_v4().simple()));
+            if had_server {
+                fs::rename(&srv_dir, &old).map_err(|e| format!("Не удалось подготовить замену папки сервера: {e}"))?;
+            }
+            if let Err(e) = fs::rename(&stage, &srv_dir) {
+                if had_server {
+                    let _ = fs::rename(&old, &srv_dir);
+                }
+                return Err(format!("Не удалось применить резервную копию: {e}"));
+            }
+            if had_server {
+                let _ = fs::remove_dir_all(&old);
+            }
+            Ok(())
+        })();
+        if let Err(e) = restore {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+        let updated = {
+            let mut list = self.servers.lock().unwrap();
+            let slot = list
+                .iter_mut()
+                .find(|x| x.id == sid)
+                .ok_or_else(|| "Сервер не найден".to_owned())?;
+            refresh_backups(dirs, slot);
+            let snap = slot.clone();
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+            snap
+        };
+        Ok(updated)
+    }
+
+    pub fn delete_server_backup(
+        &self,
+        dirs: &AppDirs,
+        sid: u32,
+        file: &str,
+    ) -> Result<ServerEntry, String> {
+        let _op = self.begin_operation(sid)?;
+        self.server(sid)?;
+        let bdir = dirs.server_backup_dir(sid);
+        let archive = Self::backup_archive_path(&bdir, file)?;
+        fs::remove_file(&archive).map_err(|e| format!("Не удалось удалить резервную копию: {e}"))?;
+        let updated = {
+            let mut list = self.servers.lock().unwrap();
+            let slot = list
+                .iter_mut()
+                .find(|x| x.id == sid)
+                .ok_or_else(|| "Сервер не найден".to_owned())?;
+            refresh_backups(dirs, slot);
+            let snap = slot.clone();
+            let _ = save_json_atomic(&dirs.servers_file, &*list);
+            snap
+        };
+        Ok(updated)
     }
 
     pub fn tick_metrics(&self, app: &AppHandle, dirs: &AppDirs, tick_num: u64) {
@@ -2501,6 +2604,40 @@ mod quick_command_tests {
         assert_eq!(mgr.server(one.id).unwrap().quick_commands, vec!["/my:command value"]);
         mgr.set_quick_commands(&dirs, one.id, vec![]).unwrap();
         assert!(ServerManager::load(&dirs).server(one.id).unwrap().quick_commands.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod backup_restore_tests {
+    use super::*;
+    use zip::ZipArchive;
+
+    #[test]
+    fn restore_replaces_server_keeps_current_state_and_delete_validates_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirs::resolve(Some(tmp.path()));
+        let mgr = ServerManager::default();
+        let srv = mgr.create_server(&dirs, "test".into(), "paper".into(), "1.20.1".into(), None, 1.0, 100, None);
+        let srv_dir = dirs.server_dir(srv.id);
+        fs::write(srv_dir.join("state.txt"), b"before").unwrap();
+        let (item, _) = mgr.backup_server(&dirs, srv.id).unwrap();
+        fs::write(srv_dir.join("state.txt"), b"after").unwrap();
+        fs::write(srv_dir.join("extra.txt"), b"extra").unwrap();
+
+        let updated = mgr.restore_server_backup(&dirs, srv.id, &item.file).unwrap();
+        assert_eq!(fs::read(srv_dir.join("state.txt")).unwrap(), b"before");
+        assert!(!srv_dir.join("extra.txt").exists());
+        assert_eq!(updated.backups.items.len(), 2);
+        let safety = updated.backups.items.iter().find(|b| b.file != item.file).unwrap();
+        let mut archive = ZipArchive::new(std::fs::File::open(dirs.server_backup_dir(srv.id).join(&safety.file)).unwrap()).unwrap();
+        let mut saved = String::new();
+        archive.by_name("state.txt").unwrap().read_to_string(&mut saved).unwrap();
+        assert_eq!(saved, "after");
+
+        assert!(mgr.restore_server_backup(&dirs, srv.id, "../escape.zip").is_err());
+        assert!(mgr.delete_server_backup(&dirs, srv.id, &safety.file).is_ok());
+        assert!(!dirs.server_backup_dir(srv.id).join(&safety.file).exists());
+        assert_eq!(ServerManager::load(&dirs).server(srv.id).unwrap().backups.items.len(), 1);
     }
 }
 

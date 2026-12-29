@@ -50,6 +50,10 @@ pub struct CatalogVersion {
     pub url: String,
     pub sha1: Option<String>,
     pub dependencies: Vec<ModDependency>,
+    #[serde(default)]
+    pub date_published: Option<String>,
+    #[serde(default)]
+    pub version_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +221,8 @@ fn parse_version_obj(v: Value) -> Option<CatalogVersion> {
         url,
         sha1,
         dependencies: deps,
+        date_published: v["date_published"].as_str().map(str::to_owned),
+        version_type: v["version_type"].as_str().map(str::to_owned),
     })
 }
 
@@ -1134,6 +1140,13 @@ pub fn parse_cf_file(f: &Value) -> Option<CatalogVersion> {
         })
         .collect();
 
+    let version_type = match f["releaseType"].as_u64() {
+        Some(1) => Some("release".to_owned()),
+        Some(2) => Some("beta".to_owned()),
+        Some(3) => Some("alpha".to_owned()),
+        _ => None,
+    };
+
     Some(CatalogVersion {
         id: file_id.to_string(),
         name: display_name.clone(),
@@ -1144,6 +1157,8 @@ pub fn parse_cf_file(f: &Value) -> Option<CatalogVersion> {
         url,
         sha1,
         dependencies,
+        date_published: f["fileDate"].as_str().map(str::to_owned),
+        version_type,
     })
 }
 
@@ -2645,4 +2660,35 @@ pub fn delete_catalog_file(root: &Path, project_type: &str, file: &str, hash: &s
         return Err("Файл изменился. Обновите каталог перед удалением.".into());
     }
     fs::remove_file(path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod version_metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_release_date_channel_and_dependencies_from_both_providers() {
+        let mr = parse_version_obj(json!({
+            "id": "v1", "name": "Release", "version_number": "1.2.3",
+            "date_published": "2026-12-25T12:00:00Z", "version_type": "release",
+            "loaders": ["fabric"], "game_versions": ["1.21.4"],
+            "files": [{ "primary": true, "url": "https://cdn.example/a.jar", "filename": "a.jar", "hashes": { "sha1": "abc" } }],
+            "dependencies": [{ "project_id": "fabric-api", "dependency_type": "required" }]
+        })).unwrap();
+        assert_eq!(mr.date_published.as_deref(), Some("2026-12-25T12:00:00Z"));
+        assert_eq!(mr.version_type.as_deref(), Some("release"));
+        assert_eq!(mr.dependencies[0].dependency_type, "required");
+
+        let cf = parse_cf_file(&json!({
+            "id": 7, "fileName": "b.jar", "displayName": "Beta",
+            "releaseType": 2, "fileDate": "2026-12-20T12:00:00Z",
+            "gameVersions": ["1.21.4", "Fabric"],
+            "dependencies": [{ "modId": 9, "relationType": 3 }, { "modId": 10, "relationType": 5 }]
+        })).unwrap();
+        assert_eq!(cf.version_type.as_deref(), Some("beta"));
+        assert_eq!(cf.date_published.as_deref(), Some("2026-12-20T12:00:00Z"));
+        assert_eq!(cf.dependencies.iter().filter(|d| d.dependency_type == "required").count(), 1);
+        assert_eq!(cf.dependencies.iter().filter(|d| d.dependency_type == "incompatible").count(), 1);
+    }
 }

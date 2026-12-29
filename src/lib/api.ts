@@ -22,6 +22,7 @@ import type {
   ImportReport,
   InstalledMod,
   Instance,
+  InstanceStorage,
   JavaRuntime,
   LauncherSettings,
   LoaderKind,
@@ -218,6 +219,14 @@ export const api = {
   pickServerIcon: () => call<string | null>('pick_server_icon', undefined, () => null),
   readServerIconSource: (imagePath: string) => call<string>('read_server_icon_source_cmd', { imagePath }),
   setServerIcon: (serverId: number, pngData: string | null) => call<ServerEntry>('set_server_icon_cmd', { serverId, pngData }),
+  saveTextFile: (suggestedName: string, content: string) =>
+    call<string | null>('save_text_file_cmd', { suggestedName, content }, () => null),
+  openCrashReports: (kind: 'instance' | 'server', id: string) =>
+    call<void>('open_crash_reports_cmd', { kind, id }, () => undefined),
+  getInstanceStorage: (instanceId: string) =>
+    call<InstanceStorage>('get_instance_storage_cmd', { instanceId }, () => ({ totalBytes: 0, parts: [] })),
+  clearInstanceLogs: (instanceId: string) =>
+    call<number>('clear_instance_logs_cmd', { instanceId }, () => 0),
 
   // Accounts & skins
   loginOffline: (username: string) => call<Account[]>('login_offline', { username }),
@@ -513,6 +522,8 @@ export const api = {
     call<string>('backup_world_cmd', { instanceId, worldFolder }),
   backupServerWorld: (selection: ServerWorldSelection) =>
     call<string>('backup_server_world_cmd', selection),
+  openWorldBackupsFolder: () =>
+    call<void>('open_world_backups_folder_cmd', undefined, () => undefined),
   previewWorldTransfer: (serverId: number) =>
     call<WorldTransferPreview>('preview_world_transfer_cmd', { serverId }, () => ({
       target: { levelFolder: 'world', replaceFolders: ['world'] }, serverPath: `HostDeckData/servers/${serverId}`,
@@ -588,6 +599,12 @@ export const api = {
     call<void>('send_server_command_cmd', { serverId, command }),
   getServerLogs: (serverId: number) => call<string>('get_server_logs_cmd', { serverId }, () => ''),
   backupServer: (serverId: number) => call<BackupResp>('backup_server_cmd', { serverId }),
+  restoreServerBackup: (serverId: number, file: string) =>
+    call<ServerEntry>('restore_server_backup_cmd', { serverId, file }),
+  deleteServerBackup: (serverId: number, file: string) =>
+    call<ServerEntry>('delete_server_backup_cmd', { serverId, file }),
+  openServerBackupsFolder: (serverId: number) =>
+    call<void>('open_server_backups_folder_cmd', { serverId }, () => undefined),
   probeServerPort: (port: number, checkWan = true) =>
     call<PortProbeResult>('probe_server_port_cmd', { port, checkWan }, () => ({
       port,

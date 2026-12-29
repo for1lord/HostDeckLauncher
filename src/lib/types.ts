@@ -143,6 +143,16 @@ export interface BackupResp {
   server: ServerEntry;
 }
 
+export interface InstanceStoragePart {
+  key: string;
+  bytes: number;
+}
+
+export interface InstanceStorage {
+  totalBytes: number;
+  parts: InstanceStoragePart[];
+}
+
 export interface ServerCpuReport {
   limit: number;
   how: string;
@@ -284,6 +294,8 @@ export interface CatalogVersion {
   url: string;
   sha1?: string | null;
   dependencies: ModDependency[];
+  datePublished?: string | null;
+  versionType?: string | null;
 }
 
 // Messages belong to the IPC channel of a single catalog install. File totals

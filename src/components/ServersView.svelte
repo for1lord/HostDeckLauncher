@@ -143,6 +143,10 @@
   let stoppingId = $state<number | null>(null);
   let deleting = $state(false);
   let backingUp = $state(false);
+  let backupBusy = $state<'' | 'restore' | 'delete'>('');
+  let restoreTarget = $state<string | null>(null);
+  let backupDeleteArmed = $state('');
+  let backupDeleteTimer: ReturnType<typeof setTimeout> | undefined;
   let moreMenuOpen = $state(false);
   let confirmAction = $state<'delete' | 'force' | null>(null);
   let cpuHistory = $state<number[]>([]);
@@ -180,6 +184,9 @@
         draftDirty = false;
         moreMenuOpen = false;
         confirmAction = null;
+        restoreTarget = null;
+        backupDeleteArmed = '';
+        clearTimeout(backupDeleteTimer);
         cpuHistory = [];
         coreChoice = savedCore;
         coreMc = srv.mcVersion;
@@ -456,6 +463,60 @@
     }
   }
 
+  async function openBackupsFolder() {
+    if (!server) return;
+    try {
+      await api.openServerBackupsFolder(server.id);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  function requestRestoreBackup(file: string) {
+    if (!server || server.status !== 'stopped' || backingUp || backupBusy) return;
+    restoreTarget = file;
+  }
+
+  async function restoreBackup() {
+    if (!server || !restoreTarget || backupBusy) return;
+    const id = server.id, file = restoreTarget;
+    backupBusy = 'restore';
+    try {
+      const updated = await api.restoreServerBackup(id, file);
+      onRefreshServer(updated);
+      restoreTarget = null;
+      onToast(`Сервер восстановлен из ${file}. Прежнее состояние сохранено отдельным бэкапом.`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      backupBusy = '';
+    }
+  }
+
+  async function deleteBackup(file: string) {
+    if (!server || backingUp || backupBusy) return;
+    if (backupDeleteArmed !== file) {
+      backupDeleteArmed = file;
+      clearTimeout(backupDeleteTimer);
+      backupDeleteTimer = setTimeout(() => {
+        if (backupDeleteArmed === file) backupDeleteArmed = '';
+      }, 6000);
+      return;
+    }
+    backupDeleteArmed = '';
+    clearTimeout(backupDeleteTimer);
+    backupBusy = 'delete';
+    try {
+      const updated = await api.deleteServerBackup(server.id, file);
+      onRefreshServer(updated);
+      onToast(`Бэкап ${file} удалён`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      backupBusy = '';
+    }
+  }
+
   function resetDraft() {
     if (!server) return;
     draft = resourceDraft(server);
@@ -600,12 +661,15 @@
       <div class="card">
         <header class="card-header">
           <h3>ZIP-бэкапы сервера ({server.backups.items.length})</h3>
-          <button type="button" class="btn-primary mini" disabled={backingUp || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
-            {@html ICONS.download}
-            <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
-          </button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn-secondary mini" onclick={openBackupsFolder}>Открыть папку</button>
+            <button type="button" class="btn-primary mini" disabled={backingUp || Boolean(backupBusy) || serverBusy} onclick={makeBackup} aria-busy={backingUp}>
+              {@html ICONS.download}
+              <span>{backingUp ? 'Архивация...' : 'Создать бэкап сервера'}</span>
+            </button>
+          </div>
         </header>
-        <p class="hint" style="margin-bottom:10px">Для согласованного снимка мира остановите игру и сервер перед копированием.</p>
+        <p class="hint" style="margin-bottom:10px">Для согласованного снимка мира остановите игру и сервер перед копированием. Восстановление заменяет файлы сервера и сначала создаёт бэкап текущего состояния.</p>
 
         <div class="kv">
           <span>Последний бэкап</span>
@@ -616,14 +680,27 @@
           <span class="tnum">{server.backups.sizeMb.toFixed(1)} MB</span>
         </div>
 
-        <div style="margin-top:12px;max-height:360px;overflow-y:auto">
+        <div class="backup-list">
           {#if server.backups.items.length === 0}
             <div class="hint" style="padding:14px 0">Архивов бэкапов пока нет.</div>
           {:else}
             {#each server.backups.items as b (b.file)}
-              <div class="kv" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{b.file}</span>
-                <span class="tnum">{b.sizeMb.toFixed(1)} MB</span>
+              <div class="backup-row" data-tip={b.mtime ? new Date(b.mtime * 1000).toLocaleString() : b.file}>
+                <div class="backup-meta">
+                  <span class="backup-file">{b.file}</span>
+                  <span class="hint tnum">{b.mtime ? new Date(b.mtime * 1000).toLocaleString() : '—'} · {b.sizeMb.toFixed(1)} MB</span>
+                </div>
+                <div class="backup-actions">
+                  <button type="button" class="btn-secondary mini"
+                    aria-label={`Восстановить ${b.file}`}
+                    disabled={server.status !== 'stopped' || backingUp || Boolean(backupBusy) || serverBusy}
+                    data-tip={server.status !== 'stopped' ? 'Сначала остановите сервер' : 'Заменить файлы сервера содержимым этого архива'}
+                    onclick={() => requestRestoreBackup(b.file)}>Восстановить</button>
+                  <button type="button" class="btn-secondary mini" class:armed={backupDeleteArmed === b.file}
+                    aria-label={`${backupDeleteArmed === b.file ? 'Подтвердить удаление' : 'Удалить'} ${b.file}`}
+                    disabled={backingUp || Boolean(backupBusy) || serverBusy}
+                    onclick={() => void deleteBackup(b.file)}>{backupDeleteArmed === b.file ? 'Точно удалить?' : 'Удалить'}</button>
+                </div>
               </div>
             {/each}
           {/if}
@@ -931,6 +1008,19 @@
   {/if}
 {/snippet}
 
+{#if restoreTarget && server}
+  <Modal label="Восстановить сервер из бэкапа" onClose={() => { if (!backupBusy) restoreTarget = null; }}>
+    <h2>Восстановить «{server.name}»?</h2>
+    <p class="hint">Файлы сервера будут заменены содержимым архива <span class="mono">{restoreTarget}</span>. Текущее состояние сначала сохранится отдельным бэкапом.</p>
+    <div class="modal-actions">
+      <button type="button" class="btn-secondary" disabled={Boolean(backupBusy)} onclick={() => (restoreTarget = null)}>Отмена</button>
+      <button type="button" class="btn-danger" disabled={Boolean(backupBusy)} aria-busy={backupBusy === 'restore'} onclick={restoreBackup}>
+        {backupBusy === 'restore' ? 'Восстановление...' : 'Восстановить'}
+      </button>
+    </div>
+  </Modal>
+{/if}
+
 {#if confirmAction && server}
   <Modal label={confirmAction === 'delete' ? 'Удалить сервер' : 'Принудительная остановка'} onClose={() => (confirmAction = null)}>
     {#if confirmAction === 'delete'}
@@ -951,6 +1041,13 @@
 {/if}
 
 <style>
+  .backup-list { margin-top: 12px; max-height: 360px; overflow-y: auto; }
+  .backup-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--border-subtle); }
+  .backup-row:last-child { border-bottom: 0; }
+  .backup-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
+  .backup-file { color: var(--text-primary); font-weight: 600; overflow-wrap: anywhere; }
+  .backup-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .backup-actions .armed { color: #ff7474; border-color: #ff7474; background: #ff747426; }
   .text-link { padding: 0; border: 0; background: none; color: var(--accent-primary); text-decoration: underline; font: inherit; }
   .core-detection { margin-bottom: 10px; color: var(--text-secondary); overflow-wrap: anywhere; }
   .core-warning { color: var(--accent-primary); }

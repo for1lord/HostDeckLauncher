@@ -2,13 +2,13 @@ use sha1::{Digest as _, Sha1};
 use sha2::Sha256;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 // On Windows junctions and other reparse points can redirect traversal too.
-pub(super) fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -192,6 +192,61 @@ pub(super) fn backup_zip_except(
     Ok(BackupStats { raw_bytes, zip_bytes })
 }
 
+/// Extracts a launcher-created ZIP into an empty staging directory without
+/// following links, absolute paths or `..` components.
+pub fn extract_backup_zip(zip_path: &Path, dst_dir: &Path) -> Result<usize, String> {
+    let root = fs::symlink_metadata(dst_dir).map_err(|e| format!("read restore target: {e}"))?;
+    if !root.is_dir() || is_link(&root) {
+        return Err("Для восстановления нужна обычная папка".into());
+    }
+    let mut archive = ZipArchive::new(BufReader::new(
+        File::open(zip_path).map_err(|e| format!("open backup: {e}"))?,
+    ))
+    .map_err(|e| format!("open backup zip: {e}"))?;
+    let mut files = 0usize;
+    for index in 0..archive.len() {
+        let mut item = archive.by_index(index).map_err(|e| format!("read backup entry: {e}"))?;
+        let name = item.name().to_owned();
+        if name.is_empty()
+            || name.starts_with('/')
+            || name.contains('\\')
+            || name.contains(':')
+            || name.chars().any(|c| c == '\0' || c.is_control())
+        {
+            return Err(format!("Недопустимый путь в резервной копии: {name}"));
+        }
+        let rel = Path::new(&name);
+        if rel.components().any(|part| !matches!(part, Component::Normal(_))) {
+            return Err(format!("Недопустимый путь в резервной копии: {name}"));
+        }
+        if item.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            return Err(format!("Ссылка в резервной копии не поддерживается: {name}"));
+        }
+        let out = dst_dir.join(rel);
+        if item.is_dir() || name.ends_with('/') {
+            fs::create_dir_all(&out).map_err(|e| format!("create restore dir {name}: {e}"))?;
+            continue;
+        }
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create restore dir: {e}"))?;
+        }
+        let mut writer = BufWriter::with_capacity(256 * 1024, File::create(&out)
+            .map_err(|e| format!("create {name}: {e}"))?);
+        let expected = item.size();
+        let copied = std::io::copy(&mut item, &mut writer)
+            .map_err(|e| format!("extract {name}: {e}"))?;
+        writer.flush().map_err(|e| format!("flush {name}: {e}"))?;
+        if copied != expected {
+            return Err(format!("Неверный размер файла в резервной копии: {name}"));
+        }
+        files += 1;
+    }
+    if files == 0 {
+        return Err("Резервная копия не содержит файлов".into());
+    }
+    Ok(files)
+}
+
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     copy_dir_except(src, dst, &[])
 }
@@ -259,6 +314,31 @@ mod backup_tests {
         assert!(backup_zip(&src, None, &dst).is_err());
         assert_eq!(fs::read(&dst).unwrap(), previous);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn extracts_backup_into_staging_and_rejects_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source");
+        fs::create_dir_all(src.join("world")).unwrap();
+        fs::write(src.join("world/level.dat"), b"level").unwrap();
+        let good = root.path().join("good.zip");
+        backup_zip(&src, None, &good).unwrap();
+        let dst = root.path().join("restore");
+        fs::create_dir(&dst).unwrap();
+        assert_eq!(extract_backup_zip(&good, &dst).unwrap(), 1);
+        assert_eq!(fs::read(dst.join("world/level.dat")).unwrap(), b"level");
+
+        let bad = root.path().join("bad.zip");
+        let mut zip = ZipWriter::new(File::create(&bad).unwrap());
+        zip.start_file("../escape.txt", SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"nope").unwrap();
+        zip.finish().unwrap();
+        let bad_dst = root.path().join("bad-restore");
+        fs::create_dir(&bad_dst).unwrap();
+        assert!(extract_backup_zip(&bad, &bad_dst).is_err());
+        assert!(!root.path().join("escape.txt").exists());
+        assert_eq!(fs::read_dir(&bad_dst).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

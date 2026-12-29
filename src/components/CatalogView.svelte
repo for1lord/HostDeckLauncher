@@ -327,8 +327,75 @@
   let pickedProject = $state<CatalogHit | null>(null);
   let versions = $state<CatalogVersion[]>([]);
   let loadingVersions = $state(false);
+  let versionSearch = $state('');
+  let versionChannel = $state('all');
+  const VERSION_CHANNEL_LABELS: Record<string, string> = { release: 'Релиз', beta: 'Бета', alpha: 'Альфа' };
+  const VERSION_CHANNEL_ORDER = ['release', 'beta', 'alpha'];
 
   let versionsError = $state('');
+
+  function openVersions(hit: CatalogHit) {
+    versionSearch = '';
+    versionChannel = 'all';
+    pickedProject = hit;
+  }
+  function versionDate(v: CatalogVersion): string {
+    if (!v.datePublished) return '';
+    const d = new Date(v.datePublished);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('ru-RU');
+  }
+  function versionDateMs(v: CatalogVersion): number | null {
+    if (!v.datePublished) return null;
+    const ms = new Date(v.datePublished).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  function versionCompatibility(v: CatalogVersion): string {
+    return [(v.gameVersions ?? []).slice(0, 4).join(', '), (v.loaders ?? []).join(', ')]
+      .filter(Boolean)
+      .join(' • ');
+  }
+  function projectDependencies(v: CatalogVersion) {
+    return Array.isArray(v.dependencies) ? v.dependencies : [];
+  }
+  function dependencyCount(v: CatalogVersion, type: string): number {
+    return projectDependencies(v).filter(d => d.dependencyType === type).length;
+  }
+  function requiredDependencyHint(v: CatalogVersion): string {
+    return projectDependencies(v)
+      .filter(d => d.dependencyType === 'required')
+      .map(d => d.projectId ?? d.versionId ?? '—')
+      .join(', ');
+  }
+  let availableChannels = $derived.by(() => {
+    const found = [...new Set(versions.map(v => v.versionType).filter((t): t is string => Boolean(t)))];
+    return found.sort((a, b) => {
+      const ai = VERSION_CHANNEL_ORDER.indexOf(a), bi = VERSION_CHANNEL_ORDER.indexOf(b);
+      if (ai !== -1 && bi !== -1) return ai - bi;
+      if (ai !== -1) return -1;
+      if (bi !== -1) return 1;
+      return a.localeCompare(b);
+    });
+  });
+  let filteredVersions = $derived.by(() => {
+    const q = versionSearch.trim().toLowerCase();
+    const rows = versions.filter(v => {
+      if (versionChannel !== 'all' && v.versionType !== versionChannel) return false;
+      if (!q) return true;
+      return [v.versionNumber, v.name, v.fileName, ...(v.gameVersions ?? []), ...(v.loaders ?? [])]
+        .filter((value): value is string => typeof value === 'string')
+        .some(value => value.toLowerCase().includes(q));
+    });
+    return rows
+      .map((v, index) => ({ v, index }))
+      .sort((a, b) => {
+        const da = versionDateMs(a.v), db = versionDateMs(b.v);
+        if (da !== null && db !== null && da !== db) return db - da;
+        if (da !== null && db === null) return -1;
+        if (da === null && db !== null) return 1;
+        return a.index - b.index;
+      })
+      .map(row => row.v);
+  });
 
   function defaultLoader(pt: string, core: string) {
     if (pt === 'plugin') return isPluginCore(core) ? core : '';
@@ -528,7 +595,7 @@
     {@html ICONS.download}
     {pending?.state.kind === 'active' ? 'Загрузка...' : pending ? 'В очереди' : projectType === 'modpack' ? 'Скачать сборку' : installed ? 'Установлен' : 'Установить'}
   </button>
-  <button type="button" class="project-action btn-secondary mini" disabled={Boolean(pending)} onclick={() => pickedProject = hit}>Версии</button>
+  <button type="button" class="project-action btn-secondary mini" disabled={Boolean(pending)} onclick={() => openVersions(hit)}>Версии</button>
   {@const exact = exactInstalled(hit)}
   {#if projectType !== 'modpack' && exact.length === 1 && exact[0].sha1}
     {@const item = exact[0]}
@@ -740,26 +807,52 @@
       {:else if versions.length === 0}
         <div class="hint" style="padding:16px 0">Нет подходящих файлов для выбранных фильтров.</div>
       {:else}
-        <div style="max-height:360px;overflow-y:auto">
-          {#each versions as v (v.id)}
-            <div class="inst-item">
-              <div style="min-width:0">
-                <div class="nm">{v.versionNumber} — {v.name}</div>
-                <div class="sz">{v.gameVersions.slice(0, 4).join(', ')} • {v.loaders.join(', ')}</div>
-              </div>
-              <button
-                type="button"
-                class="btn-primary"
-                style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
-                disabled={Boolean(downloads.pending(source, pickedProject.projectId, targetKey, projectType === 'modpack' ? pickedProject.slug : undefined)) || Boolean(installHint)}
-                data-tip={installHint || undefined}
-                onclick={() => pickedProject && quickInstall(pickedProject, v)}
-              >
-                Выбрать
-              </button>
+        <div class="version-controls">
+          <input class="inp" type="search" aria-label="Поиск по версиям" placeholder="Поиск по версии, файлу или Minecraft..." bind:value={versionSearch} />
+          {#if availableChannels.length}
+            <div class="seg" role="group" aria-label="Канал версий">
+              <button type="button" class:active={versionChannel === 'all'} aria-pressed={versionChannel === 'all'} onclick={() => (versionChannel = 'all')}>Все</button>
+              {#each availableChannels as channel (channel)}
+                <button type="button" class:active={versionChannel === channel} aria-pressed={versionChannel === channel}
+                  onclick={() => (versionChannel = channel)}>{VERSION_CHANNEL_LABELS[channel] ?? channel}</button>
+              {/each}
             </div>
-          {/each}
+          {/if}
         </div>
+        {#if filteredVersions.length === 0}
+          <div class="hint" style="padding:16px 0">Нет версий под выбранный поиск или канал. Измените условия.</div>
+        {:else}
+          <div class="version-list">
+            {#each filteredVersions as v (v.id)}
+              <div class="inst-item">
+                <div style="min-width:0">
+                  <div class="nm">{v.versionNumber} — {v.name}</div>
+                  <div class="sz">{versionCompatibility(v)}</div>
+                  <div class="sz version-meta">
+                    {#if v.versionType}<span class="version-channel">{VERSION_CHANNEL_LABELS[v.versionType] ?? v.versionType}</span>{/if}
+                    {#if versionDate(v)}<span>{versionDate(v)}</span>{/if}
+                    {#if dependencyCount(v, 'required') > 0}
+                      <span data-tip={requiredDependencyHint(v)}>Обязательных зависимостей: {dependencyCount(v, 'required')} (установятся автоматически)</span>
+                    {/if}
+                    {#if dependencyCount(v, 'incompatible') > 0}
+                      <span style="color:var(--semantic-danger)">Несовместимых: {dependencyCount(v, 'incompatible')}</span>
+                    {/if}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="btn-primary"
+                  style="height:30px;font-size:11px;padding:0 11px;margin-left:auto"
+                  disabled={Boolean(downloads.pending(source, pickedProject.projectId, targetKey, projectType === 'modpack' ? pickedProject.slug : undefined)) || Boolean(installHint)}
+                  data-tip={installHint || undefined}
+                  onclick={() => pickedProject && quickInstall(pickedProject, v)}
+                >
+                  Выбрать
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
       {/if}
 
       {#if installHint}<p class="hint">{installHint}</p>{/if}
@@ -814,5 +907,10 @@
   .catalog-layout.with-toolbar { grid-template-rows: auto minmax(0, 1fr); }
   .with-toolbar > aside { grid-column: -2 / -1; grid-row: 1 / 3; }
   .catalog-grid { container-type: inline-size; }
+  .version-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
+  .version-controls input { flex: 1 1 220px; min-width: 0; }
+  .version-list { max-height: min(320px, 38vh); overflow-y: auto; }
+  .version-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 3px; }
+  .version-channel { color: var(--accent-primary); font-weight: 700; }
   .catalog-grid.rows { grid-template-columns: minmax(0, 1fr); gap: 7px; }
 </style>

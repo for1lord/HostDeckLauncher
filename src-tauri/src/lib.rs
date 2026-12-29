@@ -23,6 +23,7 @@ use crate::core::catalog::{
 use crate::core::catalog_progress::CatalogProgress;
 use crate::core::diagnostics::{analyze_logs, upload_log_to_mclogs, CrashDiagnosis, MclogsUploadResp};
 use crate::core::dirs::{load_json_or, sanitize_id, save_json_atomic, AppDirs};
+use crate::core::fs_ops::{dir_size_bytes, is_link};
 use crate::core::importers::{
     clone_instance, copy_profile_template, export_instance_mrpack_with_server,
     import_archive_as_instance, prepare_instance_shortcut_ico, save_instance_icon_bytes,
@@ -162,6 +163,139 @@ fn open_external_target(target: String) -> Result<(), String> {
         return Err("Пустой адрес или путь".to_owned());
     }
     open_external_path_or_url(trimmed)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStoragePart {
+    pub key: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStorage {
+    pub total_bytes: u64,
+    pub parts: Vec<InstanceStoragePart>,
+}
+
+fn require_instance(st: &State<AppState>, instance_id: &str) -> Result<Instance, String> {
+    st.instances
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|x| x.id == instance_id)
+        .cloned()
+        .ok_or_else(|| "Профиль не найден".to_string())
+}
+
+#[tauri::command]
+async fn get_instance_storage_cmd(
+    st: State<'_, AppState>,
+    instance_id: String,
+) -> Result<InstanceStorage, String> {
+    require_instance(&st, &instance_id)?;
+    let dirs = st.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mc = dirs.instance_mc_dir(&instance_id);
+        let total_bytes = dir_size_bytes(&dirs.instance_dir(&instance_id));
+        let parts = [
+            ("mods", "mods"),
+            ("saves", "saves"),
+            ("config", "config"),
+            ("resourcepacks", "resourcepacks"),
+            ("shaderpacks", "shaderpacks"),
+            ("logs", "logs"),
+            ("crashReports", "crash-reports"),
+        ]
+        .into_iter()
+        .map(|(key, folder)| InstanceStoragePart {
+            key: key.to_owned(),
+            bytes: dir_size_bytes(&mc.join(folder)),
+        })
+        .filter(|part| part.bytes > 0)
+        .collect();
+        Ok(InstanceStorage { total_bytes, parts })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_instance_logs_cmd(
+    st: State<'_, AppState>,
+    instance_id: String,
+) -> Result<u64, String> {
+    let inst = require_instance(&st, &instance_id)?;
+    if inst.status != "stopped" || st.running_instances.lock().unwrap().contains_key(&instance_id) {
+        return Err("Сначала закройте Minecraft, затем очищайте логи профиля".into());
+    }
+    let dirs = st.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mc = dirs.instance_mc_dir(&instance_id);
+        let mut freed = 0u64;
+        for name in ["logs", "crash-reports"] {
+            let path = mc.join(name);
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if !meta.is_dir() || is_link(&meta) {
+                continue;
+            }
+            freed += dir_size_bytes(&path);
+            fs::remove_dir_all(&path).map_err(|e| format!("Не удалось очистить {}: {e}", path.display()))?;
+            fs::create_dir_all(&path).map_err(|e| format!("Не удалось создать {}: {e}", path.display()))?;
+        }
+        Ok(freed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_crash_reports_cmd(
+    st: State<AppState>,
+    kind: String,
+    id: String,
+) -> Result<(), String> {
+    let path = match kind.as_str() {
+        "instance" => {
+            require_instance(&st, &id)?;
+            st.dirs.instance_mc_dir(&id).join("crash-reports")
+        }
+        "server" => {
+            let sid: u32 = id.parse().map_err(|_| "Некорректный ID сервера".to_string())?;
+            st.server_mgr.server(sid)?;
+            st.dirs.server_dir(sid).join("crash-reports")
+        }
+        _ => return Err("Неизвестный тип цели".into()),
+    };
+    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    open_external_path_or_url(&path.to_string_lossy())
+}
+
+#[tauri::command]
+async fn save_text_file_cmd(
+    suggested_name: String,
+    content: String,
+) -> Result<Option<String>, String> {
+    if content.len() > 16 * 1024 * 1024 {
+        return Err("Файл слишком большой для сохранения из интерфейса".into());
+    }
+    let safe_name = PathBuf::from(suggested_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or("hostdeck-log.txt")
+        .to_owned();
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("Сохранить файл")
+        .set_file_name(&safe_name)
+        .add_filter("Текст и логи", &["txt", "log"])
+        .save_file()
+        .await;
+    let Some(handle) = picked else { return Ok(None); };
+    let path = handle.path().to_path_buf();
+    fs::write(&path, content).map_err(|e| format!("Не удалось сохранить файл: {e}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -2137,6 +2271,45 @@ async fn backup_server_cmd(st: State<'_, AppState>, server_id: u32) -> Result<Ba
 }
 
 #[tauri::command]
+async fn restore_server_backup_cmd(
+    st: State<'_, AppState>,
+    server_id: u32,
+    file: String,
+) -> Result<ServerEntry, String> {
+    let (manager, dirs) = (st.server_mgr.clone(), st.dirs.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.restore_server_backup(&dirs, server_id, &file)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_server_backup_cmd(
+    st: State<'_, AppState>,
+    server_id: u32,
+    file: String,
+) -> Result<ServerEntry, String> {
+    let (manager, dirs) = (st.server_mgr.clone(), st.dirs.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.delete_server_backup(&dirs, server_id, &file)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_server_backups_folder_cmd(st: State<AppState>, server_id: u32) -> Result<(), String> {
+    st.server_mgr.server(server_id)?;
+    let dir = st.dirs.server_backup_dir(server_id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_external_path_or_url(&dir.to_string_lossy())
+}
+
+#[tauri::command]
+fn open_world_backups_folder_cmd(st: State<AppState>) -> Result<(), String> {
+    let dir = st.dirs.backups.join("worlds");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_external_path_or_url(&dir.to_string_lossy())
+}
+
+#[tauri::command]
 async fn probe_server_port_cmd(port: u16, check_wan: Option<bool>) -> Value {
     probe_port_with_wan(port, check_wan.unwrap_or(true)).await
 }
@@ -2354,6 +2527,10 @@ pub fn run() {
             launcher_release::install_launcher_release,
             open_data_dir,
             open_external_target,
+            get_instance_storage_cmd,
+            clear_instance_logs_cmd,
+            open_crash_reports_cmd,
+            save_text_file_cmd,
             update_settings,
             report_ui_health,
             hide_to_tray,
@@ -2447,6 +2624,10 @@ pub fn run() {
             set_server_quick_commands_cmd,
             get_server_logs_cmd,
             backup_server_cmd,
+            restore_server_backup_cmd,
+            delete_server_backup_cmd,
+            open_server_backups_folder_cmd,
+            open_world_backups_folder_cmd,
             probe_server_port_cmd,
             detect_tunnels_cmd,
             get_network_info,

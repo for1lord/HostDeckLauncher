@@ -164,6 +164,8 @@ mod tests {
                 url: String::new(),
                 sha1: None,
                 dependencies: vec![],
+                date_published: None,
+                version_type: None,
             })
             .to_vec()
         };

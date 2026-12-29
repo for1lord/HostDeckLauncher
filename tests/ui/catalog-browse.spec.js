@@ -73,6 +73,42 @@ test('selecting a theme replaces only that filter; count and page numbers descri
   expect(await calls(page, 'list_catalog_categories')).toHaveLength(1);
 });
 
+test('version picker supports search, channel filter, date ordering and dependency hints', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.configureFixture = ({ handlers }) => {
+      handlers.get_catalog_versions = () => [
+        { id: 'old', versionNumber: '1.0.0', name: 'Old build', fileName: 'old.jar', gameVersions: ['1.20.1'], loaders: ['fabric'], dependencies: [] },
+        { id: 'beta', versionNumber: '2.0.0-beta', name: 'Beta build', fileName: 'beta.jar', gameVersions: ['1.21.4'], loaders: ['fabric'],
+          datePublished: '2026-12-20T12:00:00Z', versionType: 'beta',
+          dependencies: [{ projectId: 'fabric-api', versionId: null, dependencyType: 'required' }] },
+        { id: 'release', versionNumber: '1.2.0', name: 'Release build', fileName: 'release.jar', gameVersions: ['1.21.4'], loaders: ['fabric'],
+          datePublished: '2026-12-25T12:00:00Z', versionType: 'release',
+          dependencies: [{ projectId: 'fabric-api', versionId: null, dependencyType: 'required' }, { projectId: 'modmenu', versionId: null, dependencyType: 'optional' }] },
+      ];
+    };
+  });
+  await open(page);
+  await button(page.locator('.mod-card').first(), 'Версии').click();
+  const dialog = page.getByRole('dialog');
+  const rows = dialog.locator('.inst-item');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText('1.2.0');
+  await expect(rows.nth(1)).toContainText('2.0.0-beta');
+  await expect(rows.last()).toContainText('1.0.0');
+  await expect(rows.first()).toContainText('Обязательных зависимостей: 1');
+  await expect(rows.first()).toContainText('25.12.2026');
+
+  await button(dialog, 'Бета').click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('2.0.0-beta');
+  await dialog.getByLabel('Поиск по версиям').fill('old');
+  await expect(dialog).toContainText('Нет версий под выбранный поиск или канал');
+  await button(dialog, 'Все').click();
+  await dialog.getByLabel('Поиск по версиям').fill('release.jar');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('1.2.0');
+});
+
 test('typing waits for a pause; Enter flushes once, and clearing the text searches again', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-01-01T00:00Z') });
   await open(page);

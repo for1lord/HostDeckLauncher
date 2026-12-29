@@ -10,6 +10,7 @@
     CatalogDescriptionRef,
     InstalledMod,
     Instance,
+    InstanceStorage,
     InstanceTab,
     JavaRuntime,
     ModSideOverride,
@@ -80,6 +81,11 @@
   let moreMenuOpen = $state(false);
   let diagMenuOpen = $state(false);
   let rowMenuFile = $state<string | null>(null);
+  let storage = $state<InstanceStorage | null>(null);
+  let storageClearing = $state(false);
+  let storageClearArmed = $state(false);
+  let storageClearTimer: ReturnType<typeof setTimeout> | undefined;
+  let storageRequest = 0;
 
   // Content & mods
   let contentTab = $state<'mod' | 'shader' | 'resourcepack' | 'datapack'>('mod');
@@ -174,6 +180,9 @@
       confirmDeleteOpen = false;
       diagMenuOpen = false;
       rowMenuFile = null;
+      storage = null;
+      storageClearArmed = false;
+      clearTimeout(storageClearTimer);
       if (!allInstances.some((x) => x.id !== id && x.id === tplSourceId)) {
         tplSourceId = allInstances.find((x) => x.id !== id)?.id ?? '';
       }
@@ -189,9 +198,11 @@
     if (!id) {
       installed = [];
       pendingCf = [];
+      storage = null;
       return;
     }
     untrack(() => {
+      void loadStorage(id);
       loadPendingCf(id);
       loadContent(id, pt);
     });
@@ -215,6 +226,77 @@
     const m = Math.floor(sec / 60);
     const h = Math.floor(m / 60);
     return h > 0 ? `${h}ч ${m % 60}м` : `${m}м`;
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} Б`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb.toFixed(0)} KB`;
+    const mb = kb / 1024;
+    if (mb < 1024) return `${mb.toFixed(1)} MB`;
+    return `${(mb / 1024).toFixed(2)} GB`;
+  }
+
+  const STORAGE_LABELS: Record<string, string> = {
+    mods: 'Моды', saves: 'Миры', config: 'Конфиги', resourcepacks: 'Ресурспаки',
+    shaderpacks: 'Шейдеры', logs: 'Логи', crashReports: 'Краши',
+  };
+
+  async function loadStorage(id: string | undefined = instanceId) {
+    if (!id) return;
+    const request = ++storageRequest;
+    try {
+      const value = await api.getInstanceStorage(id);
+      if (request === storageRequest && instanceId === id) storage = value;
+    } catch {
+      if (request === storageRequest && instanceId === id) storage = null;
+    }
+  }
+
+  async function clearProfileLogs() {
+    if (!instance || storageClearing) return;
+    if (instance.status !== 'stopped') {
+      onToast('Сначала закройте Minecraft, затем очищайте логи профиля', 'err');
+      return;
+    }
+    if (!storageClearArmed) {
+      storageClearArmed = true;
+      clearTimeout(storageClearTimer);
+      storageClearTimer = setTimeout(() => (storageClearArmed = false), 6000);
+      return;
+    }
+    storageClearArmed = false;
+    clearTimeout(storageClearTimer);
+    const id = instance.id;
+    storageClearing = true;
+    try {
+      const freed = await api.clearInstanceLogs(id);
+      if (instanceId === id) {
+        onToast(`Очищено логов и крашей: ${formatBytes(freed)}`, 'ok');
+        await loadStorage(id);
+      }
+    } catch (e) {
+      onToast(String(e), 'err');
+    } finally {
+      storageClearing = false;
+    }
+  }
+
+  async function saveTextLog(suggestedName: string, content: string) {
+    try {
+      const path = await api.saveTextFile(suggestedName, content);
+      if (path) onToast(`Файл сохранён: ${path}`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openCrashReports(kind: 'instance' | 'server', id: string) {
+    try {
+      await api.openCrashReports(kind, id);
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
   }
 
   // App monitors Downloads for every profile. Advance this profile's browser
@@ -834,6 +916,31 @@
           </div>
         {/if}
       </div>
+
+      <div class="card">
+        <h3>
+          <span>Хранилище профиля</span>
+          {#if storage}<span class="hint tnum">{formatBytes(storage.totalBytes)}</span>{/if}
+        </h3>
+        {#if storage && storage.parts.length}
+          <div class="storage-parts">
+            {#each storage.parts as part (part.key)}
+              <span class="storage-chip">{STORAGE_LABELS[part.key] ?? part.key}: <b class="tnum">{formatBytes(part.bytes)}</b></span>
+            {/each}
+          </div>
+        {:else}
+          <p class="hint">{storage ? 'Папка профиля пуста или данные ещё не созданы.' : 'Подсчёт размера профиля...'}</p>
+        {/if}
+        <div class="storage-actions">
+          <button type="button" class="btn-secondary mini" onclick={openInstanceFolder}>Открыть папку .minecraft</button>
+          <button type="button" class="btn-secondary mini" class:armed={storageClearArmed}
+            disabled={instance.status !== 'stopped' || storageClearing}
+            data-tip={instance.status !== 'stopped' ? 'Сначала закройте Minecraft' : 'Удаляет файлы logs и crash-reports внутри папки профиля'}
+            onclick={() => void clearProfileLogs()}>
+            {storageClearing ? 'Очистка...' : storageClearArmed ? 'Подтвердить очистку' : 'Очистить логи и краши'}
+          </button>
+        </div>
+      </div>
     </div>
   {:else if activeTab === 'content'}
     <div class="view-scroll" bind:this={contentList} hidden={openedContent !== null}>
@@ -1075,7 +1182,11 @@
     <div class="console-full-card">
       <div class="console-toolbar">
         <span style="font-size:12px;font-weight:800;color:var(--text-primary)">Логи запуска и диагностика крашей</span>
-        <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn-secondary mini" onclick={() => void saveTextLog(`hostdeck-${instance.id}-latest.log`, logs)}>Сохранить лог</button>
+          <button type="button" class="btn-secondary mini" onclick={() => void openCrashReports('instance', instance.id)}>Открыть crash-reports</button>
+          <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
+        </div>
       </div>
       <div style="padding:10px 14px;border-bottom:1px solid var(--border-subtle);background:var(--bg-card2)">
         <CrashBanner
@@ -1299,4 +1410,9 @@
   .mod-row-ico:hover { border-color: var(--accent-primary); }
   .profile-identity { align-items: flex-start; }
   .profile-play { margin-top: 8px; }
+  .storage-parts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .storage-chip { padding: 3px 8px; border: 1px solid var(--border-subtle); border-radius: 99px; background: var(--bg-elevated); color: var(--text-secondary); font-size: 11px; }
+  .storage-chip b { color: var(--text-primary); font-weight: 700; }
+  .storage-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .storage-actions .armed { color: #ff7474; border-color: #ff7474; background: #ff747426; }
 </style>

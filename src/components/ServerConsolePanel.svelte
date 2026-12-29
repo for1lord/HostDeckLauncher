@@ -140,6 +140,25 @@
       onToast('Не удалось скопировать лог', 'err');
     }
   }
+
+  async function saveLogs() {
+    const text = filteredLines.join('\n');
+    if (!text) return;
+    try {
+      const path = await api.saveTextFile(`hostdeck-server-${server.id}-latest.log`, text);
+      if (path) onToast(`Лог сохранён: ${path}`, 'ok');
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
+
+  async function openCrashFolder() {
+    try {
+      await api.openCrashReports('server', String(server.id));
+    } catch (e) {
+      onToast(String(e), 'err');
+    }
+  }
 </script>
 
 <div class="console-full-card">
@@ -184,6 +203,8 @@
       </label>
 
       <button type="button" class="btn-secondary mini" onclick={copyLogs}>Копировать</button>
+      <button type="button" class="btn-secondary mini" onclick={() => void saveLogs()}>Сохранить</button>
+      <button type="button" class="btn-secondary mini" onclick={() => void openCrashFolder()}>Папка крашей</button>
       <button type="button" class="btn-secondary mini" onclick={onClearLogs}>Очистить</button>
     </div>
   </div>
