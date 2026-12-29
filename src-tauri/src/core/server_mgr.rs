@@ -973,7 +973,6 @@ impl ServerManager {
     fn backup_archive_path(bdir: &Path, file: &str) -> Result<PathBuf, String> {
         let bad = file.is_empty()
             || file.trim() != file
-            || !file.starts_with("backup-")
             || !file.ends_with(".zip")
             || file.contains('/')
             || file.contains('\\')
